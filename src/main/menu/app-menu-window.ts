@@ -155,19 +155,72 @@ export function syncAppWindowMenuFocusState(params: {
   }
 }
 
+/** Resolve a local bot owning `ref`, if any, for Window menu pop-out. */
+export function resolveLocalBotForWorkspaceRef(
+  bots: readonly { readonly id: string; readonly folderWorkspaceId: string }[] | undefined,
+  ref: WindowWorkspaceRef,
+  folderWorkspaceKeyOf: (id: string) => string
+): { readonly botId: string } | null {
+  const bot = bots?.find(
+    (entry) => folderWorkspaceKeyOf(entry.folderWorkspaceId) === ref.workspaceKey
+  )
+  return bot ? { botId: bot.id } : null
+}
+
+/** Whether "Move Workspace to New Window" is enabled for the currently focused full window. */
+export function canMoveWorkspaceToNewWindowForFocused(params: {
+  readonly ownership:
+    | {
+        activeWorkspaceOf(windowKey: string): WindowWorkspaceRef | null
+        claimsSnapshot(): {
+          readonly claims: readonly {
+            readonly windowKey: string
+            readonly claims: readonly WindowClaim[]
+          }[]
+        }
+      }
+    | undefined
+  readonly focusedWindowKey: string | null
+  readonly focusedWindowKind: string | null
+}): boolean {
+  const { ownership, focusedWindowKey, focusedWindowKind } = params
+  if (!ownership || !focusedWindowKey || focusedWindowKind === 'workspace') {
+    return false
+  }
+  const primary = ownership
+    .claimsSnapshot()
+    .claims.find((entry) => entry.windowKey === focusedWindowKey)?.claims[0]
+  if (primary?.kind !== 'bot') {
+    return true
+  }
+  const active = ownership.activeWorkspaceOf(focusedWindowKey)
+  return (
+    active !== null &&
+    (active.hostId !== primary.hostId || active.workspaceKey !== primary.homeWorkspaceKey)
+  )
+}
+
 /** Execute "Move Workspace to New Window" and surface refusal feedback instead of silently doing nothing. */
 export async function executeMoveWorkspaceToNewWindowFromMenu(params: {
   readonly ownership:
     | {
         activeWorkspaceOf(windowKey: string): WindowWorkspaceRef | null
         claim(item: WindowClaim, target: ClaimTarget, opts: ClaimOptions): Promise<ClaimResult>
+        claimsSnapshot?(): {
+          readonly claims: readonly {
+            readonly windowKey: string
+            readonly claims: readonly WindowClaim[]
+          }[]
+        }
       }
     | undefined
   readonly focusedWindowKey: string | null
   readonly focusedWindowKind: string | null
+  readonly resolveBotForWorkspace?: (ref: WindowWorkspaceRef) => { readonly botId: string } | null
   readonly sendMoveFailed: (notice: OwnershipMoveFailedNotice) => void
 }): Promise<boolean> {
-  const { ownership, focusedWindowKey, focusedWindowKind, sendMoveFailed } = params
+  const { ownership, focusedWindowKey, focusedWindowKind, resolveBotForWorkspace, sendMoveFailed } =
+    params
   if (!ownership || !focusedWindowKey || focusedWindowKind === 'workspace') {
     return false
   }
@@ -176,15 +229,31 @@ export async function executeMoveWorkspaceToNewWindowFromMenu(params: {
     sendMoveFailed({ workspaces: [], targetWindowKey: '', reason: 'no_active_workspace' })
     return false
   }
-  const result = await ownership.claim(
-    {
-      kind: 'workspace',
-      hostId: activeWorkspace.hostId,
-      workspaceKey: activeWorkspace.workspaceKey
-    },
-    'new-window',
-    { cause: 'user', select: true }
-  )
+  const primaryClaim = ownership
+    .claimsSnapshot?.()
+    .claims.find((entry) => entry.windowKey === focusedWindowKey)?.claims[0]
+  if (
+    primaryClaim?.kind === 'bot' &&
+    primaryClaim.hostId === activeWorkspace.hostId &&
+    primaryClaim.homeWorkspaceKey === activeWorkspace.workspaceKey
+  ) {
+    // Already viewing this bot's home inside its own bot window.
+    return false
+  }
+  const botMatch = resolveBotForWorkspace?.(activeWorkspace) ?? null
+  const claim: WindowClaim = botMatch
+    ? {
+        kind: 'bot',
+        hostId: activeWorkspace.hostId,
+        homeWorkspaceKey: activeWorkspace.workspaceKey,
+        botId: botMatch.botId
+      }
+    : {
+        kind: 'workspace',
+        hostId: activeWorkspace.hostId,
+        workspaceKey: activeWorkspace.workspaceKey
+      }
+  const result = await ownership.claim(claim, 'new-window', { cause: 'user', select: true })
   // commit_failed already emits ownership:moveFailed inside the commit rollback.
   if (!result.ok && result.code !== 'commit_failed') {
     sendMoveFailed({

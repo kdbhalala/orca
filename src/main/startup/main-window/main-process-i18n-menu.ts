@@ -1,5 +1,7 @@
 import { app, BrowserWindow } from 'electron'
+import { LOCAL_EXECUTION_HOST_ID } from '../../../shared/execution-host/execution-host'
 import { MAIN_WINDOW_KEY } from '../../../shared/window-ownership/window-claims'
+import { folderWorkspaceKey } from '../../../shared/workspace/identity/workspace-scope'
 import { setMainUiLanguage } from '../../i18n/main-i18n'
 import {
   registerAppMenu,
@@ -8,7 +10,9 @@ import {
 } from '../../menu/register-app-menu'
 import { scheduleRebuildAppMenu } from '../../menu/app-menu-rebuild-scheduler'
 import {
+  canMoveWorkspaceToNewWindowForFocused,
   executeMoveWorkspaceToNewWindowFromMenu,
+  resolveLocalBotForWorkspaceRef,
   syncAppWindowMenuFocusState,
   type AppWindowMenuItemState,
   type AppWindowMenuState
@@ -45,9 +49,12 @@ let windowMenuRegistryWired = false
 const focusListenersByWebContentsId = new Map<number, () => void>()
 
 function canMoveFocusedWorkspaceToNewWindow(): boolean {
-  const ownership = state.core.runtime?.windowOwnership
   const focusedFull = focusedFullWindow()
-  return ownership !== undefined && focusedFull !== null && focusedFull.kind !== 'workspace'
+  return canMoveWorkspaceToNewWindowForFocused({
+    ownership: state.core.runtime?.windowOwnership,
+    focusedWindowKey: focusedFull?.windowKey ?? null,
+    focusedWindowKind: focusedFull?.kind ?? null
+  })
 }
 
 function canMoveFocusedTabToNewWindow(): boolean {
@@ -174,6 +181,10 @@ function buildWindowMenuState(): AppWindowMenuState {
         ownership: state.core.runtime?.windowOwnership,
         focusedWindowKey: currentFocused?.windowKey ?? null,
         focusedWindowKind: currentFocused?.kind ?? null,
+        resolveBotForWorkspace: (ref) =>
+          ref.hostId === LOCAL_EXECUTION_HOST_ID
+            ? resolveLocalBotForWorkspaceRef(state.store?.getBots(), ref, folderWorkspaceKey)
+            : null,
         sendMoveFailed: (notice) => {
           if (
             currentFocused &&

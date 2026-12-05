@@ -29,6 +29,7 @@ import {
 } from './bot-catalog-snapshot'
 import { openBotHome, openBotHomeTab, refreshBots } from './bot-catalog'
 import { botHostTarget, botTarget } from './bot-hosts'
+import { routeBotOpen } from './workspace/ownership/route-bot-open'
 import {
   activateAiVaultStructuredSession,
   structuredSessionOpenFeedback
@@ -173,6 +174,9 @@ async function resolveBotLinkHome(
         sayThreadMissing()
         return
       }
+      if (routeBotOpen(bot, { kind: 'chat', sessionId })) {
+        return
+      }
       const workspaceId = folderWorkspaceKey(bot.folderWorkspaceId)
       bindPendingBotThreadChat(signal, {
         executionHostId: hostId,
@@ -184,14 +188,13 @@ async function resolveBotLinkHome(
         return
       }
       const current = (): boolean => {
-        const { activeWorktreeId, activeWorkspaceExecutionHostId, activeView } =
-          useAppStore.getState()
+        const s = useAppStore.getState()
         return (
           !signal.aborted &&
           currentPairing() &&
-          activeWorktreeId === workspaceId &&
-          activeWorkspaceExecutionHostId === hostId &&
-          activeView === 'terminal'
+          s.activeWorktreeId === workspaceId &&
+          s.activeWorkspaceExecutionHostId === hostId &&
+          s.activeView === 'terminal'
         )
       }
       await activateAiVaultStructuredSession(

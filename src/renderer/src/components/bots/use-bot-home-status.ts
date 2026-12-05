@@ -12,16 +12,18 @@ import { selectLiveAgentStatusEntriesForWorktree } from '@/components/sidebar/wo
 import type { WorktreeStatus } from '../../../../shared/worktree/row-display/worktree-status-rollup'
 
 /** The Home workspace's status; while another person's row is live there, the reader's own rows'. */
-export function useBotHomeStatus(bot: BotRef, homeWorkspaceId: string): WorktreeStatus {
+export function useBotHomeStatus(bot: BotRef | null, homeWorkspaceId: string): WorktreeStatus {
   const scope = useBotOthersWorkScope(bot)
   const status = useWorktreeActivityStatus(homeWorkspaceId)
   // Ranked as the workspace's own status is, over its terminal titles, from the reader's rows alone.
   const scoped = useAppStore((state) =>
-    readersWorktreeStatus(
-      selectLiveAgentStatusEntriesForWorktree(state, homeWorkspaceId),
-      scope,
-      selectWorktreeTitleActivityStatus(state, homeWorkspaceId)
-    )
+    bot
+      ? readersWorktreeStatus(
+          selectLiveAgentStatusEntriesForWorktree(state, homeWorkspaceId),
+          scope,
+          selectWorktreeTitleActivityStatus(state, homeWorkspaceId)
+        )
+      : null
   )
   return scoped ?? status
 }

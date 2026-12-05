@@ -20,7 +20,7 @@ type OverviewState = {
 
 const INITIAL_STATE: OverviewState = { snapshotKey: '', entries: EMPTY_OVERVIEW }
 
-/** Fetch cross-window tab overview for split workspaces while Cmd+J is open; zero IPC when unsplit. */
+/** Fetch cross-window tab overview for split or popped-out workspaces while Cmd+J is open; zero IPC with one window. */
 export function useOtherWindowTabsOverview(active: boolean): {
   readonly entries: readonly OtherWindowTabOverview[]
   readonly ready: boolean
@@ -28,11 +28,15 @@ export function useOtherWindowTabsOverview(active: boolean): {
   const snapshot = useWindowOwnershipSnapshot()
   const split = snapshot.splitByWorkspace
   const hasSplitWorkspaces = split !== undefined && Object.keys(split).length > 0
+  const hasNonMainOwners = Object.keys(snapshot.ownerByWorkspace).length > 0
   const listOtherWindowTabs =
     typeof window !== 'undefined' ? window.api?.ownership?.listOtherWindowTabs : undefined
-  const shouldFetch = active && hasSplitWorkspaces && typeof listOtherWindowTabs === 'function'
-  // Keyed on splitByWorkspace identity + open state so a stale response from a prior open never sticks.
-  const requestKey = shouldFetch ? JSON.stringify(split) : ''
+  const shouldFetch =
+    active && (hasSplitWorkspaces || hasNonMainOwners) && typeof listOtherWindowTabs === 'function'
+  // Keyed on ownership maps + open state so a stale response from a prior open never sticks.
+  const requestKey = shouldFetch
+    ? JSON.stringify({ split: split ?? null, owners: snapshot.ownerByWorkspace })
+    : ''
   const [state, setState] = useState<OverviewState>(INITIAL_STATE)
 
   useEffect(() => {

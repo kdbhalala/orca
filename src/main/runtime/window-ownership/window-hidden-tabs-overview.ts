@@ -129,17 +129,26 @@ export function buildWorkspaceTabOverview(
   return out
 }
 
-/** Tabs of split workspaces that live in windows other than `askingWindowKey`. */
+const EMPTY_GROUP_MAP: ReadonlyMap<string, string> = new Map()
+
+/** Tabs of split or non-main-owned workspaces that live in windows other than `askingWindowKey`. */
 export function listOtherWindowTabsOf(
   state: WindowOwnershipState,
   ports: WindowOwnershipPorts,
   askingWindowKey: string
 ): OtherWindowTabOverview[] {
-  if (state.appliedGroups.size === 0) {
+  if (state.appliedGroups.size === 0 && state.applied.size === 0) {
     return []
   }
+  const workspaces = new Set<WorkspaceIdentity>(state.appliedGroups.keys())
+  for (const [ws, owner] of state.applied) {
+    if (owner !== askingWindowKey) {
+      workspaces.add(ws)
+    }
+  }
   const results: OtherWindowTabOverview[] = []
-  for (const [ws, claimedGroups] of state.appliedGroups) {
+  for (const ws of workspaces) {
+    const claimedGroups = state.appliedGroups.get(ws) ?? EMPTY_GROUP_MAP
     const wsOwner = state.applied.get(ws) ?? MAIN_WINDOW_KEY
     const entries = ports.layout.readWorkspaceTabOverview?.(ws)
     if (entries) {

@@ -3,6 +3,9 @@ import { toast } from 'sonner'
 import { translate } from '@/i18n/i18n'
 import { useAppStore } from '../../store'
 import { activateAiVaultStructuredSession } from '@/lib/agent-session/open/activate-ai-vault-structured-session'
+import { findBotByWorkspace } from '@/components/bots/bot-workspace'
+import { readBots } from '@/lib/bot-catalog'
+import { routeBotOpen } from '@/lib/workspace/ownership/route-bot-open'
 import type { BotDeepLinkOutcome } from '../../../../shared/bot-deep-link'
 import { watchAccessRequests } from '@/lib/bot-access-requests'
 import { openAccessRequestLink, openBotLinkHome, openBotLinkItem } from '@/lib/bot-link-open'
@@ -23,6 +26,10 @@ function openBotLink(outcome: BotDeepLinkOutcome): void {
     // The chat path every session list uses: it reveals a closed tab and explains its own failures.
     // Main found the link in this app's own store, so the chat is this app's, whatever is selected.
     const { workspaceId, sessionId } = outcome
+    const bot = findBotByWorkspace(readBots(), workspaceId, LOCAL_EXECUTION_HOST_ID)
+    if (bot && routeBotOpen(bot, { kind: 'chat', sessionId })) {
+      return
+    }
     targetBotLinkItem(sessionId, outcome.itemId)
     void activateAiVaultStructuredSession(
       { structuredSession: { workspaceId, sessionId } },

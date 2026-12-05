@@ -133,3 +133,39 @@ it('a value read before nothing listened is not current after listening resumes'
   expect(read.peek(bot)).toEqual({ value: 'three' })
   again.unmount()
 })
+
+it('skips host RPCs for unowned bots and catches up when ownership returns', async () => {
+  const ownedIds = new Set<string>(['other'])
+  const read = createBotHostPerBotRead<string, { values: Record<string, string> }>({
+    method: 'test.values',
+    kinds: ['chats'],
+    scoped: { maxIds: 10 },
+    pick: (reply) => reply.values,
+    same: (a, b) => a === b,
+    shouldReadBot: (_hostId, botId) => ownedIds.has(botId),
+    shouldReadHost: () => ownedIds.size > 0
+  })
+
+  // Main owns `other` while `bot` is popped out (its marker row passes null).
+  const otherRow = renderHook(() => read.useValue(other))
+  const initialBot: { current: typeof bot | null } = { current: null }
+  const botRow = renderHook(
+    ({ current }: { current: typeof bot | null }) => read.useValue(current),
+    { initialProps: initialBot }
+  )
+  await answer({ other: 'local-only' })
+  expect(host.pending).toHaveLength(0)
+
+  // A bots:changed event naming only the popped-out bot triggers zero host RPCs.
+  act(() => emitBotsChangedWindowEvent('local', { kinds: ['chats'], botIds: [bot.id] }))
+  expect(host.pending).toHaveLength(0)
+
+  // When `bot` returns to main, its row passes `bot` again and catches up the skipped change.
+  ownedIds.add(bot.id)
+  botRow.rerender({ current: bot })
+  expect(host.pending).toHaveLength(1)
+  await answer({ bot: 'back-home' })
+  expect(botRow.result.current).toBe('back-home')
+  botRow.unmount()
+  otherRow.unmount()
+})
