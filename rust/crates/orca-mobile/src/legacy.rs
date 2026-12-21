@@ -71,6 +71,17 @@ pub fn seal_bytes(key: &SharedKey, plaintext: &[u8]) -> Vec<u8> {
     seal_bytes_with_nonce(key, &nonce, plaintext)
 }
 
+/// Opens a bare `mac || ciphertext` box under an explicit nonce.
+pub fn open_bytes_with_nonce(
+    key: &SharedKey,
+    nonce: &[u8; NONCE_LEN],
+    ciphertext: &[u8],
+) -> Option<Vec<u8>> {
+    key.0
+        .decrypt(Nonce::<SalsaBox>::from_slice(nonce), ciphertext)
+        .ok()
+}
+
 pub fn open_bytes(key: &SharedKey, bundle: &[u8]) -> Option<Vec<u8>> {
     if bundle.len() < NONCE_LEN + OVERHEAD_LEN {
         return None;

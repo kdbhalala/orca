@@ -143,3 +143,242 @@ fn handshake_rejects_tampering() {
     ready["selection"]["cipher"] = "aes-256-gcm".into();
     assert!(validate_handshake(&v["hello"], &ready).is_none());
 }
+
+mod phase2 {
+    use orca_mobile::{channels, pairing, push, reconnect, tickets};
+    use serde_json::Value;
+
+    fn v2() -> Value {
+        serde_json::from_str(include_str!("vectors2.json")).unwrap()
+    }
+
+    #[test]
+    fn channel_frames_match_ts() {
+        let v = v2();
+        let hex = |k: &str| -> String { v[k].as_str().unwrap().to_string() };
+        let enc = |b: Vec<u8>| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        assert_eq!(
+            enc(channels::encode(channels::Opcode::Data, 0x01020304, &[9, 8, 7]).unwrap()),
+            hex("frameData")
+        );
+        assert_eq!(
+            enc(channels::encode(channels::Opcode::Close, 5, &[]).unwrap()),
+            hex("frameClose")
+        );
+        assert_eq!(
+            channels::MAX_HOST_PAYLOAD_BYTES as u64,
+            v["maxHost"].as_u64().unwrap()
+        );
+        assert_eq!(
+            channels::MAX_CLIENT_PAYLOAD_BYTES as u64,
+            v["maxClient"].as_u64().unwrap()
+        );
+        assert!(channels::decode(&[0x6d, 1, 1, 1, 1, 0, 0, 0]).is_none());
+        assert!(channels::encode(channels::Opcode::Data, 0, &[]).is_none());
+    }
+
+    #[test]
+    fn multiplexer_routes_and_drops_late_frames() {
+        let mut c = channels::BinaryChannels::default();
+        assert_eq!(c.route("s", &[0x6d]), channels::Routed::NotChannel);
+        let a = c.open("s", 3).unwrap();
+        assert!(a.opener);
+        assert!(!c.open("s", 3).unwrap().opener);
+        let frame = channels::encode(channels::Opcode::Data, 3, b"hi").unwrap();
+        assert_eq!(
+            c.route("s", &frame),
+            channels::Routed::Deliver {
+                connection_id: "s#3",
+                payload: b"hi"
+            }
+        );
+        let close = channels::encode(channels::Opcode::Close, 3, &[]).unwrap();
+        assert_eq!(
+            c.route("s", &close),
+            channels::Routed::Closed {
+                connection_id: "s#3".into()
+            }
+        );
+        assert_eq!(c.route("s", &frame), channels::Routed::Dropped);
+        assert_eq!(c.route("s", &[0x6d, 9]), channels::Routed::Dropped);
+        for n in 1..=channels::MAX_OPEN_CHANNELS as u32 {
+            c.open("t", n).unwrap();
+        }
+        assert_eq!(c.open("t", 999), Err(channels::OpenError::TooMany));
+        assert_eq!(c.close_socket("t").len(), channels::MAX_OPEN_CHANNELS);
+    }
+
+    #[test]
+    fn pairing_offer_matches_ts_bytes() {
+        let v = v2();
+        let url = v["offerUrl"].as_str().unwrap();
+        let exp = v["inviteExpiresAt"].as_u64().unwrap();
+        let now = exp - 60_000;
+        let offer = pairing::parse_pairing_code(url, now).expect("TS offer decodes");
+        assert_eq!(pairing::encode_offer(&offer, now).unwrap(), url);
+        assert!(
+            pairing::parse_pairing_code(url, exp + 1).is_none(),
+            "expired invite"
+        );
+        assert!(pairing::parse_pairing_code(&url.replace("pair?", "pairing?"), now).is_none());
+    }
+
+    #[test]
+    fn reconnect_ladder_matches_ts() {
+        let v = v2();
+        let rs = [0.0, 0.999, 0.5, 0.25, 0.75, 1.0];
+        let cell = std::cell::Cell::new(0.0f64);
+        let mut p = reconnect::Pacing::new(|| cell.get());
+        let mut got = Vec::new();
+        for r in rs {
+            cell.set(r);
+            got.push(p.begin(reconnect::Cause::Close(1006), 0));
+            got.push(p.retry.next_delay_ms(0, reconnect::RETRY_MAX_MS, 0));
+            got.push(p.retry.next_delay_ms(2000, 60000, 3000));
+        }
+        let want: Vec<u64> = v["delays"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_u64().unwrap())
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn push_host_proof_matches_gateway_vector() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use hmac::{Hmac, Mac};
+        let v: Value = serde_json::from_str(include_str!("push-vector.json")).unwrap();
+        let s = |k: &str| v[k].as_str().unwrap().to_string();
+        let c = &v["challenge"];
+        let cs = |k: &str| c[k].as_str().unwrap().to_string();
+        let challenge = push::Challenge {
+            challenge_id: cs("challengeId"),
+            gateway_ephemeral_public_key_b64: cs("gatewayEphemeralPublicKeyB64"),
+            nonce_b64: cs("nonceB64"),
+            ciphertext_b64: cs("ciphertextB64"),
+            expires_at: c["expiresAt"].as_u64().unwrap(),
+        };
+        let ctx = push::ProofContext {
+            gateway_origin: v["gatewayOrigin"].as_str().unwrap(),
+            host_fingerprint: v["hostFingerprint"].as_str().unwrap(),
+            host_public_key: STANDARD
+                .decode(s("hostPublicKeyB64"))
+                .unwrap()
+                .try_into()
+                .unwrap(),
+            host_secret_key: STANDARD
+                .decode(s("hostSecretKeyB64"))
+                .unwrap()
+                .try_into()
+                .unwrap(),
+            now_ms: v["issuedAt"].as_u64().unwrap() + 1_000,
+        };
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(
+            &STANDARD.decode(s("challengeSecretB64")).unwrap(),
+        )
+        .unwrap();
+        mac.update(b"orca-push-host-proof/v1\0ack\0");
+        mac.update(&STANDARD.decode(s("transcriptB64")).unwrap());
+        let expected = STANDARD.encode(mac.finalize().into_bytes());
+        assert_eq!(
+            push::answer_challenge(&challenge, &ctx).as_deref(),
+            Some(expected.as_str())
+        );
+        let late = push::ProofContext {
+            now_ms: ctx.now_ms + 60_000,
+            ..ctx
+        };
+        assert!(
+            push::answer_challenge(&challenge, &late).is_none(),
+            "expired challenge"
+        );
+        let wrong = push::ProofContext {
+            gateway_origin: "https://evil.example",
+            ..late
+        };
+        assert!(push::answer_challenge(&challenge, &wrong).is_none());
+    }
+
+    #[test]
+    fn push_send_request_limits() {
+        let n = push::Notification {
+            notification_id: None,
+            notification_seq: 1,
+            notification_epoch: "e".into(),
+            source: "terminal-bell".into(),
+            sound: None,
+            kind: Some("dismiss".into()),
+            expires_at: None,
+            agent_state: Value::Null,
+            title: "t".into(),
+            body: "b".into(),
+            worktree_id: None,
+            pane_key: None,
+            execution_host: None,
+        };
+        assert!(
+            push::build_send_request(&["a".into()], &n).is_err(),
+            "dismiss needs an id"
+        );
+        let n = push::Notification { kind: None, ..n };
+        let body = push::build_send_request(&["a".into(), "a".into(), "b".into()], &n).unwrap();
+        assert_eq!(
+            String::from_utf8(body).unwrap(),
+            r#"{"v":1,"registrationIds":["a","b"],"notification":{"notificationSeq":1,"notificationEpoch":"e","source":"terminal-bell","agentState":null,"title":"t","body":"b"}}"#
+        );
+    }
+
+    #[test]
+    fn ticket_exchange_is_single_use() {
+        use tickets::*;
+        assert_eq!(
+            hash_token("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let row = Device {
+            device_id: "d".into(),
+            ticket: true,
+            token_hash: Some(hash_token("pair")),
+            ticket_first_seen_at: Some(1000),
+            ..Device::default()
+        };
+        let plan =
+            plan_ticket_exchange(std::slice::from_ref(&row), "d", "pair", "swap", 2000).unwrap();
+        assert_eq!(plan[0].exchange_token_hash, Some(hash_token("swap")));
+        assert_eq!(
+            plan_ticket_exchange(&plan, "d", "pair", "swap", 2000).unwrap(),
+            plan,
+            "idempotent retry"
+        );
+        assert_eq!(
+            plan_ticket_exchange(&plan, "d", "pair", "other", 2000),
+            Err(ExchangeError::TicketExchangePending)
+        );
+        assert_eq!(
+            plan_ticket_exchange(std::slice::from_ref(&row), "d", "wrong", "swap", 2000),
+            Err(ExchangeError::TicketAlreadyExchanged)
+        );
+        assert_eq!(
+            plan_ticket_exchange(
+                std::slice::from_ref(&row),
+                "d",
+                "pair",
+                "swap",
+                1000 + TICKET_EXCHANGE_WINDOW_MS + 1
+            ),
+            Err(ExchangeError::TicketWindowClosed)
+        );
+        assert_eq!(
+            plan_ticket_exchange(std::slice::from_ref(&row), "d", "pair", "pair", 2000),
+            Err(ExchangeError::DeviceTokenInUse)
+        );
+        let promoted = promote_exchanged_ticket(&plan[0]).unwrap();
+        assert!(
+            !promoted.ticket
+                && promoted.token_hash == Some(hash_token("swap"))
+                && promoted.credential_revision == 1
+        );
+    }
+}
