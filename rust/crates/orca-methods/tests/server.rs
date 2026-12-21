@@ -495,3 +495,77 @@ async fn end_to_end_phase1_methods() {
         git_times[10], git_times[19], wt_times[10], wt_times[19]
     );
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejects_symlink_ancestor_and_leaf_escape_on_write_and_copy() {
+    let fx = TestFixture::new().await;
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim.txt");
+    fs::write(&victim, "original").unwrap();
+
+    // Symlinked ancestor pointing outside the workspace (non-existent child subdir under it).
+    let link_dir = fx.repo_dir.join("escape-dir");
+    std::os::unix::fs::symlink(outside.path(), &link_dir).unwrap();
+    let create_nested = fx.call(
+        "files.createFile",
+        json!({ "worktree": "id:repo-1::wt", "relativePath": "escape-dir/sub/pwn.txt" }),
+    );
+    assert_eq!(create_nested["ok"], false);
+    assert_eq!(create_nested["error"]["code"], "invalid_argument");
+    assert!(!outside.path().join("sub/pwn.txt").exists());
+
+    // Symlinked leaf pointing at an existing file outside the workspace.
+    let link_leaf = fx.repo_dir.join("escape-leaf.txt");
+    std::os::unix::fs::symlink(&victim, &link_leaf).unwrap();
+    let copy_leaf = fx.call(
+        "files.copy",
+        json!({
+            "worktree": "id:repo-1::wt",
+            "sourceRelativePath": "README.md",
+            "destinationRelativePath": "escape-leaf.txt"
+        }),
+    );
+    assert_eq!(copy_leaf["ok"], false);
+    assert_eq!(copy_leaf["error"]["code"], "invalid_argument");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+
+    // In-workspace symlink leaf must also be rejected on copy.
+    let in_ws_link = fx.repo_dir.join("local-link.txt");
+    std::os::unix::fs::symlink(fx.repo_dir.join("README.md"), &in_ws_link).unwrap();
+    let copy_local_link = fx.call(
+        "files.copy",
+        json!({
+            "worktree": "id:repo-1::wt",
+            "sourceRelativePath": "untracked.txt",
+            "destinationRelativePath": "local-link.txt"
+        }),
+    );
+    assert_eq!(copy_local_link["ok"], false);
+    assert_eq!(copy_local_link["error"]["code"], "invalid_argument");
+    assert_eq!(
+        fs::read_to_string(fx.repo_dir.join("README.md")).unwrap(),
+        "# Hello Orca\n"
+    );
+
+    // Dangling symlink ancestor must also be rejected.
+    let dangling = fx.repo_dir.join("dangling");
+    std::os::unix::fs::symlink(outside.path().join("missing-dir"), &dangling).unwrap();
+    let create_dangling = fx.call(
+        "files.createDir",
+        json!({ "worktree": "id:repo-1::wt", "relativePath": "dangling/child" }),
+    );
+    assert_eq!(create_dangling["ok"], false);
+    assert_eq!(create_dangling["error"]["code"], "invalid_argument");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejects_git_history_base_ref_starting_with_dash() {
+    let fx = TestFixture::new().await;
+    let res = fx.call(
+        "git.history",
+        json!({ "worktree": "id:repo-1::wt", "baseRef": "--output=/tmp/should-not-exist" }),
+    );
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["error"]["code"], "invalid_argument");
+}
