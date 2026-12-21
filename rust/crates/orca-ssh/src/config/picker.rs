@@ -78,7 +78,6 @@ pub fn parse_ssh_config(content: &str) -> Vec<SshConfigHost> {
             let negated: Vec<&str> = patterns
                 .iter()
                 .filter_map(|p| p.strip_prefix('!'))
-                .map(String::as_str)
                 .collect();
             current.clear();
             for pat in &patterns {

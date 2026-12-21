@@ -1,6 +1,6 @@
 //! SFTP client operations matching Orca's `src/main/ssh/file-transfer`.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use russh_sftp::client::SftpSession;
@@ -366,7 +366,7 @@ async fn open_regular_nofollow(path: &Path) -> Result<tokio::fs::File, std::io::
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
             .open(path)?;
-        return Ok(tokio::fs::File::from_std(std_file));
+        Ok(tokio::fs::File::from_std(std_file))
     }
     #[cfg(not(unix))]
     {
@@ -385,7 +385,6 @@ async fn assert_inside_root(root_real: &Path, candidate: &Path) -> Result<(), Ss
         match (root_comps.next(), cand_comps.next()) {
             (None, _) => return Ok(()),
             (Some(a), Some(b)) if a == b => continue,
-            (Some(Component::CurDir), Some(b)) if b == Component::CurDir => continue,
             _ => {
                 return Err(SshError::Sftp(format!(
                     "path escaped upload root: {}",

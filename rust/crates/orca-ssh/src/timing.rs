@@ -60,7 +60,8 @@ impl ReconnectLadder {
         {
             self.delay_index = 0;
         }
-        if self.consecutive_failed_attempts >= RECONNECT_BACKOFF_MS.len() {
+        // The initial failure schedules the first retry.
+        if self.consecutive_failed_attempts > RECONNECT_BACKOFF_MS.len() {
             return ReconnectDecision::GiveUp;
         }
         let attempt_index = self.delay_index.min(RECONNECT_BACKOFF_MS.len() - 1);

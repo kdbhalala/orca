@@ -65,9 +65,10 @@ impl client::Handler for ClientHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         let key_bytes = server_public_key
+            .public_key()
             .to_openssh()
             .ok()
             .and_then(|line| decode_openssh_key_blob(&line));
@@ -432,7 +433,7 @@ impl SshClient {
     }
 
     pub async fn exec(&self, command: &str, options: ExecOptions) -> Result<ExecChannel, SshError> {
-        let mut channel = self
+        let channel = self
             .handle
             .channel_open_session()
             .await
@@ -640,7 +641,10 @@ async fn load_trust_sources(
 mod authenticate;
 use authenticate::authenticate;
 fn signal_name_to_string(sig: Sig) -> String {
-    sig.as_ref().to_string()
+    match sig {
+        Sig::Custom(name) => name,
+        standard => format!("{standard:?}"),
+    }
 }
 
 pub enum ExecEvent {

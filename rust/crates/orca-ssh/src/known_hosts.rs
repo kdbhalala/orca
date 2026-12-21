@@ -328,25 +328,16 @@ pub fn order_server_host_key_algorithms(
     if known.is_empty() {
         return None;
     }
-    let preferred: Vec<String> = supported
-        .iter()
-        .filter(|alg| {
+    let (mut preferred, rest): (Vec<String>, Vec<String>) =
+        supported.iter().cloned().partition(|alg| {
             known.contains(alg.as_str())
                 || (known.contains("ssh-rsa") && alg.starts_with("rsa-sha2-"))
-        })
-        .cloned()
-        .collect();
+        });
     if preferred.is_empty() {
         return None;
     }
-    let preferred_set: HashSet<&str> = preferred.iter().map(String::as_str).collect();
-    let mut ordered = preferred;
-    for alg in supported {
-        if !preferred_set.contains(alg.as_str()) {
-            ordered.push(alg.clone());
-        }
-    }
-    Some(ordered)
+    preferred.extend(rest);
+    Some(preferred)
 }
 
 pub fn default_known_hosts_files() -> Vec<PathBuf> {

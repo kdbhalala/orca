@@ -146,7 +146,7 @@ impl TempSshd {
         );
         std::fs::write(&config_path, config).expect("write sshd_config");
 
-        let child = Command::new(&sshd)
+        let mut child = Command::new(&sshd)
             .args(["-D", "-e", "-f"])
             .arg(&config_path)
             .stdin(Stdio::null())
@@ -163,6 +163,8 @@ impl TempSshd {
             std::thread::sleep(Duration::from_millis(25));
         }
         if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
             eprintln!("SKIP: local sshd did not start listening on 127.0.0.1:{port}");
             return None;
         }
