@@ -4,10 +4,7 @@ use aes_gcm::{
     aead::{AeadInPlace, KeyInit},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use crypto_secretbox::{
-    XSalsa20Poly1305,
-    aead::{AeadInPlace as SbAead, KeyInit as SbKeyInit},
-};
+use crypto_secretbox::XSalsa20Poly1305;
 use hkdf::Hkdf;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
