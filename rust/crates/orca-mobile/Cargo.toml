@@ -20,3 +20,5 @@ subtle = "2.6"
 getrandom = "0.4"
 hmac = "0.12"
 serde.workspace = true
+curve25519-dalek = "4.1"
+salsa20 = "0.10"

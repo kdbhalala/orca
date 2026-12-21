@@ -63,10 +63,23 @@ impl Server {
         dispatch: impl Dispatch,
         devices: Arc<dyn DeviceRegistry>,
     ) -> io::Result<Self> {
+        Self::start_with_mobile(dir, id, port, dispatch, devices, None).await
+    }
+
+    /// `mobile` keys enable the E2EE v2 transport on the WebSocket listener.
+    pub async fn start_with_mobile(
+        dir: &Path,
+        id: String,
+        port: Option<u16>,
+        dispatch: impl Dispatch,
+        devices: Arc<dyn DeviceRegistry>,
+        mobile: Option<Arc<HostKeys>>,
+    ) -> io::Result<Self> {
         let state = Arc::new(State {
             id: id.clone(),
             secret: token()?,
             devices,
+            mobile,
             dispatch,
             pools: [16, 16, 12, 8, 8].map(Semaphore::new),
         });

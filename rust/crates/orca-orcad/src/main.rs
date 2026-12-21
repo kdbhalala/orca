@@ -2,11 +2,13 @@
 
 mod dispatch;
 mod lock;
+mod mobile;
 mod ready;
 
 use clap::{Parser, Subcommand};
+use orca_mobile::store::PairingStore;
 use orca_os::log::{self, HostKind, LogConfig};
-use orca_rpc::{MemoryRegistry, Server};
+use orca_rpc::Server;
 use std::{io::Write, path::PathBuf, process::ExitCode, sync::Arc};
 
 #[cfg(feature = "mimalloc")]
@@ -94,33 +96,49 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
     let state = open_profile_state(&root).await;
 
     let runtime_id = uuid::Uuid::new_v4().to_string();
-    let dispatcher = dispatch::Orcad::new(runtime_id.clone(), VERSION, state).await;
-    let devices = Arc::new(MemoryRegistry::default());
-    let _server = Server::start(
+    let keys = Arc::new(mobile::load_or_create_keys(&root).map_err(|e| config(&e))?);
+    let store = Arc::new(PairingStore::default());
+    let dispatcher = dispatch::Orcad::new(runtime_id.clone(), VERSION, state)
+        .await
+        .with_pairing(store.clone());
+    let _server = Server::start_with_mobile(
         &root,
         runtime_id.clone(),
         Some(args.port),
         dispatcher,
-        devices,
+        Arc::new(mobile::Registry(store.clone())),
+        Some(keys.clone()),
     )
     .await
     .map_err(|e| (EXIT_FAILED, format!("Cannot start the RPC server: {e}")))?;
 
     let bound = ws_endpoint(&root);
+    let pairing = match (&bound, args.no_pairing) {
+        (Some(endpoint), false) => match mobile::mint_offer(&store, &keys, endpoint) {
+            Ok(offer) => ready::Pairing::Offer {
+                url: offer.url,
+                endpoint: endpoint.clone(),
+                device_id: offer.device_id,
+            },
+            Err(e) => {
+                tracing::warn!("pairing offer unavailable: {e}");
+                ready::Pairing::Unavailable
+            }
+        },
+        (_, true) => ready::Pairing::Disabled,
+        _ => ready::Pairing::Unavailable,
+    };
     let readiness = ready::Readiness {
         runtime_id,
         advertised: bound.clone(),
         bound,
+        pairing,
     };
     // Stdout is the readiness API: nothing else may be written there.
     let mut out = std::io::stdout().lock();
-    writeln!(
-        out,
-        "{}",
-        ready::render(&readiness, args.json, args.no_pairing)
-    )
-    .and_then(|()| out.flush())
-    .map_err(|e| (EXIT_FAILED, e.to_string()))?;
+    writeln!(out, "{}", ready::render(&readiness, args.json))
+        .and_then(|()| out.flush())
+        .map_err(|e| (EXIT_FAILED, e.to_string()))?;
     drop(out);
     shutdown_signal().await;
     Ok(())

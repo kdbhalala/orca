@@ -10,7 +10,9 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::{Semaphore, mpsc};
+mod e2ee;
 mod server;
+pub use orca_mobile::desktop::HostKeys;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -169,6 +171,7 @@ struct State<D> {
     id: String,
     secret: String,
     devices: Arc<dyn DeviceRegistry>,
+    mobile: Option<Arc<HostKeys>>,
     dispatch: D,
     pools: [Semaphore; 5],
 }

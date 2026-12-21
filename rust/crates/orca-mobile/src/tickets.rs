@@ -32,7 +32,7 @@ pub fn hash_token(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
 }
 
-fn matches(stored: &Option<String>, candidate: &str) -> bool {
+pub(crate) fn matches(stored: &Option<String>, candidate: &str) -> bool {
     if candidate.is_empty() || candidate.len() > MAX_PAIRING_TOKEN_LENGTH {
         return false;
     }
@@ -67,6 +67,27 @@ pub fn plan_ticket_exchange(
     }
     if !matches(&row.token_hash, presented_token) {
         return Err(TicketAlreadyExchanged);
+    }
+    plan_signed_in_exchange(devices, device_id, exchange_token, now_ms)
+}
+
+/// Same as `plan_ticket_exchange` for a caller already signed in with the pairing token.
+pub fn plan_signed_in_exchange(
+    devices: &[Device],
+    device_id: &str,
+    exchange_token: &str,
+    now_ms: u64,
+) -> Result<Vec<Device>, ExchangeError> {
+    use ExchangeError::*;
+    let row = devices
+        .iter()
+        .find(|d| d.device_id == device_id)
+        .ok_or(DeviceNotFound)?;
+    if row.parent_device_id.is_some() {
+        return Err(DelegatedDevice);
+    }
+    if !row.ticket || row.credential_kind.is_some() || row.token_hash.is_none() {
+        return Err(NotATicket);
     }
     if matches(&row.exchange_token_hash, exchange_token) {
         return Ok(devices.to_vec());

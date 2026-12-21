@@ -5,6 +5,7 @@ use orca_core::models::{
 };
 use orca_daemon::{Error as DaemonError, Frame, Registry, SessionId};
 use orca_methods::{Deps, MethodRouter, WorkspaceCatalog};
+use orca_mobile::store::PairingStore;
 use orca_pty::PtyOptions;
 use orca_rpc::{Caller, Dispatch, RpcError, STREAM_QUEUE_CAPACITY};
 use orca_state::ProfileStateStore;
@@ -36,6 +37,7 @@ pub struct Orcad {
     modes: Arc<Mutex<HashMap<SessionId, String>>>,
     subscriptions: Arc<Mutex<HashMap<String, ActiveSubscription>>>,
     next_sub_seq: AtomicU64,
+    pairing: Option<Arc<PairingStore>>,
 }
 
 impl Orcad {
@@ -62,7 +64,33 @@ impl Orcad {
             modes: Arc::default(),
             subscriptions: Arc::default(),
             next_sub_seq: AtomicU64::new(1),
+            pairing: None,
         }
+    }
+
+    pub fn with_pairing(mut self, store: Arc<PairingStore>) -> Self {
+        self.pairing = Some(store);
+        self
+    }
+
+    fn exchange_ticket(&self, params: &Value, caller: &Caller) -> Result<Value, RpcError> {
+        let (Some(store), Caller::Paired(device)) = (&self.pairing, caller) else {
+            return Err(RpcError::new(
+                "runtime_error",
+                "pairing_ticket_exchange_unavailable",
+            ));
+        };
+        let token = params["deviceToken"]
+            .as_str()
+            .filter(|t| !t.is_empty() && t.len() <= 512)
+            .ok_or_else(|| RpcError::new("invalid_argument", "Invalid deviceToken"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        store
+            .exchange(&device.id, token, now)
+            .map(|()| json!({}))
+            .map_err(|e| RpcError::new("runtime_error", format!("{e:?}")))
     }
 
     fn track_subscription(
@@ -454,7 +482,7 @@ impl Dispatch for Orcad {
                 "graphStatus": "ready",
                 "appVersion": self.version,
                 "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": []
+                "capabilities": ["pairing.ticket-exchange.v1"]
             })),
             "host.platform" => to_value(&HostPlatformResult {
                 platform: match std::env::consts::OS {
@@ -464,6 +492,7 @@ impl Dispatch for Orcad {
                 }
                 .into(),
             }),
+            "pairing.exchangeTicket" => self.exchange_ticket(&params, &caller),
             "runtime.clientEvents.unsubscribe" => {
                 Ok(json!({"unsubscribed": self.remove_subscription(&params)}))
             }

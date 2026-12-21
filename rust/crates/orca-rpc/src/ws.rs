@@ -20,7 +20,7 @@ pub async fn serve<D: Dispatch>(listener: TcpListener, state: Arc<State<D>>) {
     }
 }
 
-async fn pump_stream(
+pub(crate) async fn pump_stream(
     id: String,
     runtime_id: String,
     mut rx: mpsc::Receiver<Value>,
@@ -89,6 +89,14 @@ async fn connection<D: Dispatch>(stream: TcpStream, state: Arc<State<D>>) {
                 last = Instant::now();
                 match frame {
                     Some(Ok(Message::Text(text))) => {
+                        if bound.is_none()
+                            && let Some(host) = state.mobile.clone()
+                            && crate::e2ee::is_hello(text.as_str())
+                        {
+                            streams.abort_all();
+                            crate::e2ee::run(sink, source, state.clone(), host, text.to_string(), conn_id.clone()).await;
+                            return;
+                        }
                         while streams.try_join_next().is_some() {}
                         match state
                             .request_ws(text.as_bytes(), Some(&mut bound), &tx, &conn_id)
