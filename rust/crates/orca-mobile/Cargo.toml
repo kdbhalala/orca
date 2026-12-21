@@ -16,6 +16,5 @@ hkdf = "0.12"
 sha2 = "0.10"
 base64 = "0.22"
 serde_json.workspace = true
-thiserror.workspace = true
 subtle = "2.6"
 getrandom = "0.4"
