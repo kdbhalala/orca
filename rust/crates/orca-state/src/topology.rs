@@ -365,7 +365,10 @@ fn live_tab_ids(session: &PersistedWorkspaceSession) -> HashSet<String> {
         .collect()
 }
 
-fn advance_topology_revision(session: &mut PersistedWorkspaceSession, worktree_id: &str) {
+pub(crate) fn advance_topology_revision(
+    session: &mut PersistedWorkspaceSession,
+    worktree_id: &str,
+) {
     let map = session
         .topology_revision_by_worktree_id
         .get_or_insert_with(BTreeMap::new);

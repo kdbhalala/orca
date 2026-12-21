@@ -17,6 +17,7 @@ pub mod parts;
 pub mod paths;
 pub mod row_cache;
 pub mod schema;
+pub mod session_ops;
 pub mod store;
 pub mod topology;
 pub mod types;
