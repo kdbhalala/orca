@@ -3,6 +3,7 @@
 pub mod envelope;
 pub mod error;
 pub mod ids;
+pub mod models;
 
 pub use envelope::{
     ExpectedRuntimeSource, RpcFailure, RpcFailureMeta, RpcFrame, RpcKeepalive, RpcResponse,
