@@ -24,6 +24,7 @@ type Consumer<'a> = &'a mut (dyn FnMut(&[u8]) + Send + 'a);
 
 pub struct GitRunner {
     program: OsString,
+    routed: bool,
     admission: Admission,
     router: Arc<dyn GitHostRouter>,
     inherited: HashMap<String, String>,
@@ -55,6 +56,7 @@ impl GitRunner {
     pub fn new(config: AdmissionConfig) -> Self {
         Self {
             program: OsString::from("git"),
+            routed: false,
             admission: Admission::new(config),
             router: Arc::new(LocalOnlyRouter),
             inherited: std::env::vars_os()
@@ -75,6 +77,7 @@ impl GitRunner {
 
     pub fn with_router(mut self, router: Arc<dyn GitHostRouter>) -> Self {
         self.router = router;
+        self.routed = true;
         self
     }
 
@@ -83,6 +86,9 @@ impl GitRunner {
         self
     }
 
+    pub(crate) fn native_reads(&self) -> bool {
+        !self.routed && self.program == "git"
+    }
     pub fn admission(&self) -> &Admission {
         &self.admission
     }
