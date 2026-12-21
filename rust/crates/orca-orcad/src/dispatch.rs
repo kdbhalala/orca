@@ -4,10 +4,10 @@ use orca_core::models::{
     terminal::{TerminalDisplayModeResult, TerminalSendReceipt, TerminalSendResult},
 };
 use orca_daemon::{Error as DaemonError, Frame, Registry, SessionId};
-use orca_db::Db;
 use orca_methods::{Deps, MethodRouter, WorkspaceCatalog};
 use orca_pty::PtyOptions;
 use orca_rpc::{Caller, Dispatch, RpcError, STREAM_QUEUE_CAPACITY};
+use orca_state::ProfileStateStore;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -39,11 +39,18 @@ pub struct Orcad {
 }
 
 impl Orcad {
-    pub fn new(runtime_id: String, version: &'static str, db: Option<Db>) -> Self {
-        let catalog = WorkspaceCatalog::new();
-        let mut deps = Deps::new(runtime_id.clone(), catalog);
-        if let Some(db) = db {
-            deps = deps.with_db(db);
+    pub async fn new(
+        runtime_id: String,
+        version: &'static str,
+        state: Option<ProfileStateStore>,
+    ) -> Self {
+        let mut deps = Deps::new(runtime_id.clone(), WorkspaceCatalog::new());
+        if let Some(state) = state {
+            match WorkspaceCatalog::from_state(state.clone()).await {
+                Ok(catalog) => deps = Deps::new(runtime_id.clone(), catalog),
+                Err(e) => tracing::warn!("workspace catalog unavailable: {e}"),
+            }
+            deps = deps.with_state(state);
         }
         let mut methods = MethodRouter::new();
         orca_methods::register(&mut methods, deps);
