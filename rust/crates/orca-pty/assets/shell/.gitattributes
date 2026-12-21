@@ -1,0 +1,2 @@
+# Embedded byte-for-byte; a CRLF checkout would break the shells.
+* text eol=lf

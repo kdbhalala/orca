@@ -6,17 +6,19 @@ use orca_core::models::{
 use orca_daemon::{Error as DaemonError, Frame, Registry, SessionId};
 use orca_methods::{Deps, MethodRouter, WorkspaceCatalog};
 use orca_mobile::store::PairingStore;
-use orca_pty::PtyOptions;
+use orca_pty::{PtyEnvOptions, PtyOptions, ShellRequest, StartupDelivery};
 use orca_rpc::{Caller, Dispatch, RpcError, STREAM_QUEUE_CAPACITY};
 use orca_state::ProfileStateStore;
+use orca_terminal::OscEvent;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -34,6 +36,8 @@ pub struct Orcad {
     version: &'static str,
     sessions: Registry,
     methods: MethodRouter,
+    catalog: WorkspaceCatalog,
+    wrapper_dir: Option<PathBuf>,
     modes: Arc<Mutex<HashMap<SessionId, String>>>,
     subscriptions: Arc<Mutex<HashMap<String, ActiveSubscription>>>,
     next_sub_seq: AtomicU64,
@@ -54,6 +58,7 @@ impl Orcad {
             }
             deps = deps.with_state(state);
         }
+        let catalog = deps.catalog.clone();
         let mut methods = MethodRouter::new();
         orca_methods::register(&mut methods, deps);
         Self {
@@ -61,6 +66,8 @@ impl Orcad {
             version,
             sessions: Registry::default(),
             methods,
+            catalog,
+            wrapper_dir: None,
             modes: Arc::default(),
             subscriptions: Arc::default(),
             next_sub_seq: AtomicU64::new(1),
@@ -70,6 +77,12 @@ impl Orcad {
 
     pub fn with_pairing(mut self, store: Arc<PairingStore>) -> Self {
         self.pairing = Some(store);
+        self
+    }
+
+    /// Folder for generated shell wrappers; without it shells start plain.
+    pub fn with_shell_wrappers(mut self, dir: PathBuf) -> Self {
+        self.wrapper_dir = Some(dir);
         self
     }
 
@@ -172,16 +185,91 @@ fn dimension(p: &Value, key: &str, default: u16) -> Result<u16, RpcError> {
     }
 }
 
-fn default_shell() -> (String, Vec<String>) {
-    if cfg!(windows) {
-        let shell = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
-        return (shell, vec![]);
+/// `env`, `envToDelete`, `command` and `shell` of a create request, checked for values that cannot spawn.
+fn shell_request(p: &Value) -> Result<(ShellRequest, PtyEnvOptions), RpcError> {
+    let invalid = |key: &str| RpcError::new("invalid_argument", format!("Invalid {key}"));
+    let text = |key: &str| match &p[key] {
+        Value::Null => Ok(None),
+        Value::String(s) if !s.contains('\0') => Ok(Some(s.clone()).filter(|s| !s.is_empty())),
+        _ => Err(invalid(key)),
+    };
+    let mut env = PtyEnvOptions {
+        inherited: std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect(),
+        ..Default::default()
+    };
+    match &p["env"] {
+        Value::Null => {}
+        Value::Object(map) => {
+            for (key, value) in map {
+                let value = value.as_str().ok_or_else(|| invalid("env"))?;
+                if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') {
+                    return Err(invalid("env"));
+                }
+                env.requested.insert(key.clone(), value.to_owned());
+            }
+        }
+        _ => return Err(invalid("env")),
     }
-    let shell = std::env::var("SHELL")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/bin/sh".into());
-    (shell, vec!["-l".into()])
+    match &p["envToDelete"] {
+        Value::Null => {}
+        Value::Array(keys) => {
+            for key in keys {
+                let key = key.as_str().ok_or_else(|| invalid("envToDelete"))?;
+                env.delete.push(key.to_owned());
+            }
+        }
+        _ => return Err(invalid("envToDelete")),
+    }
+    let mut request = ShellRequest {
+        cwd: text("cwd")?.map(PathBuf::from),
+        startup_command: text("command")?,
+        ..Default::default()
+    };
+    // Like Electron, `shell` picks a Windows shell; other hosts use the login shell.
+    if let Some(shell) = text("shell")?.filter(|_| cfg!(windows)) {
+        let name = shell.to_ascii_lowercase();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        if !matches!(
+            name,
+            "powershell" | "pwsh" | "cmd" | "wsl" | "bash" | "git-bash"
+        ) {
+            return Err(invalid("shell"));
+        }
+        request.shell_override = Some(format!("{name}.exe"));
+    }
+    Ok((request, env))
+}
+
+const SHELL_READY_TIMEOUT: Duration = Duration::from_secs(15);
+/// The marker can precede the line editor's raw mode.
+const READY_SETTLE: Duration = Duration::from_millis(30);
+
+/// Type `input` once the shell is ready, or after the timeout when no marker arrives.
+async fn type_when_ready(sessions: Registry, id: SessionId, input: Vec<u8>) {
+    let Ok(mut attachment) = sessions.attach(id, Some(0)).await else {
+        return;
+    };
+    let ready = async {
+        while let Ok(Some(frame)) = attachment.recv().await {
+            if let Frame::Output { events, .. } = frame
+                && events.contains(&OscEvent::ShellReady)
+            {
+                tokio::time::sleep(READY_SETTLE).await;
+                return;
+            }
+        }
+    };
+    if tokio::time::timeout(SHELL_READY_TIMEOUT, ready)
+        .await
+        .is_err()
+    {
+        tracing::warn!("terminal {id}: no shell-ready marker, typing the startup command anyway");
+    }
+    if let Err(e) = sessions.write(id, input).await {
+        tracing::warn!("terminal {id}: startup command not delivered: {e}");
+    }
 }
 
 fn to_value<T: serde::Serialize>(v: &T) -> Result<Value, RpcError> {
@@ -198,34 +286,51 @@ fn current_mode(modes: &Mutex<HashMap<SessionId, String>>, id: SessionId) -> Str
 
 impl Orcad {
     async fn create(&self, p: &Value) -> Result<(SessionId, String), RpcError> {
-        let cwd = p["cwd"]
-            .as_str()
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .or_else(|| std::env::var_os("USERPROFILE"))
-                    .map(PathBuf::from)
-            })
-            .unwrap_or_else(std::env::temp_dir);
-        let (shell_path, shell_args) = default_shell();
-        let title = shell_path
+        let (mut request, env) = shell_request(p)?;
+        if request.cwd.is_none()
+            && let Some(selector) = p["worktree"].as_str().filter(|s| !s.is_empty())
+        {
+            // A command must never run in the home folder because its workspace is unknown.
+            let key = selector.strip_prefix("id:").unwrap_or(selector);
+            let workspace = self
+                .catalog
+                .find_workspace(key)
+                .or_else(|| self.catalog.find_workspace_by_path(Path::new(key)))
+                .ok_or_else(|| {
+                    RpcError::new(
+                        "selector_not_found",
+                        format!("Worktree not found: {selector}"),
+                    )
+                })?;
+            request.cwd = Some(workspace.path);
+        }
+        request.wrapper_dir.clone_from(&self.wrapper_dir);
+        let (cols, rows) = (dimension(p, "cols", 80)?, dimension(p, "rows", 24)?);
+        let (opts, startup) =
+            tokio::task::spawn_blocking(move || PtyOptions::from_shell(&request, &env, cols, rows))
+                .await
+                .map_err(|e| RpcError::new("internal_error", e.to_string()))?
+                .map_err(|e| RpcError::new("terminal_error", e.to_string()))?;
+        let title = opts
+            .shell_path
             .rsplit(['/', '\\'])
             .next()
             .unwrap_or("shell")
             .to_owned();
-        let opts = PtyOptions {
-            shell_path,
-            shell_args,
-            cwd,
-            env: std::env::vars().collect(),
-            cols: dimension(p, "cols", 80)?,
-            rows: dimension(p, "rows", 24)?,
-        };
         let id = self
             .sessions
             .create(opts, SCROLLBACK)
             .await
             .map_err(failure)?;
+        match startup {
+            StartupDelivery::Shell => {}
+            StartupDelivery::Type(input) => {
+                self.sessions.write(id, input).await.map_err(failure)?;
+            }
+            StartupDelivery::TypeWhenReady(input) => {
+                tokio::spawn(type_when_ready(self.sessions.clone(), id, input));
+            }
+        }
         Ok((id, title))
     }
 
@@ -539,6 +644,51 @@ impl Dispatch for Orcad {
                     let _ = entry.cancel.send(());
                 }
             }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn held_command_is_typed_only_after_the_ready_marker() {
+        let sessions = Registry::default();
+        let script = "stty -echo; sleep 0.3; read -t 1 early; printf '\\033]777;orca-shell-ready\\007'; read late; echo \"[$early|$late]\"; sleep 5";
+        let opts = PtyOptions {
+            shell_path: "/bin/bash".into(),
+            shell_args: vec!["-c".into(), script.into()],
+            cwd: std::env::temp_dir(),
+            env: [("PATH".into(), "/usr/bin:/bin".into())].into(),
+            cols: 80,
+            rows: 24,
+        };
+        let id = sessions.create(opts, SCROLLBACK).await.expect("create");
+        let mut view = sessions.attach(id, Some(0)).await.expect("attach");
+        tokio::spawn(type_when_ready(sessions.clone(), id, b"go\r".to_vec()));
+        let mut seen = String::new();
+        while !seen.contains("[|go]") {
+            let frame = tokio::time::timeout(Duration::from_secs(10), view.recv())
+                .await
+                .unwrap_or_else(|_| panic!("timeout: {seen:?}"));
+            if let Ok(Some(Frame::Output { bytes, .. })) = frame {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+            }
+        }
+        sessions.kill(id).await.expect("kill");
+    }
+
+    #[test]
+    fn create_request_refuses_values_that_cannot_spawn() {
+        for bad in [
+            json!({"env": {"A=B": "x"}}),
+            json!({"env": {"A": "x\0"}}),
+            json!({"env": {"A": 1}}),
+            json!({"command": "a\0"}),
+            json!({"command": ["a"]}),
+        ] {
+            assert!(shell_request(&bad).is_err(), "{bad}");
         }
     }
 }

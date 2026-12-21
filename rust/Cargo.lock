@@ -3032,6 +3032,7 @@ dependencies = [
  "orca-pty",
  "orca-rpc",
  "orca-state",
+ "orca-terminal",
  "serde",
  "serde_json",
  "tempfile",
@@ -3061,6 +3062,7 @@ dependencies = [
 name = "orca-pty"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "libc",
  "orca-terminal",
  "portable-pty",
@@ -3069,6 +3071,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

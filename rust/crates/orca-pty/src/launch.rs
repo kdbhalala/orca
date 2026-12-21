@@ -1,5 +1,9 @@
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+use crate::shell_integration::shell_name;
+use crate::shell_integration::{StartupDelivery, install_shell_wrappers, integrate};
+
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchError {
     #[error("No executable Unix shell found (tried: {0})")]
@@ -14,7 +18,10 @@ pub struct ShellRequest {
     pub cwd: Option<PathBuf>,
     /// User shell args; ignored when a startup command is present.
     pub shell_args: Option<Vec<String>>,
-    pub has_startup_command: bool,
+    /// Command the new shell runs at its first prompt.
+    pub startup_command: Option<String>,
+    /// Private folder for the shell wrappers; `None` starts the shell unwrapped.
+    pub wrapper_dir: Option<PathBuf>,
     pub home: Option<PathBuf>,
 }
 
@@ -85,7 +92,7 @@ pub fn plan_shell_launch(
         Some(c) if !c.as_os_str().is_empty() => c.clone(),
         _ => safe_default_cwd(req.home.as_deref())?,
     };
-    if req.has_startup_command
+    if req.startup_command.is_some()
         && is_root_like(&cwd)
         && !(cfg!(windows) && req.cwd.is_some() && cwd.has_root())
     {
@@ -98,7 +105,12 @@ pub fn plan_shell_launch(
             .clone()
             .or_else(|| env.get("ORCA_TERMINAL_WINDOWS_SHELL").cloned())
             .unwrap_or_else(|| "powershell.exe".to_owned());
-        if shell.eq_ignore_ascii_case("git-bash.exe") || shell.eq_ignore_ascii_case("git-bash") {
+        let lower = shell.to_ascii_lowercase();
+        // A bare `bash.exe` on PATH is WSL's.
+        if matches!(
+            lower.as_str(),
+            "git-bash.exe" | "git-bash" | "bash" | "bash.exe"
+        ) {
             shell = ["ProgramFiles", "ProgramW6432", "LOCALAPPDATA"]
                 .iter()
                 .filter_map(|k| env.get(*k))
@@ -110,25 +122,12 @@ pub fn plan_shell_launch(
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "powershell.exe".into());
         }
-        let name = shell
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        // `PtyOptions::from_shell` adds the arguments of the known shells.
         let shell_args = req
             .shell_args
             .clone()
-            .filter(|_| !req.has_startup_command)
-            .unwrap_or_else(|| match name.as_str() {
-                "bash.exe" => vec![
-                    "-c".into(),
-                    r#"chcp.com 65001 >/dev/null 2>&1; exec "$BASH" --login -i"#.into(),
-                ],
-                "cmd.exe" => vec!["/K".into(), "chcp 65001 >nul".into()],
-                "pwsh.exe" | "powershell.exe" => vec!["-NoLogo".into(), "-NoExit".into()],
-                "wsl.exe" => vec!["--cd".into(), cwd.to_string_lossy().into_owned()],
-                _ => Vec::new(),
-            });
+            .filter(|_| req.startup_command.is_none())
+            .unwrap_or_default();
         Ok(ShellLaunchPlan {
             shell_path: shell,
             shell_args,
@@ -145,7 +144,7 @@ pub fn plan_shell_launch(
             .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
             .unwrap_or_else(|| "/bin/zsh".to_owned());
         let shell_path = resolve_unix_shell(&preferred)?;
-        let user_args = if req.has_startup_command {
+        let user_args = if req.startup_command.is_some() {
             None
         } else {
             req.shell_args.clone()
@@ -165,12 +164,13 @@ impl crate::PtyOptions {
         environment: &crate::PtyEnvOptions,
         cols: u16,
         rows: u16,
-    ) -> Result<Self, LaunchError> {
+    ) -> Result<(Self, StartupDelivery), LaunchError> {
         let mut env = crate::build_pty_env(environment);
         let ShellLaunchPlan {
             shell_path,
-            shell_args,
-            cwd,
+            mut shell_args,
+            #[cfg_attr(unix, allow(unused_mut))]
+            mut cwd,
         } = plan_shell_launch(req, &env)?;
         #[cfg(unix)]
         if !environment.delete.iter().any(|key| key == "SHELL")
@@ -183,14 +183,42 @@ impl crate::PtyOptions {
             env.entry("CHERE_INVOKING".into())
                 .or_insert_with(|| "1".into());
         }
-        Ok(Self {
-            shell_path,
-            shell_args,
-            cwd,
-            env,
-            cols,
-            rows,
-        })
+        let root = req.wrapper_dir.as_deref().and_then(|dir| {
+            install_shell_wrappers(dir)
+                .inspect_err(|e| {
+                    tracing::warn!("shell wrappers not written, starting a plain shell: {e}");
+                })
+                .ok()
+        });
+        let user_args = req.shell_args.is_some() && req.startup_command.is_none();
+        let mut args = shell_args.clone();
+        let startup = integrate(
+            &shell_path,
+            &mut args,
+            &cwd,
+            &mut env,
+            req.startup_command.as_deref(),
+            root.as_deref(),
+        );
+        if !user_args {
+            shell_args = args;
+        }
+        #[cfg(windows)]
+        if shell_name(&shell_path) == "wsl.exe" {
+            // The guest script opens the folder; Windows cannot start in every WSL path.
+            cwd = safe_default_cwd(req.home.as_deref())?;
+        }
+        Ok((
+            Self {
+                shell_path,
+                shell_args,
+                cwd,
+                env,
+                cols,
+                rows,
+            },
+            startup,
+        ))
     }
 }
 

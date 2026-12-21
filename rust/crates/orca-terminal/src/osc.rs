@@ -1,9 +1,11 @@
 //! Byte-level OSC scanner for the sequences Orca reads outside the grid:
-//! title (0/1/2), cwd (7), agent status (9999), program status (7501), prompt start (133;A).
+//! title (0/1/2), cwd (7), agent status (9999), program status (7501),
+//! prompt and command marks (133;A/C/D), shell ready (777).
 //! Mirrors `terminal-osc-cwd-title-scanner.ts`, `agent-status-osc.ts`, `program-status/osc-scanner.ts`.
 
 const MAX_BODY: usize = 64 * 1024;
 const MAX_TITLE_CHARS: usize = 1024;
+const MAX_MARKED_ROW: usize = 16 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OscEvent {
@@ -15,6 +17,11 @@ pub enum OscEvent {
     /// Raw body after `7501;`.
     ProgramStatus(Vec<u8>),
     PromptStart,
+    CommandStart,
+    /// `None` when the shell reported no usable exit code.
+    CommandFinished(Option<i32>),
+    /// The shell's line editor accepts input.
+    ShellReady,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +38,10 @@ pub struct OscScanner {
     state: State,
     body: Vec<u8>,
     overflow: bool,
+    /// Last two OSC 133 marks with no output between them; 0 is none.
+    marks: [u8; 2],
+    /// Bytes since the last mark, counted only while `marks` is set.
+    span: usize,
 }
 
 impl Default for OscScanner {
@@ -39,6 +50,8 @@ impl Default for OscScanner {
             state: State::Ground,
             body: Vec::new(),
             overflow: false,
+            marks: [0; 2],
+            span: 0,
         }
     }
 }
@@ -54,12 +67,17 @@ impl OscScanner {
                 State::Ground => {
                     if b == 0x1b {
                         self.state = State::Esc;
+                    } else {
+                        self.note_output(b);
                     }
                 }
                 State::Esc => match b {
                     b']' => self.begin_body(),
                     0x1b => {}
-                    _ => self.state = State::Ground,
+                    _ => {
+                        self.state = State::Ground;
+                        self.note_output(b);
+                    }
                 },
                 State::Body => match b {
                     0x07 => self.finish(out),
@@ -85,7 +103,36 @@ impl OscScanner {
 
     fn abort(&mut self) {
         self.body.clear();
+        self.marks = [0; 2];
         self.state = State::Ground;
+    }
+
+    /// Output separates marks, except one row inside an app's open `A B` zone.
+    fn note_output(&mut self, b: u8) {
+        if self.marks == [0; 2] {
+            return;
+        }
+        self.span += 1;
+        if self.marks != *b"AB" || matches!(b, b'\r' | b'\n') || self.span > MAX_MARKED_ROW {
+            self.marks = [0; 2];
+        }
+    }
+
+    /// Apps print `A B C D;0` around their own rows; that `D` is no command exit.
+    fn command_mark(&mut self, rest: &[u8]) -> Option<OscEvent> {
+        let mut parts = rest.split(|&b| b == b';');
+        let (kind, code) = (parts.next()?, parts.next());
+        let app_zone = kind == b"D" && code == Some(b"0") && self.marks == *b"BC";
+        self.marks = [self.marks[1], kind.first().copied().unwrap_or(0)];
+        self.span = 0;
+        match kind {
+            b"A" => Some(OscEvent::PromptStart),
+            b"C" => Some(OscEvent::CommandStart),
+            b"D" if !app_zone => Some(OscEvent::CommandFinished(
+                code.and_then(|c| std::str::from_utf8(c).ok()?.parse().ok()),
+            )),
+            _ => None,
+        }
     }
 
     fn push(&mut self, b: u8) {
@@ -102,9 +149,14 @@ impl OscScanner {
         if self.overflow {
             return;
         }
-        if let Some(ev) = classify(&body) {
-            out.push(ev);
-        }
+        let event = match body.strip_prefix(b"133;") {
+            Some(rest) => self.command_mark(rest),
+            None => {
+                self.note_output(0);
+                classify(&body)
+            }
+        };
+        out.extend(event);
     }
 }
 
@@ -116,7 +168,7 @@ fn classify(body: &[u8]) -> Option<OscEvent> {
         b"7" => parse_file_uri(rest).map(OscEvent::Cwd),
         b"9999" => Some(OscEvent::AgentStatus(rest.to_vec())),
         b"7501" => Some(OscEvent::ProgramStatus(rest.to_vec())),
-        b"133" if rest.first() == Some(&b'A') => Some(OscEvent::PromptStart),
+        b"777" if rest == b"orca-shell-ready" => Some(OscEvent::ShellReady),
         _ => None,
     }
 }
@@ -208,6 +260,26 @@ mod tests {
                 OscEvent::Title("t2".into()),
             ]
         );
+    }
+
+    #[test]
+    fn command_marks_ignore_zones_an_app_draws_inside_its_command() {
+        let done = |code| OscEvent::CommandFinished(code);
+        let run: &[u8] = b"\x1b]133;C\x07out\r\n\x1b]133;D;3\x07\x1b]133;D\x07";
+        assert_eq!(
+            scan_all(&[run]),
+            [OscEvent::CommandStart, done(Some(3)), done(None)]
+        );
+        let zone: &[u8] = b"\x1b]133;A\x07\x1b]133;B\x07\x1b[1mrow\x1b]133;C\x07\x1b]133;D;0\x07";
+        assert_eq!(
+            scan_all(&[zone]),
+            [OscEvent::PromptStart, OscEvent::CommandStart]
+        );
+        // A shell's typed line ends with a line break before C.
+        let shell: &[u8] = b"\x1b]133;B\x07ls\r\n\x1b]133;C\x07\x1b]133;D;0\x07";
+        assert_eq!(scan_all(&[shell]), [OscEvent::CommandStart, done(Some(0))]);
+        let split: [&[u8]; 2] = [b"\x1b]777;orca-shell", b"-ready\x07\x1b]777;notify;a;b\x07"];
+        assert_eq!(scan_all(&split), [OscEvent::ShellReady]);
     }
 
     #[test]

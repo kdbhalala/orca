@@ -22,6 +22,7 @@ orca-os = { path = "../orca-os" }
 orca-pty = { path = "../orca-pty" }
 orca-rpc = { path = "../orca-rpc" }
 orca-state = { path = "../orca-state" }
+orca-terminal = { path = "../orca-terminal" }
 anyhow.workspace = true
 thiserror.workspace = true
 clap.workspace = true

@@ -100,7 +100,8 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
     let store = Arc::new(PairingStore::default());
     let dispatcher = dispatch::Orcad::new(runtime_id.clone(), VERSION, state)
         .await
-        .with_pairing(store.clone());
+        .with_pairing(store.clone())
+        .with_shell_wrappers(root.join("shell-wrappers"));
     let _server = Server::start_with_mobile(
         &root,
         runtime_id.clone(),
