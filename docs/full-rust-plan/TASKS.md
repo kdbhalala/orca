@@ -127,7 +127,7 @@ Keep a runnable binary at every phase. Measure on macOS arm64 (same 10-run, 120 
 | **Phase 2: GPUI Shell + Terminal MVP**               | Bootable Orca GPUI desktop app with sidebar, tabs, split panes, GPU terminal, local + SSH + WSL                                                                           | T15, T63–T69 (core), T73–T74, T83 (start)        | **Whole-app idle RAM gate:** ≤ **120 MiB** (≥ 85% reduction vs 805.5 MiB). **Startup to interactive terminal:** ≤ **400 ms**. **Key-to-glyph latency p99:** ≤ **8 ms**. **Terminal `cat` throughput:** ≥ Electron + WebGL baseline. **Scroll:** 120 fps steady on ProMotion / 60 fps on 60 Hz with 0 dropped frames on 50k-line scrollback.       |
 | **Phase 3: Editor, Git, Files & Core IDE**           | Editor/diff viewer, source-control UI, multi-provider git hosts, ripgrep, ports, settings, command palette                                                                | T24, T75, T78 (core), T72 (preflight/perms)      | **Whole-app idle RAM gate:** ≤ **150 MiB** with 1 repo + 3 terminals + 1 editor open. **Large diff open (5,000 lines):** ≤ **150 ms**. **Ripgrep search:** ≤ existing `rg` baseline.                                                                                                                                                              |
 | **Phase 4: Browser, Agents, Chat, Bots & Ecosystem** | `wry` pane, `chromiumoxide` + Lightpanda + `chrome-headless-shell`, all agent providers, native chat, AI vault, bots, connectors, plugins, speech, computer-use, emulator | T35–T62, T76–T77, T78 (rest), T79                | **Whole-app idle RAM gate (browser closed, agents idle):** ≤ **180 MiB**. **Lightpanda idle RAM:** ≤ **40 MiB** when active, **0 MiB** after 60–120 s idle reaper. **`chrome-headless-shell`:** **0 MiB** when idle (reaped after 60–120 s). **AI vault scan CPU:** ≤ closed PR #60377 Rust scanner. **Whole-app idle CPU:** ≤ **0.5%** (1 core). |
-| **Phase 5: Polish, Packaging & Cutover**             | Auto-updater, crash reporting, signing/notarization, Electron/Node/preload removal                                                                                        | T19, T70–T71, T81–T83                            | **Whole-app idle RAM gate (all features enabled, 10-run median, 120 s idle):** ≤ **200 MiB** (≤ 25% of 805.5 MiB baseline). Zero Electron/Chromium/Node/Bun binaries in release bundle. All golden journeys pass.                                                                                                                                 |
+| **Phase 5: Polish, Packaging & Cutover**             | Auto-updater, crash reporting, signing/notarization, Electron/Node/preload removal                                                                                        | T19, T70–T71, T81–T83, T86                       | **Whole-app idle RAM gate (all features enabled, 10-run median, 120 s idle):** ≤ **200 MiB** (≤ 25% of 805.5 MiB baseline). Zero Electron/Chromium/Node/Bun binaries in release bundle. All golden journeys pass.                                                                                                                                 |
 
 ---
 
@@ -162,7 +162,29 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 
 ---
 
-## 7. Detailed Migration Tasks (T01–T85)
+## 6b. Kept As-Is (Mobile, Cloud, Shared Build Scripts, Resources)
+
+These subsystems stay outside the Rust desktop rewrite, but the Rust backend must honor their wire contracts or update build wiring:
+
+- **Mobile app (`mobile/`, stays Expo / React Native):**
+  - Keep `mobile/app`, `mobile/assets`, `mobile/fastlane`, `mobile/locales`, `mobile/modules`, `mobile/packages/expo-two-way-audio`, `mobile/patches`, `mobile/plugins`, `mobile/src`, and `mobile/web-entry` unchanged.
+  - **Wire compatibility:** `mobile/rpc-foundation/` holds **118 golden RPC recordings** (`goldens/`), `pilot-scenarios.json`, `settings-recording-coverage.json`, and `live-probe/`. The Rust RPC server (`T17`, `T18`) must pass these goldens without modifying `mobile/`.
+  - **Scripts coupled to desktop code (`mobile/scripts/`, 10 files):** `check-node-tests-typecheck.mjs`, `check-tests-typecheck-ratchet.mjs`, `mobile-typecheck-compiler.mjs` (invoke repo typecheck/compiler tooling), plus 7 scenario/mock files importing `../../src/shared/...` (`mobile-lag-scenario.ts`, `repro-workspace-picker-lag.ts`, `mock-server-account-state.ts`, `mock-server-forked-chats-scenario.ts`, `mock-server-native-chat-scenario.ts`, `mock-server-rpc-handlers.ts`, `mock-server-session-tabs-fixture.ts`). `sync-compressed-locale-catalogs.cjs` reads `src/i18n/locales/*.json` (comment references mobile's locale source). Decouple these in **T86** before `T82` deletes `src/shared/`.
+  - Also keep `config/scripts/mobile-crash` (symbolication) and `config/scripts/package-manager` (pnpm lockfile check while `mobile/` and `cloud/` stay JS).
+- **Cloud services (`cloud/`, stays TypeScript server code):**
+  - All `cloud/apps/*`, `cloud/dev`, `cloud/docs`, `cloud/patches`, `cloud/scripts`, and `cloud/security` stay TypeScript/ops code with no Rust rewrite.
+  - **Contracts the Rust desktop MUST speak:** `cloud/packages/relay-contract` (1,228 lines → **T18**), `cloud/packages/push-contract` (322 lines → **T18** / **T64**), and `cloud/packages/connector-contract` (5,158 lines → **T53**).
+  - **Server-only (Rust desktop does not touch):** `cloud/packages/cloud-database` (995 lines) and `cloud/packages/postgres-schema` (555 lines).
+- **Build, release, signing, CI, and remote-host-build (`config/` and `config/scripts/`):**
+  - Replaced directly by Cargo + CI: `config/build-plugins`, `config/bun-aot-policy`, `config/oxlint-plugins`, `config/ast-grep`, `config/audit-tools`, `config/agent-plugins`, `config/scripts/{cli-distribution,desktop-build,desktop-distribution (JS wrapper),development,electron-installation,node-resolution,node-runtime,node-server,static-analysis,terminal-dependencies,test-fixtures,test-runtime,tool-invocation,typecheck,windows-apphang-repro,workspace,workspace-package-build}`.
+  - Reused or ported to Rust release/CI (**T01, T31, T34, T71, T81, T83**): `config/nsis` (Windows installer hooks), `config/docker` (headless/glibc 2.31 smoke containers), `config/scripts/ci`, `config/scripts/release`, `config/scripts/desktop-distribution` (codesign/notarization/AppImage/NSIS rules), `config/scripts/macos` (`Orca Agents.app` `LC_UUID`/TCC checks), `config/scripts/orcad-distribution` (single Rust `orcad` binary), `config/scripts/remote-host-build` (cross-compiled Rust `orca-wsl-guest`), `config/scripts/native-build` (merged into Cargo workspace), `config/scripts/build-identity` (`build.rs` `ORCA_BUILD_COMMIT`), `config/scripts/artifact-storage`, `config/scripts/archives`, `config/scripts/workflow`, `config/scripts/worktree-storage`, `config/scripts/dependency-security` (`cargo-deny`).
+  - Kept conditional on web client decision (**T82**): `config/scripts/build`, `config/scripts/mobile-web`, `config/scripts/mobile-web-app`, `config/scripts/web-build`.
+- **Bundled resources (`resources/`):**
+  - Keep and ship in the Rust bundle without `app.asar`: `resources/app-icons`, `resources/build` (entitlements + icons), `resources/darwin`, `resources/icon-source`, `resources/licenses` (augment via `cargo-about`/`cargo-deny`), `resources/linux`, `resources/native-chat-visuals`, `resources/notebook` (`kernel-bridge.py`), `resources/notification-sounds`, `resources/onboarding`, `resources/plugins`, `resources/skills`, `resources/tray`, `resources/win32`.
+
+---
+
+## 7. Detailed Migration Tasks (T01–T86)
 
 ### A. Workspace, Build & Shared Core
 
@@ -435,7 +457,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T17. Port wire-compatible RPC dispatcher (full method surface)
 
 1. **ID & Title:** T17 — Port wire-compatible RPC dispatcher
-2. **Current Orca code:** `src/main/runtime/rpc` (107,726 lines, 857 files — `core.ts`, `dispatcher.ts`, `dispatch/`, `methods/`), `src/shared/rpc-contract` (19,160 lines)
+2. **Current Orca code:** `src/main/runtime/rpc` (107,726 lines, 857 files — `core.ts`, `dispatcher.ts`, `dispatch/`, `methods/`), `src/shared/rpc-contract` (19,160 lines), `mobile/rpc-foundation` (118 golden recordings)
 3. **What it does today:** Dispatches hundreds of typed RPC methods (workspaces, terminals, files, git, browser, agents, bots, automations, pairing, settings, orchestration, UI state) to runtime services.
 4. **Rust replacement:** Static `match` / generated dispatch table in `orca-rpc::dispatch` mapping method strings to async Rust handlers returning `Result<T, RpcError>`.
 5. **How:**
@@ -451,7 +473,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T18. Port binary channels, mobile E2EE, pairing, and cloud relays
 
 1. **ID & Title:** T18 — Port binary channels, mobile E2EE, pairing, and cloud relays
-2. **Current Orca code:** `src/main/runtime/mobile-desktop-relay` (6,957 lines), `src/main/runtime/mobile-cloud-relay` (6,866 lines), `src/main/runtime/push` (4,943 lines), `src/main/runtime/rpc/server/runtime-binary-channels.ts`, `src/main/runtime/rpc/server/pairing/`, `src/shared/mobile-bridge` (12 lines)
+2. **Current Orca code:** `src/main/runtime/mobile-desktop-relay` (6,957 lines), `src/main/runtime/mobile-cloud-relay` (6,866 lines), `src/main/runtime/push` (4,943 lines), `src/main/runtime/rpc/server/runtime-binary-channels.ts`, `src/main/runtime/rpc/server/pairing/`, `src/shared/mobile-bridge` (12 lines), `cloud/packages/relay-contract` (1,228 lines), `cloud/packages/push-contract` (322 lines)
 3. **What it does today:** Handles QR pairing offers, ticket exchange, NaCl (`tweetnacl`) E2EE framing over `cloud/apps/relay`, delegated mobile devices, binary terminal/browser streams, and push notification triggers.
 4. **Rust replacement:** `crypto_box` / `xsalsa20poly1305` (exact `tweetnacl` wire compatibility), `qrcode` crate (SVG/matrix generation), `tokio-tungstenite` outbound relay client.
 5. **How:**
@@ -708,7 +730,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T34. Port WSL host integration and Rust `wsl-guest` binary
 
 1. **ID & Title:** T34 — Port WSL host integration and Rust `wsl-guest` binary
-2. **Current Orca code:** `src/main/wsl` (25,679 lines, 224 files), `src/wsl-guest` (7,345 lines, 53 files), `src/main/ipc/wsl` (3,093 lines), `src/wsl-guest/agent-hooks` (2,901 lines), `src/wsl-guest/transport` (2,774 lines), `src/wsl-guest/commands` (645 lines), `src/wsl-guest/plugins` (833 lines)
+2. **Current Orca code:** `src/main/wsl` (25,679 lines, 224 files), `src/wsl-guest` (7,345 lines, 53 files), `src/main/ipc/wsl` (3,093 lines), `src/wsl-guest/agent-hooks` (2,901 lines), `src/wsl-guest/transport` (2,774 lines), `src/wsl-guest/commands` (645 lines), `src/wsl-guest/plugins` (833 lines), `config/scripts/remote-host-build` (81 lines)
 3. **What it does today:** Discovers WSL distros, runs commands via `wsl.exe --exec`, manages WSL `orcad` lifecycle, forwards browser networking, and relays agent hooks from Linux guests to Windows host.
 4. **Rust replacement:** `orca-wsl` (Windows host side) + tiny static Linux Rust binary `orca-wsl-guest` (replacing Node `src/wsl-guest` scripts).
 5. **How:**
@@ -1021,7 +1043,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T53. Port chat connectors (Lark, Telegram, iMessage, Composio, Webhooks, Connector Cloud)
 
 1. **ID & Title:** T53 — Port chat connectors
-2. **Current Orca code:** `src/main/external-conversations` (14,017 lines, 81 files), `src/main/connector-cloud` (11,281 lines), `src/main/lark` (10,999 lines), `src/main/telegram` (6,155 lines), `src/main/imessage` (3,238 lines), `src/main/composio` (2,478 lines), `src/main/webhooks` (2,135 lines), `src/main/local-connectors` (963 lines), `src/main/connector-avatars` (162 lines), `src/main/managed-data-accounts` (1,206 lines), `src/shared/connectors` (2,760 lines), `src/shared/composio` (254 lines)
+2. **Current Orca code:** `src/main/external-conversations` (14,017 lines, 81 files), `src/main/connector-cloud` (11,281 lines), `src/main/lark` (10,999 lines), `src/main/telegram` (6,155 lines), `src/main/imessage` (3,238 lines), `src/main/composio` (2,478 lines), `src/main/webhooks` (2,135 lines), `src/main/local-connectors` (963 lines), `src/main/connector-avatars` (162 lines), `src/main/managed-data-accounts` (1,206 lines), `src/shared/connectors` (2,760 lines), `src/shared/composio` (254 lines), `cloud/packages/connector-contract` (5,158 lines)
 3. **What it does today:** Bridges external messaging apps and cloud webhooks into Orca bots and native chat conversations.
 4. **Rust replacement:** `orca-integrations::connectors` using `reqwest`, `tokio-tungstenite`, `axum` webhook listener, and T09 for macOS iMessage `chat.db`.
 5. **How:**
@@ -1166,7 +1188,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T62. Port text generation, avatars, media, notebooks, artifacts, and repo icons
 
 1. **ID & Title:** T62 — Port text generation, avatars, media, notebooks, artifacts, and repo icons
-2. **Current Orca code:** `src/main/text-generation` (5,060 lines), `src/main/avatar-generation` (1,625 lines), `src/main/media` (1,050 lines), `src/main/notebook` (416 lines), `src/main/artifacts` (1,876 lines), `src/main/repository-icons` (418 lines), `src/main/external-editors` (703 lines), `src/main/editor` (165 lines), `src/shared/text-generation` (914 lines), `src/shared/artifacts` (252 lines), `src/shared/avatar-generation` (69 lines)
+2. **Current Orca code:** `src/main/text-generation` (5,060 lines), `src/main/avatar-generation` (1,625 lines), `src/main/media` (1,050 lines), `src/main/notebook` (416 lines), `src/main/artifacts` (1,876 lines), `src/main/repository-icons` (418 lines), `src/main/external-editors` (703 lines), `src/main/editor` (165 lines), `src/shared/text-generation` (914 lines), `src/shared/artifacts` (252 lines), `src/shared/avatar-generation` (69 lines), `resources/notebook` (118 lines)
 3. **What it does today:** Generates PR/commit/branch names via LLM APIs, caches avatars/repo icons, serves media/artifacts, opens external editors (VS Code/Cursor/Zed), and formats text.
 4. **Rust replacement:** Small modules in `orca-integrations::misc` (`reqwest`, `image`, `orca-db` cache, `open`/`ProcessHost`).
 5. **How:**
@@ -1201,7 +1223,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T64. Port OS notifications and focus-state suppression
 
 1. **ID & Title:** T64 — Port OS notifications and focus-state suppression
-2. **Current Orca code:** `src/main/notifications` (1,080 lines, 11 files), `src/main/ipc/notifications` (1,717 lines), `native/notification-status-macos/main.swift` (28 lines), `native/windows-notifications` (47 lines), `src/shared/notifications` (778 lines), `src/renderer/src/components/notifications` (558 lines)
+2. **Current Orca code:** `src/main/notifications` (1,080 lines, 11 files), `src/main/ipc/notifications` (1,717 lines), `native/notification-status-macos/main.swift` (28 lines), `native/windows-notifications` (47 lines), `src/shared/notifications` (778 lines), `src/renderer/src/components/notifications` (558 lines), `resources/notification-sounds` (9 audio files)
 3. **What it does today:** Delivers native notifications for agent completions/approvals, suppresses duplicates when user is focused on the workspace, and tracks desktop away state for mobile push routing.
 4. **Rust replacement:** `orca-os::notifications`: macOS `objc2-user-notifications`, Linux `notify-rust` (D-Bus), Windows WinRT Toast (`windows` crate). Remove `native/windows-notifications` N-API addon.
 5. **How:**
@@ -1217,7 +1239,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T65. Port menu bar, system tray, and dock unread badge
 
 1. **ID & Title:** T65 — Port menu bar, system tray, and dock unread badge
-2. **Current Orca code:** `src/main/tray` (1,423 lines, 13 files), `src/main/dock` (321 lines, 3 files), `native/menu-bar-macos/main.swift` (208 lines), `native/linux-launcher-badge/launcher-badge.py` (162 lines)
+2. **Current Orca code:** `src/main/tray` (1,423 lines, 13 files), `src/main/dock` (321 lines, 3 files), `native/menu-bar-macos/main.swift` (208 lines), `native/linux-launcher-badge/launcher-badge.py` (162 lines), `resources/tray` (2 PNG template icons)
 3. **What it does today:** Shows macOS menu bar item (custom Swift helper with attention icon + dev badge), Linux/Windows tray icon, and unread count dock/taskbar badge.
 4. **Rust replacement:** `tray-icon` + `muda` (Linux/Windows/macOS) — or keep `native/menu-bar-macos` if custom dynamic attention rendering is needed; dock badge via `objc2-app-kit` (`NSApp.dockTile`), Linux Unity Launcher D-Bus (`zbus`, replacing Python `launcher-badge.py`), Windows `ITaskbarList3` overlay icon (`windows`).
 5. **How:**
@@ -1431,7 +1453,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T78. Build settings, onboarding, skills, plugins, integrations, and accounts UI
 
 1. **ID & Title:** T78 — Build settings, onboarding, skills, plugins, integrations, and accounts UI
-2. **Current Orca code:** `src/renderer/src/components/settings` (152,296 lines, 1,077 files), `src/renderer/src/components/plugins` (22,610 lines), `src/renderer/src/components/feature-wall` (14,388 lines), `src/renderer/src/components/skills` (14,141 lines), `src/renderer/src/components/onboarding` (7,995 lines), `src/renderer/src/components/feature-tips` (7,521 lines), `src/renderer/src/components/integrations` (4,690 lines), `src/renderer/src/components/contextual-tours` (3,088 lines), `src/renderer/src/components/languages` (2,765 lines), `src/renderer/src/components/provider-accounts` (2,337 lines), `src/renderer/src/components/agent-cli-update` (1,839 lines), `src/renderer/src/components/setup-guide` (1,383 lines), `src/renderer/src/components/managed-runtime` (1,067 lines), `src/renderer/src/components/orca-profiles` (874 lines), `src/renderer/src/components/network` (529 lines), `src/renderer/src/components/unexpected-signout` (302 lines), `src/renderer/src/components/machine-identity` (105 lines), `src/renderer/src/components/script-editor` (47 lines), `src/shared/feature-education` (1,816 lines), `src/shared/onboarding` (60 lines)
+2. **Current Orca code:** `src/renderer/src/components/settings` (152,296 lines, 1,077 files), `src/renderer/src/components/plugins` (22,610 lines), `src/renderer/src/components/feature-wall` (14,388 lines), `src/renderer/src/components/skills` (14,141 lines), `src/renderer/src/components/onboarding` (7,995 lines), `src/renderer/src/components/feature-tips` (7,521 lines), `src/renderer/src/components/integrations` (4,690 lines), `src/renderer/src/components/contextual-tours` (3,088 lines), `src/renderer/src/components/languages` (2,765 lines), `src/renderer/src/components/provider-accounts` (2,337 lines), `src/renderer/src/components/agent-cli-update` (1,839 lines), `src/renderer/src/components/setup-guide` (1,383 lines), `src/renderer/src/components/managed-runtime` (1,067 lines), `src/renderer/src/components/orca-profiles` (874 lines), `src/renderer/src/components/network` (529 lines), `src/renderer/src/components/unexpected-signout` (302 lines), `src/renderer/src/components/machine-identity` (105 lines), `src/renderer/src/components/script-editor` (47 lines), `src/shared/feature-education` (1,816 lines), `src/shared/onboarding` (60 lines), `resources/onboarding` (37 files)
 3. **What it does today:** Renders all settings categories (`SettingsGroup`, max 720 px column), onboarding wizard, skills browser, plugin catalog/consent dialogs, integration connectors, provider accounts, language picker, and CLI updater UI.
 4. **Rust replacement:** Data-driven GPUI settings renderer (schema -> `SettingsGroup` rows) + focused modal/page views.
 5. **How:**
@@ -1481,7 +1503,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T81. Build cross-platform packaging, signing, notarization, and CI
 
 1. **ID & Title:** T81 — Build cross-platform packaging, signing, notarization, and CI
-2. **Current Orca code:** `config/electron-builder.config.cjs` (1,379 lines), `config/scripts/desktop-distribution/`, `config/scripts/native-build/`, `.github/workflows/rust-native.yml`, `Casks` (0 code (2 assets))
+2. **Current Orca code:** `config/electron-builder.config.cjs` (1,379 lines), `config/scripts/desktop-distribution/`, `config/scripts/native-build/`, `.github/workflows/rust-native.yml`, `Casks` (0 code (2 assets)), `config/nsis` (4 `.nsh` scripts), `config/docker` (6 smoke dirs), `config/scripts/release` (4,945 lines), `config/scripts/ci` (4,815 lines), `resources/build` (entitlements + icons), `resources/app-icons`, `resources/icon-source`, `resources/licenses`, `resources/darwin`, `resources/linux`, `resources/win32`
 3. **What it does today:** Packages Electron bundles (DMG/zip, NSIS, AppImage/deb/rpm), builds native addons, signs/notarizes macOS with entitlements and stable `LC_UUID`, signs Windows via SignPath/Azure, and verifies glibc 2.31 floor.
 4. **Rust replacement:** Lightweight Rust/shell packaging pipeline (no `electron-builder`, no `app.asar`, no `@electron/rebuild`, no `@electron/osx-sign`).
 5. **How:**
@@ -1562,6 +1584,22 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 8. **Cross-platform / Remote / WSL / Folder / Mobile:** Must distinguish Windows `--shell` vs `--command`, handle WSL path translation, support folder workspaces (no git assumptions), and preserve mobile launch intent JSON.
 9. **Size & dependencies:** L | Deps: T02, T05, T41.
 
+#### T86. Decouple mobile dev scripts and RPC goldens from desktop `src/shared`
+
+1. **ID & Title:** T86 — Decouple mobile dev scripts and RPC goldens from desktop `src/shared`
+2. **Current Orca code:** `mobile/rpc-foundation` (122 files incl. 118 golden JSON recordings), `mobile/scripts` (41 code files, 6,203 lines — 10 files reference `../../src/shared`, `config/`, or root typecheck helpers)
+3. **What it does today:** Mobile mock servers, lag repro scripts, and typecheck scripts import shared TypeScript contracts and helpers directly from the desktop `src/shared/` tree.
+4. **Rust replacement:** Generated TypeScript type bundle / JSON Schema snapshot emitted from `orca-core` (`schemars`, T02) inside `mobile/` + CI golden-replay test in `orca-rpc` (T17, T18) consuming `mobile/rpc-foundation/goldens/`.
+5. **How:**
+   1. Wire `cargo test -p orca-rpc` to replay all 118 golden files in `mobile/rpc-foundation/goldens/` plus `pilot-scenarios.json`.
+   2. Move or generate the minimal TS contract types needed by `mock-server-account-state.ts`, `mock-server-forked-chats-scenario.ts`, `mock-server-native-chat-scenario.ts`, `mock-server-rpc-handlers.ts`, `mock-server-session-tabs-fixture.ts`, `mobile-lag-scenario.ts`, and `repro-workspace-picker-lag.ts` into `mobile/`.
+   3. Repoint `check-node-tests-typecheck.mjs`, `check-tests-typecheck-ratchet.mjs`, and `mobile-typecheck-compiler.mjs` to mobile-local configs with no dependency on desktop `config/`.
+   4. Confirm `mobile/` builds and passes tests in isolation before `T82` deletes `src/shared/`.
+6. **Expected RAM and CPU effect:** **0 MiB** desktop runtime cost (build/test decoupling only).
+7. **Performance risk & regression prevention:** Wire drift between Rust RPC and Expo mobile breaks mobile silently. Gate CI on all 118 golden recordings passing against `orca-rpc`.
+8. **Cross-platform / Remote / WSL / Folder / Mobile:** Protects iOS and Android Expo clients and mobile-web builds against breaking RPC changes.
+9. **Size & dependencies:** M | Deps: T02, T17, T18 (must complete before T82).
+
 ## 8. Five Biggest Risks
 
 1. **GPUI maturity and OS edge cases (especially Windows, Linux Wayland, IME, and accessibility).** GPUI excels on macOS Metal, but Linux/Windows IME, screen readers, fractional DPI, and multi-window bugs can stall Phase 2/3. Mitigation: stand up T73 + T15 on all 3 OSes in Phase 2 before building T74–T79.
@@ -1574,7 +1612,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 
 ## Appendix A: Coverage Check
 
-Every directory under `src/main` (173), `src/renderer/src` (16), `src/renderer/src/components` (100), `src/shared` (141), `src/cli` (43), `src/packages` (1), `src/wsl-guest` (4), `native` (24), `mobile/src` (49), and `cloud/apps` (6) — **557 directories total** — is mapped below. Non-test counts exclude `node_modules`, `dist`, `out`, `target`, `.git`, `.cache`, `.expo`, `build`, `Pods`, `*.d.ts`, `*.test.*`, `*.spec.*`, `__tests__`, `__mocks__`, `fixtures`, and `testdata`.
+Every directory under `src/main` (173), `src/renderer/src` (16), `src/renderer/src/components` (100), `src/shared` (141), `src/cli` (43), `src/packages` (1), `src/wsl-guest` (4), `native` (24), `mobile/src` (49), and `cloud/apps` (6) — **557 directories** in the 10 core source roots below, plus **103 directories** in the 7 extended roots (`mobile`, `mobile/packages`, `cloud`, `cloud/packages`, `config`, `config/scripts`, `resources`) — **660 directories total** — is mapped below. Non-test counts exclude `node_modules`, `dist`, `out`, `target`, `.git`, `.cache`, `.expo`, `build`, `Pods`, `*.d.ts`, `*.test.*`, `*.spec.*`, `__tests__`, `__mocks__`, `fixtures`, and `testdata`.
 
 ### Top-Level Items Check
 
@@ -2194,3 +2232,145 @@ Every directory under `src/main` (173), `src/renderer/src` (16), `src/renderer/s
 | `cloud/apps/relay-edge`         |          9,450 | Keep unchanged (cloud; consumed by T18)     |
 | `cloud/apps/relay-fence-broker` |            675 | Keep unchanged (cloud; consumed by T18)     |
 | `cloud/apps/relay-ingress`      |            241 | Keep unchanged (cloud; consumed by T18)     |
+
+### Extended Roots Summary (7 additional roots, 103 directories)
+
+All directories under `mobile` (12), `mobile/packages` (1), `cloud` (7), `cloud/packages` (5), `config` (11), `config/scripts` (53), and `resources` (14) — **103 additional directories** (**660 total** across all 17 roots) — are mapped below.
+
+### `mobile` (12 directories)
+
+| Directory               |     Non-test Lines | Mapping                                                                   |
+| ----------------------- | -----------------: | ------------------------------------------------------------------------- |
+| `mobile/app`            |              4,109 | Kept as-is (section 6b; Expo Router screens)                              |
+| `mobile/assets`         |  0 code (38 files) | Kept as-is (section 6b; mobile static assets)                             |
+| `mobile/fastlane`       |                 51 | Kept as-is (section 6b; iOS/Android store release)                        |
+| `mobile/locales`        |  0 code (11 files) | Kept as-is (section 6b; mobile locale catalogs)                           |
+| `mobile/modules`        |              3,331 | Kept as-is (section 6b; Expo native modules)                              |
+| `mobile/packages`       |              1,419 | Kept as-is (section 6b; see mobile/packages table)                        |
+| `mobile/patches`        |  0 code (10 files) | Kept as-is (section 6b; mobile pnpm patches)                              |
+| `mobile/plugins`        |                546 | Kept as-is (section 6b; Expo config plugins)                              |
+| `mobile/rpc-foundation` | 0 code (122 files) | Kept as-is (section 6b; wire contract goldens tested in T17, T18, T86)    |
+| `mobile/scripts`        |              6,203 | Kept as-is (section 6b; 10 scripts touch desktop paths — decouple in T86) |
+| `mobile/src`            |            471,085 | Kept as-is (section 6b; consumes T17/T18 RPC — see mobile/src table)      |
+| `mobile/web-entry`      |                462 | Kept as-is (section 6b; mobile web entrypoint)                            |
+
+### `mobile/packages` (1 directories)
+
+| Directory                            | Non-test Lines | Mapping                                                   |
+| ------------------------------------ | -------------: | --------------------------------------------------------- |
+| `mobile/packages/expo-two-way-audio` |          1,419 | Kept as-is (section 6b; Expo native two-way audio module) |
+
+### `cloud` (7 directories)
+
+| Directory        |   Non-test Lines | Mapping                                                    |
+| ---------------- | ---------------: | ---------------------------------------------------------- |
+| `cloud/apps`     |           47,747 | Kept as-is (section 6b; TS servers — see cloud/apps table) |
+| `cloud/dev`      |              126 | Kept as-is (section 6b; TS cloud local dev scripts)        |
+| `cloud/docs`     | 0 code (1 files) | Kept as-is (section 6b; relay security doc)                |
+| `cloud/packages` |            8,258 | Kept as-is (section 6b; see cloud/packages table)          |
+| `cloud/patches`  | 0 code (1 files) | Kept as-is (section 6b; cloud pnpm patch)                  |
+| `cloud/scripts`  |               97 | Kept as-is (section 6b; cloud TS typecheck script)         |
+| `cloud/security` | 0 code (2 files) | Kept as-is (section 6b; Trivy/security findings)           |
+
+### `cloud/packages` (5 directories)
+
+| Directory                           | Non-test Lines | Mapping                                                             |
+| ----------------------------------- | -------------: | ------------------------------------------------------------------- |
+| `cloud/packages/cloud-database`     |            995 | Kept as-is (section 6b; server-only DB layer, not spoken by Rust)   |
+| `cloud/packages/connector-contract` |          5,158 | Kept as-is (section 6b; Rust desktop MUST speak via T53)            |
+| `cloud/packages/postgres-schema`    |            555 | Kept as-is (section 6b; server-only SQL schema, not spoken by Rust) |
+| `cloud/packages/push-contract`      |            322 | Kept as-is (section 6b; Rust desktop MUST speak via T18/T64)        |
+| `cloud/packages/relay-contract`     |          1,228 | Kept as-is (section 6b; Rust desktop MUST speak via T18)            |
+
+### `config` (11 directories)
+
+| Directory               |    Non-test Lines | Mapping                                                                         |
+| ----------------------- | ----------------: | ------------------------------------------------------------------------------- |
+| `config/agent-plugins`  |  0 code (3 files) | Not ported (section 6; TS-only agent lint config)                               |
+| `config/ast-grep`       | 0 code (31 files) | Not ported (section 6; TS/JS ast-grep rules — replaced by clippy in T01)        |
+| `config/audit-tools`    |  0 code (4 files) | Not ported (section 6; JS knip/react-doctor — replaced by cargo-deny in T01)    |
+| `config/benchmarks`     |             2,205 | T83 (port bench harnesses to Rust criterion/hyper)                              |
+| `config/build-plugins`  |             5,204 | Not ported (section 6; electron-vite/Rollup plugins — replaced by Cargo in T01) |
+| `config/bun-aot-policy` |  0 code (2 files) | Not ported (section 6; Bun AOT policy retired with Bun/Node)                    |
+| `config/docker`         |             1,582 | T81 (update Docker smoke images for Rust orcad/CLI + glibc 2.31)                |
+| `config/nsis`           |  0 code (4 files) | T81 (reused/adapted for Windows NSIS installer)                                 |
+| `config/oxlint-plugins` |             4,982 | Not ported (section 6; JS oxlint plugins — replaced by clippy in T01)           |
+| `config/patches`        | 0 code (43 files) | Not ported (section 6; 35 npm patches retired with npm deps)                    |
+| `config/scripts`        |           109,663 | See config/scripts table below                                                  |
+
+### `config/scripts` (53 directories)
+
+| Directory                                | Non-test Lines | Mapping                                                                                 |
+| ---------------------------------------- | -------------: | --------------------------------------------------------------------------------------- |
+| `config/scripts/acp`                     |            294 | T43 (replace generate-protocol.mjs with Rust build.rs/typify)                           |
+| `config/scripts/archives`                |             90 | T81 (7z Windows helper replaced by zip/tar crates or NSIS)                              |
+| `config/scripts/artifact-storage`        |            297 | T81 (atomic publication / reflink helper ported into Rust release CLI)                  |
+| `config/scripts/assets`                  |            618 | T03 (feature-wall asset verifier replaced by Rust build check)                          |
+| `config/scripts/bot-apps`                |            587 | T51 (bot app catalog smoke script runs against orcad-rs RPC)                            |
+| `config/scripts/build`                   |          2,853 | T82 (mobile-web-app bundle build; keep only if web client stays)                        |
+| `config/scripts/build-identity`          |             19 | T01, T81 (replace with build.rs ORCA_BUILD_COMMIT env!())                               |
+| `config/scripts/ci`                      |          4,815 | T81 (replace JS shard/unit-cache CI with cargo nextest + clippy + glibc check)          |
+| `config/scripts/cli-build`               |            201 | T80 (replaced by cargo build -p orca-cli)                                               |
+| `config/scripts/cli-distribution`        |             97 | Not ported (section 6; Bun AOT CLI build retired)                                       |
+| `config/scripts/component-fixtures`      |            997 | Not ported (section 6; replaced by GPUI examples/)                                      |
+| `config/scripts/daemon-protocol`         |            353 | T13 (replace protocol-crossing ratchets with Rust workspace crate boundaries)           |
+| `config/scripts/dependency-security`     |            285 | T01, T81 (replaced by cargo-deny + cargo-audit)                                         |
+| `config/scripts/desktop-build`           |          1,702 | Not ported (section 6; electron-vite / Bun AOT desktop build retired)                   |
+| `config/scripts/desktop-distribution`    |          7,090 | T81 (signing/notarization/AppImage/NSIS logic ported to Cargo release pipeline)         |
+| `config/scripts/development`             |          2,828 | Not ported (section 6; electron-vite dev launcher — replaced by cargo run)              |
+| `config/scripts/diagnostics`             |          6,461 | T04, T70 (port diagnostic repro helpers to Rust CLI/examples)                           |
+| `config/scripts/dictation`               |            115 | T59 (english word-list builder reused or invoked from build.rs)                         |
+| `config/scripts/electron-installation`   |            712 | Not ported (section 6; Electron download cache retired)                                 |
+| `config/scripts/git`                     |             33 | T81 (CI PR diff-base helper; keep or simplify)                                          |
+| `config/scripts/locale-catalog`          |          5,409 | T03 (locale validation adapted to embedded Rust catalogs)                               |
+| `config/scripts/localization`            |          5,552 | T03 (i18n extraction/sync adapted to Rust catalog format)                               |
+| `config/scripts/macos`                   |            516 | T13, T81 (macOS Orca Agents.app signing/LC_UUID helper adapted for Rust binary)         |
+| `config/scripts/mobile-crash`            |            169 | Kept as-is (section 6b; Expo mobile crash symbolication)                                |
+| `config/scripts/mobile-web`              |            219 | T82 (mobile-web entry check; keep if mobile web client stays)                           |
+| `config/scripts/mobile-web-app`          |            967 | T82 (mobile-web bundle build; keep if mobile web client stays)                          |
+| `config/scripts/native-build`            |          7,098 | T01, T81 (rust-clippy/rust-binary-build merged into Cargo workspace; drop node-addons/) |
+| `config/scripts/node-resolution`         |             40 | Not ported (section 6; Node module resolution helper retired)                           |
+| `config/scripts/node-runtime`            |            640 | Not ported (section 6; pinned Node runtime policy retired)                              |
+| `config/scripts/node-server`             |            521 | Not ported (section 6; Node server qualification retired with orcad-rs)                 |
+| `config/scripts/orcad-distribution`      |          6,404 | T31, T32 (replace Node/Bun template+prebuilds with single cargo release orcad binary)   |
+| `config/scripts/package-manager`         |             82 | Kept as-is (section 6b; pnpm lockfile check while mobile/ & cloud/ remain JS)           |
+| `config/scripts/performance`             |         16,883 | T83 (port idle-CPU, startup, VT, and refresh benchmarks to Rust harness)                |
+| `config/scripts/plugin-authoring`        |            679 | T57 (RPC/plugin schema generators adapted to Rust schemars)                             |
+| `config/scripts/plugin-build`            |            103 | T57 (declarative plugin runtime builder adapted to Rust or kept static)                 |
+| `config/scripts/preflight`               |          2,489 | T81 (replace JS preflight/lint checks with cargo fmt/clippy/nextest hooks)              |
+| `config/scripts/release`                 |          4,945 | T71, T81 (release feed, versioning, Ed25519 signing, GitHub release publish in CI)      |
+| `config/scripts/remote-host-build`       |             81 | T34, T81 (replace JS wsl-guest build with cross-compiled cargo orca-wsl-guest)          |
+| `config/scripts/runtime-verification`    |          4,949 | T83 (replace Playwright/Node runtime smoke scripts with Rust E2E harness)               |
+| `config/scripts/skills`                  |          1,361 | T55 (skill guide/manifest generators adapted to Rust build or kept offline)             |
+| `config/scripts/static-analysis`         |         11,226 | Not ported (section 6; JS/TS ratchets & oxlint gates — replaced by clippy)              |
+| `config/scripts/telemetry`               |            151 | T04 (PostHog dashboard helper kept as optional ops script)                              |
+| `config/scripts/terminal-dependencies`   |            732 | Not ported (section 6; xterm.js patch regenerator retired with T12/T15)                 |
+| `config/scripts/test-fixtures`           |             30 | Not ported (section 6; JS test fixture helper)                                          |
+| `config/scripts/test-runtime`            |          2,187 | Not ported (section 6; Vitest execution policy — replaced by cargo nextest)             |
+| `config/scripts/tool-invocation`         |            212 | Not ported (section 6; Node/Bun/oxlint CLI wrapper scripts retired)                     |
+| `config/scripts/typecheck`               |          2,603 | Not ported (section 6; Bun/TS typecheck runners — replaced by cargo check)              |
+| `config/scripts/web-build`               |             48 | T82 (Vite web client build; keep only if web client stays)                              |
+| `config/scripts/windows-apphang-repro`   |          1,267 | Not ported (section 6; Electron Windows AppHang repro scripts)                          |
+| `config/scripts/workflow`                |          1,387 | T81 (PR routing/admission CI config updated for Cargo crates)                           |
+| `config/scripts/workspace`               |            104 | Not ported (section 6; JS workspace export helper)                                      |
+| `config/scripts/workspace-package-build` |            120 | Not ported (section 6; TS @orca/process-host build retired with T05)                    |
+| `config/scripts/worktree-storage`        |          2,348 | T81 (replace Electron cache reclaim with cargo target cleanup script)                   |
+
+### `resources` (14 directories)
+
+| Directory                       |    Non-test Lines | Mapping                                                                |
+| ------------------------------- | ----------------: | ---------------------------------------------------------------------- |
+| `resources/app-icons`           |  0 code (3 files) | T03, T81 (bundled PNG app icons)                                       |
+| `resources/build`               |  0 code (5 files) | T81 (macOS entitlements plists + icon.icns/icon.ico/icon.png)          |
+| `resources/darwin`              |  0 code (1 files) | T81 (macOS bundled bin/ staging dir)                                   |
+| `resources/icon-source`         |                79 | T81 (generate.sh icon pipeline kept as asset tool)                     |
+| `resources/licenses`            | 0 code (16 files) | T81 (third-party notices; augment with cargo-about/cargo-deny)         |
+| `resources/linux`               |                82 | T81 (Linux bundled bin/ and packaging metadata)                        |
+| `resources/native-chat-visuals` |  0 code (2 files) | T50, T76 (keep plain files on disk for native agent plugins)           |
+| `resources/notebook`            |               118 | T62 (kernel-bridge.py Python helper kept/supervised if notebooks ship) |
+| `resources/notification-sounds` |  0 code (9 files) | T64 (9 bundled MP3 sounds; decode via rodio/symphonia or OS sound)     |
+| `resources/onboarding`          | 0 code (37 files) | T78 (feature-wall images/videos lazy-loaded only when visible)         |
+| `resources/plugins`             |             2,344 | T57 (bundled launch plugins and declarative authoring typings)         |
+| `resources/skills`              |  0 code (2 files) | T55 (current-manifest.json and released-digests.json)                  |
+| `resources/tray`                |  0 code (2 files) | T65 (macOS template PNG menu bar icons)                                |
+| `resources/win32`               |  0 code (1 files) | T81 (Windows bundled bin/ staging dir)                                 |
