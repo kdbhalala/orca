@@ -5,7 +5,7 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 
 use serde_json::{Value, json};
@@ -25,6 +25,15 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+// ponytail: Unix socket paths are capped near 104 bytes (SUN_LEN), and macOS TMPDIR is longer.
+fn short_socket_dir() -> TempDir {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = PathBuf::from("/tmp").join(format!("orca-sock-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create socket dir");
+    TempDir(dir)
 }
 
 fn orca_bin() -> &'static str {
@@ -102,7 +111,8 @@ fn unimplemented_and_unknown_commands_match_contract() {
 #[test]
 fn end_to_end_unix_socket_rpc_commands_and_keepalive() {
     let dir = TempDir::new("orca-cli-rpc");
-    let sock_path = dir.0.join("o-test.sock");
+    let sock_dir = short_socket_dir();
+    let sock_path = sock_dir.0.join("o-test.sock");
     let listener = UnixListener::bind(&sock_path).expect("bind unix socket");
     let stop = Arc::new(AtomicBool::new(false));
     let stop_srv = stop.clone();
