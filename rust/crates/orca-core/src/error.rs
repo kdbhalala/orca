@@ -38,8 +38,19 @@ pub enum RemoteRuntimePairingStage {
 pub struct RpcError {
     pub code: String,
     pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_data"
+    )]
     pub data: Option<Value>,
+}
+
+// Preserve explicit null in the optional, arbitrary JSON error payload.
+fn deserialize_data<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 impl RpcError {

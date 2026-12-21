@@ -62,6 +62,17 @@ impl<T> RpcSuccess<T> {
     }
 }
 
+/// Some mobile recordings acknowledge a call without a result key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RpcAck {
+    pub id: String,
+    #[serde(deserialize_with = "deserialize_true")]
+    pub ok: bool,
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<RpcSuccessMeta>,
+}
+
 /// Failed RPC response envelope.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

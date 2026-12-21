@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "orca-orcad"
+name = "orcad"
 path = "src/main.rs"
 
 [features]
@@ -14,7 +14,30 @@ default = []
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]
+orca-core = { path = "../orca-core" }
+orca-daemon = { path = "../orca-daemon" }
+orca-db = { path = "../orca-db" }
+orca-os = { path = "../orca-os" }
+orca-pty = { path = "../orca-pty" }
+orca-rpc = { path = "../orca-rpc" }
+anyhow.workspace = true
+thiserror.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
 mimalloc = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.30", features = ["user", "signal"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

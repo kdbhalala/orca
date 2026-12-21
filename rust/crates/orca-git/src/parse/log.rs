@@ -21,6 +21,7 @@ pub fn log_args(max_count: usize, revision: Option<&str>) -> Vec<String> {
         format!("--format={COMMIT_FORMAT}"),
     ];
     if let Some(rev) = revision {
+        args.push("--end-of-options".to_owned());
         args.push(rev.to_owned());
         args.push("--".to_owned());
     }
@@ -298,6 +299,12 @@ mod tests {
 
     #[test]
     fn log_args_are_always_bounded() {
-        assert!(log_args(50, Some("main")).contains(&"--max-count=50".to_owned()));
+        let args = log_args(50, Some("main"));
+        assert!(args.contains(&"--max-count=50".to_owned()));
+        let end_idx = args
+            .iter()
+            .position(|a| a == "--end-of-options")
+            .expect("missing --end-of-options before revision");
+        assert_eq!(args.get(end_idx + 1).map(String::as_str), Some("main"));
     }
 }

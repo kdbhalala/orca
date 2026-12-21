@@ -1,9 +1,154 @@
-//! Headless Orca daemon binary.
+//! Headless Orca daemon: `orcad serve`.
+
+mod dispatch;
+mod lock;
+mod ready;
+
+use clap::{Parser, Subcommand};
+use orca_os::log::{self, HostKind, LogConfig};
+use orca_rpc::{MemoryRegistry, Server};
+use std::{io::Write, path::PathBuf, process::ExitCode, sync::Arc};
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-fn main() {
-    println!("orca-orcad {}", env!("CARGO_PKG_VERSION"));
+const EXIT_CONFIGURATION: u8 = 78;
+const EXIT_FAILED: u8 = 1;
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Parser)]
+#[command(name = "orcad", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    Serve(ServeArgs),
+}
+
+#[derive(clap::Args)]
+struct ServeArgs {
+    /// Data root. Defaults to $ORCA_USER_DATA, then ~/.orca.
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
+    /// WebSocket port on loopback; 0 picks a free one.
+    #[arg(long, default_value_t = 0)]
+    port: u16,
+    #[arg(long)]
+    json: bool,
+    #[arg(long)]
+    no_pairing: bool,
+}
+
+fn data_root(arg: Option<PathBuf>) -> Option<PathBuf> {
+    arg.or_else(|| std::env::var_os("ORCA_USER_DATA").map(PathBuf::from))
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| PathBuf::from(h).join(".orca"))
+        })
+}
+
+/// Opens existing profile DBs only; a schema-less new file would confuse the Electron build.
+async fn open_profile_db(root: &std::path::Path) -> Option<orca_db::Db> {
+    let path = root
+        .join("profiles")
+        .join("default")
+        .join("profile-state.db");
+    if !path.is_file() {
+        return None;
+    }
+    let config = orca_db::DbConfig {
+        readers: 1,
+        ..Default::default()
+    };
+    match orca_db::Db::open(path, config).await {
+        Ok(db) => Some(db),
+        Err(e) => {
+            tracing::warn!("profile-state.db unavailable: {e}");
+            None
+        }
+    }
+}
+
+fn ws_endpoint(dir: &std::path::Path) -> Option<String> {
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("orca-runtime.json")).ok()?).ok()?;
+    meta["transports"]
+        .as_array()?
+        .iter()
+        .find(|t| t["kind"] == "websocket")
+        .and_then(|t| t["endpoint"].as_str().map(str::to_owned))
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
+    let config = |e: &dyn std::fmt::Display| (EXIT_CONFIGURATION, e.to_string());
+    let root = data_root(args.data_dir).ok_or_else(|| config(&"no data directory available"))?;
+    let _lock = lock::acquire(&root, VERSION).map_err(|e| config(&e))?;
+    let _log = log::init(LogConfig::new(root.join("logs"), HostKind::Local))
+        .map_err(|e| (EXIT_FAILED, e.to_string()))?;
+    let _db = open_profile_db(&root).await;
+
+    let runtime_id = uuid::Uuid::new_v4().to_string();
+    let dispatcher = dispatch::Orcad::new(runtime_id.clone(), VERSION);
+    let devices = Arc::new(MemoryRegistry::default());
+    let _server = Server::start(
+        &root,
+        runtime_id.clone(),
+        Some(args.port),
+        dispatcher,
+        devices,
+    )
+    .await
+    .map_err(|e| (EXIT_FAILED, format!("Cannot start the RPC server: {e}")))?;
+
+    let bound = ws_endpoint(&root);
+    let readiness = ready::Readiness {
+        runtime_id,
+        advertised: bound.clone(),
+        bound,
+    };
+    // Stdout is the readiness API: nothing else may be written there.
+    let mut out = std::io::stdout().lock();
+    writeln!(
+        out,
+        "{}",
+        ready::render(&readiness, args.json, args.no_pairing)
+    )
+    .and_then(|()| out.flush())
+    .map_err(|e| (EXIT_FAILED, e.to_string()))?;
+    drop(out);
+    shutdown_signal().await;
+    Ok(())
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let Some(Command::Serve(args)) = cli.command else {
+        println!("orcad {VERSION}");
+        return ExitCode::SUCCESS;
+    };
+    match serve(args).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err((code, message)) => {
+            eprintln!("{message}");
+            ExitCode::from(code)
+        }
+    }
 }

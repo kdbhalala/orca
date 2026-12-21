@@ -1,0 +1,147 @@
+use super::*;
+#[cfg(unix)]
+use crate::unix as local;
+#[cfg(windows)]
+use crate::windows as local;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::TcpListener,
+    task::JoinSet,
+    time::timeout,
+};
+
+pub struct Server {
+    tasks: JoinSet<()>,
+    file: PathBuf,
+    id: String,
+    endpoint: String,
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.tasks.abort_all();
+        if let Ok(data) = fs::read(&self.file)
+            && let Ok(v) = serde_json::from_slice::<Value>(&data)
+            && v["pid"] == std::process::id()
+            && v["runtimeId"] == self.id
+        {
+            let _ = fs::remove_file(&self.file);
+        }
+        #[cfg(unix)]
+        let _ = fs::remove_file(&self.endpoint);
+    }
+}
+impl Server {
+    pub async fn start(
+        dir: &Path,
+        id: String,
+        port: Option<u16>,
+        dispatch: impl Dispatch,
+        devices: Arc<dyn DeviceRegistry>,
+    ) -> io::Result<Self> {
+        let state = Arc::new(State {
+            id: id.clone(),
+            secret: token()?,
+            devices,
+            dispatch,
+            pools: [16, 16, 12, 8, 8].map(Semaphore::new),
+        });
+        let suffix: String = id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+            .take(4)
+            .collect();
+        let (listener, endpoint) =
+            local::bind(dir, if suffix.is_empty() { "rt" } else { &suffix })?;
+        let mut server = Self {
+            tasks: JoinSet::new(),
+            file: dir.join("orca-runtime.json"),
+            id,
+            endpoint,
+        };
+        let mut transports = vec![
+            json!({"kind":if cfg!(unix){"unix"}else{"named-pipe"},"endpoint":server.endpoint}),
+        ];
+        if let Some(port) = port {
+            let tcp = TcpListener::bind(("127.0.0.1", port)).await?;
+            transports
+                .push(json!({"kind":"websocket","endpoint":format!("ws://{}",tcp.local_addr()?)}));
+            server.tasks.spawn(ws::serve(tcp, state.clone()));
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        #[cfg(windows)]
+        local::secure(tmp.path())?;
+        serde_json::to_writer(
+            &mut tmp,
+            &json!({"pid":std::process::id(),"runtimeId":server.id,"startedAt":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),"transports":transports,"authToken":state.secret}),
+        )?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(&server.file)?;
+        server.tasks.spawn(local::serve(listener, state));
+        Ok(server)
+    }
+}
+pub(crate) async fn connection<D: Dispatch>(
+    stream: impl AsyncRead + AsyncWrite + Unpin,
+    state: Arc<State<D>>,
+) {
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (tx, mut rx) = mpsc::channel::<String>(8);
+    let write = async {
+        while let Some(mut line) = rx.recv().await {
+            line.push('\n');
+            if !matches!(
+                timeout(Duration::from_secs(5), writer.write_all(line.as_bytes())).await,
+                Ok(Ok(()))
+            ) {
+                break;
+            }
+        }
+    };
+    let read = async move {
+        let mut buf = [0; 8192];
+        let mut line = Vec::new();
+        loop {
+            let Ok(Ok(n)) = timeout(Duration::from_secs(30), reader.read(&mut buf)).await else {
+                break;
+            };
+            if n == 0 {
+                break;
+            }
+            for part in buf[..n].split_inclusive(|b| *b == b'\n') {
+                if line.len() + part.len() > MAX {
+                    let _ = tx.try_send(
+                        error(
+                            "unknown",
+                            &state.id,
+                            RpcError::new(
+                                "request_too_large",
+                                "RPC request exceeds the maximum size",
+                            ),
+                        )
+                        .to_string(),
+                    );
+                    return;
+                }
+                line.extend_from_slice(part);
+                if line.last() == Some(&b'\n') {
+                    if !line.trim_ascii().is_empty()
+                        && tx
+                            .send(state.request(&line, None, &tx).await)
+                            .await
+                            .is_err()
+                    {
+                        return;
+                    }
+                    line.clear();
+                }
+            }
+        }
+    };
+    tokio::pin!(write);
+    tokio::select! {_=&mut write=>{},_=read=>write.await}
+}
