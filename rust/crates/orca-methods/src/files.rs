@@ -740,15 +740,17 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
         }),
     );
 
-    // TODO(T25): stream workspace file watcher events once T25 lands.
+    // `orca_fs::watch::WatchManager` is merged, but `orca_rpc::Dispatch` has no streaming emit API yet.
     router.insert(
         "files.watch",
-        Arc::new(|_params, _caller| Box::pin(async { Err(not_implemented("files.watch", "T25")) })),
+        Arc::new(|_params, _caller| {
+            Box::pin(async { Err(not_implemented("files.watch", "T25/orca-rpc streaming")) })
+        }),
     );
     router.insert(
         "files.unwatch",
         Arc::new(|_params, _caller| {
-            Box::pin(async { Err(not_implemented("files.unwatch", "T25")) })
+            Box::pin(async { Err(not_implemented("files.unwatch", "T25/orca-rpc streaming")) })
         }),
     );
 }

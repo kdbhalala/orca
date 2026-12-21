@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use orca_core::models::host::{RuntimeHostDescriptor, SshTargetSummary};
 use orca_core::models::workspace::{FolderWorkspace, ProjectGroup, RuntimeWorktreeStatus};
-use orca_db::{Db, DbConfig};
 use orca_methods::{Deps, MethodRouter, RepoEntry, WorkspaceCatalog, WorkspaceEntry, register};
 use orca_rpc::{MemoryRegistry, Server};
+use orca_state::ProfileStateStore;
 use serde_json::{Value, json};
 
 fn git(dir: &Path, args: &[&str]) {
@@ -115,11 +115,11 @@ impl TestFixture {
             extra: Default::default(),
         });
 
-        let db = Db::open(data_dir.join("state.db"), DbConfig::default())
+        let state = ProfileStateStore::open_profile(&data_dir, "local-default")
             .await
             .unwrap();
         let deps = Deps::new("test-rt", catalog)
-            .with_db(db)
+            .with_state(state.clone())
             .with_host_descriptor(RuntimeHostDescriptor {
                 installation_id: "inst-1".into(),
                 machine_binding: None,
@@ -222,7 +222,7 @@ async fn end_to_end_phase1_methods() {
     assert_eq!(ssh["ok"], true);
     assert_eq!(ssh["result"]["targets"][0]["id"], "ssh-1");
 
-    // Settings persisted via orca-db + ui stubs pending T07
+    // Settings & UI persisted via orca-state
     let s0 = fx.call("settings.get", Value::Null);
     assert_eq!(s0["ok"], true);
     let s1 = fx.call(
@@ -233,14 +233,17 @@ async fn end_to_end_phase1_methods() {
     let s2 = fx.call("settings.get", Value::Null);
     assert_eq!(s2["result"]["settings"]["defaultTuiAgent"], "codex");
 
-    assert_eq!(
-        fx.call("ui.get", Value::Null)["error"]["code"],
-        "method_not_supported"
-    );
-    assert_eq!(
-        fx.call("ui.set", json!({}))["error"]["code"],
-        "method_not_supported"
-    );
+    let u0 = fx.call("ui.get", Value::Null);
+    assert_eq!(u0["ok"], true);
+    assert_eq!(u0["result"]["ui"], json!({}));
+    let u1 = fx.call("ui.set", json!({ "sidebarOpen": false, "theme": "dark" }));
+    assert_eq!(u1["ok"], true);
+    assert_eq!(u1["result"]["ui"]["sidebarOpen"], false);
+    let u2 = fx.call("ui.set", json!({ "theme": Value::Null }));
+    assert_eq!(u2["ok"], true);
+    assert!(u2["result"]["ui"].get("theme").is_none());
+    let u3 = fx.call("ui.get", Value::Null);
+    assert_eq!(u3["result"]["ui"]["sidebarOpen"], false);
 
     // Workspaces & repos
     assert_eq!(
@@ -467,6 +470,35 @@ async fn end_to_end_phase1_methods() {
 
     // Touch fields to avoid dead_code warnings
     let _ = (&fx.repo_dir, &fx.folder_dir);
+
+    // Confirm settings, ui, and worktreeMeta were actually written to profile-state.db.
+    let reopen = ProfileStateStore::open_read_only(
+        orca_state::profile_state_db_file(&fx._tmp.path().join("data"), "local-default"),
+        "local-default",
+        true,
+    )
+    .await
+    .unwrap();
+    let (_, persisted_settings) = reopen.read_settings().await.unwrap();
+    assert_eq!(
+        persisted_settings.unwrap().default_tui_agent.as_deref(),
+        Some("codex")
+    );
+    let (_, persisted_ui) = reopen.read_domain_json("ui").await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&persisted_ui).unwrap()["sidebarOpen"],
+        false
+    );
+    let (_, persisted_meta) = reopen
+        .read_domain_json("worktreeMeta")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&persisted_meta).unwrap()["repo-1::wt"]["linkedPR"],
+        42
+    );
+    reopen.close().await.unwrap();
 
     // Benchmark: git.status & worktree.list round-trip latency (target < 5 ms local)
     let _ = fx.call("git.status", json!({ "worktree": "id:repo-1::wt" }));

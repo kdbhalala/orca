@@ -53,8 +53,17 @@ pub fn from_search_error(err: SearchError) -> RpcError {
     }
 }
 
-pub fn from_db_error(err: orca_db::Error) -> RpcError {
-    runtime_error(err.to_string())
+pub fn from_state_error(err: orca_state::Error) -> RpcError {
+    match err {
+        orca_state::Error::RevisionConflict { .. } => RpcError::new("conflict", err.to_string()),
+        orca_state::Error::ReadOnly | orca_state::Error::NewerSchema { .. } => {
+            forbidden(err.to_string())
+        }
+        orca_state::Error::InvalidProfileId(_) | orca_state::Error::InvalidMutation(_) => {
+            invalid_argument(err.to_string())
+        }
+        other => runtime_error(other.to_string()),
+    }
 }
 
 pub fn from_io_error(err: std::io::Error) -> RpcError {

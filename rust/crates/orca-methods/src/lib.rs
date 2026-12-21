@@ -22,10 +22,10 @@ use orca_core::models::workspace::{
     FolderWorkspace, ProjectGroup, RepoSummary, RuntimeWorkspaceKind, RuntimeWorktreeRecord,
     RuntimeWorktreeStatus,
 };
-use orca_db::Db;
 use orca_git::GitRunner;
 use orca_rpc::{Caller, Device, Dispatch, RpcError};
-use serde_json::Value;
+use orca_state::{DomainMutation, ProfileStateStore, types::domains};
+use serde_json::{Map, Value};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type HandlerFn =
@@ -111,10 +111,10 @@ pub struct Deps {
     pub capabilities: Vec<String>,
     pub catalog: WorkspaceCatalog,
     pub git: Arc<GitRunner>,
-    /// Optional SQLite handle for `settings.get` / `settings.update`.
-    // TODO(T07): replace with profile-state document store once T07 lands.
-    pub db: Option<Db>,
+    /// Profile-state SQLite authority backing `settings.*`, `ui.*`, and workspace catalog writes.
+    pub state: Option<ProfileStateStore>,
     pub settings_fallback: Arc<RwLock<SettingsSnapshot>>,
+    pub ui_fallback: Arc<RwLock<Map<String, Value>>>,
     pub ssh_targets: Vec<SshTargetSummary>,
     pub ripgrep_path: Option<PathBuf>,
 }
@@ -131,15 +131,17 @@ impl Deps {
                 .collect(),
             catalog,
             git: Arc::new(GitRunner::default()),
-            db: None,
+            state: None,
             settings_fallback: Arc::new(RwLock::new(SettingsSnapshot::default())),
+            ui_fallback: Arc::new(RwLock::new(Map::new())),
             ssh_targets: Vec::new(),
             ripgrep_path: None,
         }
     }
 
-    pub fn with_db(mut self, db: Db) -> Self {
-        self.db = Some(db);
+    pub fn with_state(mut self, state: ProfileStateStore) -> Self {
+        self.catalog.attach_state(state.clone());
+        self.state = Some(state);
         self
     }
 
@@ -288,10 +290,10 @@ struct CatalogInner {
     workspaces: Vec<WorkspaceEntry>,
     folder_workspaces: Vec<FolderWorkspace>,
     project_groups: Vec<ProjectGroup>,
+    state: Option<ProfileStateStore>,
 }
 
-/// Thread-safe in-memory catalog backing workspace/repo listing and selector resolution.
-// TODO(T07): back with profile-state store once T07 lands.
+/// Thread-safe workspace/repo catalog backed by `orca-state::ProfileStateStore` when attached.
 #[derive(Clone, Default)]
 pub struct WorkspaceCatalog {
     inner: Arc<RwLock<CatalogInner>>,
@@ -300,6 +302,125 @@ pub struct WorkspaceCatalog {
 impl WorkspaceCatalog {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Loads repos, project groups, folder workspaces, and worktree metadata from `orca-state`.
+    pub async fn from_state(state: ProfileStateStore) -> Result<Self, orca_state::Error> {
+        let catalog = Self::new();
+        catalog.attach_state(state.clone());
+        catalog.reload_from_state(&state).await?;
+        Ok(catalog)
+    }
+
+    pub fn attach_state(&self, state: ProfileStateStore) {
+        if let Ok(mut inner) = self.inner.write() {
+            inner.state = Some(state);
+        }
+    }
+
+    pub fn state(&self) -> Option<ProfileStateStore> {
+        self.inner.read().ok()?.state.clone()
+    }
+
+    pub async fn reload_from_state(
+        &self,
+        state: &ProfileStateStore,
+    ) -> Result<(), orca_state::Error> {
+        let snap = state.read_workspace_catalog().await?;
+        let repos = snap
+            .repos
+            .into_iter()
+            .map(|r| {
+                let path = r
+                    .extra
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from)
+                    .unwrap_or_default();
+                let default_base_ref = r
+                    .extra
+                    .get("defaultBaseRef")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                RepoEntry {
+                    id: r.id,
+                    display_name: r.display_name,
+                    path,
+                    connection_id: r.connection_id.flatten(),
+                    worktree_base_ref: r.worktree_base_ref.flatten(),
+                    default_base_ref,
+                    extra: r.extra,
+                }
+            })
+            .collect();
+        let mut inner = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.repos = repos;
+        inner.folder_workspaces = snap.folder_workspaces;
+        inner.project_groups = snap.project_groups;
+        // Overlay persisted worktree metadata onto existing workspace entries.
+        for (id, meta) in snap.worktree_meta {
+            if let Some(obj) = meta.as_object()
+                && let Some(ws) = inner.workspaces.iter_mut().find(|w| w.id == id)
+            {
+                if let Some(name) = obj.get("displayName").and_then(Value::as_str) {
+                    ws.display_name = name.to_owned();
+                }
+                if let Some(base) = obj.get("baseRef").and_then(Value::as_str) {
+                    ws.base_ref = Some(base.to_owned());
+                }
+                if let Some(lp) = obj.get("linkedPR") {
+                    ws.linked_pr = (!lp.is_null()).then(|| lp.clone());
+                }
+                if let Some(arch) = obj.get("isArchived").and_then(Value::as_bool) {
+                    ws.is_archived = arch;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Persists one workspace's metadata patch into `orca-state`'s `worktreeMeta` domain.
+    pub async fn persist_workspace_meta(
+        &self,
+        ws: &WorkspaceEntry,
+    ) -> Result<(), orca_state::Error> {
+        let Some(state) = self.state() else {
+            return Ok(());
+        };
+        let mut entry_meta = Map::new();
+        entry_meta.insert(
+            "displayName".to_owned(),
+            Value::String(ws.display_name.clone()),
+        );
+        if let Some(base) = &ws.base_ref {
+            entry_meta.insert("baseRef".to_owned(), Value::String(base.clone()));
+        }
+        if let Some(lp) = &ws.linked_pr {
+            entry_meta.insert("linkedPR".to_owned(), lp.clone());
+        } else {
+            entry_meta.insert("linkedPR".to_owned(), Value::Null);
+        }
+        entry_meta.insert("isArchived".to_owned(), Value::Bool(ws.is_archived));
+        let entry_val = Value::Object(entry_meta);
+
+        for attempt in 0..2 {
+            let (rev, map) = state.read_domains_json(&[domains::WORKTREE_META]).await?;
+            let mut root: Map<String, Value> = match map.get(domains::WORKTREE_META) {
+                Some(raw) => serde_json::from_str(raw)?,
+                None => Map::new(),
+            };
+            root.insert(ws.id.clone(), entry_val.clone());
+            let mutation = DomainMutation::set_typed(domains::WORKTREE_META, &root)?;
+            match state.write_domains(rev, vec![mutation]).await {
+                Ok(_) => return Ok(()),
+                Err(orca_state::Error::RevisionConflict { .. }) if attempt == 0 => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
     }
 
     pub fn add_repo(&self, repo: RepoEntry) {

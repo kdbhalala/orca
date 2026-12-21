@@ -10,11 +10,10 @@ workspace = true
 
 [dependencies]
 orca-core = { path = "../orca-core" }
-orca-db = { path = "../orca-db" }
 orca-fs = { path = "../orca-fs" }
 orca-git = { path = "../orca-git" }
 orca-rpc = { path = "../orca-rpc" }
-rusqlite.workspace = true
+orca-state = { path = "../orca-state" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
