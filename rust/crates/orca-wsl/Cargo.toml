@@ -7,3 +7,11 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(unix)'.dependencies]
+serde_json.workspace = true
+base64 = "0.22.1"
+httparse = "1.10.1"
+
+[target.'cfg(windows)'.dependencies]
+tokio.workspace = true
