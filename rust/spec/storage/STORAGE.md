@@ -297,9 +297,9 @@ and prune all but one other version (`session-parse-cache-version-files.ts:7-12,
 
 Fork upgrade is covered by `schema/v52-fork-upgrade.test.ts`; derived-delivery by
 `derived-delivery-migration.test.ts`. A Rust importer can skip v2..v55 only if it refuses files below the
-oldest supported version. Recommended: support **v50..v56 in place** and refuse older with the message
-"open and close once in Orca <x> to upgrade", because v2..v49 involve table rebuilds with legacy shapes.
-(Decision for the coordinator; see section 8.)
+oldest supported version. **Decided:** the Rust build supports **v50 and newer** in place. For an older file it
+refuses to open and returns a clear error telling the user to run the current Electron Orca once to upgrade,
+because v2..v49 involve table rebuilds with legacy shapes.
 
 - **Connection-local objects** (not in the file; Rust must re-create per connection): `TEMP TRIGGER`s
   `orca_dispatch_*_notice`, `orca_worker_*_notice`, `orca_worker_resource_*_notice`
@@ -465,8 +465,8 @@ lock, `orcad.lock` and the profile-state access protocol. Rust must hold the sam
 
 ## 8. Open decisions and risks (for the coordinator)
 
-1. **Orchestration oldest supported version.** v2..v49 migrations rebuild tables with legacy shapes. Recommend Rust
-   supports v50..v56 in place and refuses older files with an upgrade message. Needs a decision.
+1. **Orchestration oldest supported version.** Decided: Rust supports v50 and newer; older files are refused with an
+   "upgrade with the current Electron Orca first" error (section 4.4).
 2. **Orchestration has no write floor.** A newer Electron/Rust file would be opened and written blind. Recommend
    Rust adds a `schema_meta` write floor to orchestration in the same release it bumps the version.
 3. **Concurrent Electron + Rust on one profile.** SQLite WAL allows it, but the application locks (`orcad.lock`, profile-state
