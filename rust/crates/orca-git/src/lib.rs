@@ -25,4 +25,5 @@ mod emoji;
 mod fast;
 #[cfg(windows)]
 mod job;
+pub mod source_control;
 pub mod worktrees;
