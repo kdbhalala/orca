@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+orca-ssh = { path = "../orca-ssh", version = "0.1.0" }
+reqwest = { version = "0.13.5", default-features = false, features = ["system-proxy", "native-tls"] }
 base64 = "=0.22.1"
 notify = "8"
 nucleo-matcher = "0.3.1"
@@ -24,3 +26,9 @@ tempfile = "3.27.0"
 
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_NetworkManagement_IpHelper","Win32_Networking_WinSock","Win32_System_Diagnostics_ToolHelp","Win32_System_Threading"] }
+
+[build-dependencies]
+cc = "1.2.67"
