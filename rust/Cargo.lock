@@ -932,11 +932,10 @@ name = "orca-methods"
 version = "0.1.0"
 dependencies = [
  "orca-core",
- "orca-db",
  "orca-fs",
  "orca-git",
  "orca-rpc",
- "rusqlite",
+ "orca-state",
  "serde",
  "serde_json",
  "tempfile",
