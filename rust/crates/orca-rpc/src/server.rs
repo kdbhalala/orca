@@ -35,6 +35,26 @@ impl Drop for Server {
         let _ = fs::remove_file(&self.endpoint);
     }
 }
+async fn bind_ws(preferred_port: u16) -> io::Result<TcpListener> {
+    if preferred_port == 0 {
+        return TcpListener::bind(("127.0.0.1", 0)).await;
+    }
+    let mut candidates = vec![preferred_port];
+    candidates.extend(ws_fallback_port_ladder(preferred_port));
+    for port in candidates {
+        match TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => return Ok(listener),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+                ) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    TcpListener::bind(("127.0.0.1", 0)).await
+}
+
 impl Server {
     pub async fn start(
         dir: &Path,
@@ -67,7 +87,7 @@ impl Server {
             json!({"kind":if cfg!(unix){"unix"}else{"named-pipe"},"endpoint":server.endpoint}),
         ];
         if let Some(port) = port {
-            let tcp = TcpListener::bind(("127.0.0.1", port)).await?;
+            let tcp = bind_ws(port).await?;
             transports
                 .push(json!({"kind":"websocket","endpoint":format!("ws://{}",tcp.local_addr()?)}));
             server.tasks.spawn(ws::serve(tcp, state.clone()));

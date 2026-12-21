@@ -17,6 +17,7 @@ mimalloc = ["dep:mimalloc"]
 orca-core = { path = "../orca-core" }
 orca-daemon = { path = "../orca-daemon" }
 orca-db = { path = "../orca-db" }
+orca-methods = { path = "../orca-methods" }
 orca-os = { path = "../orca-os" }
 orca-pty = { path = "../orca-pty" }
 orca-rpc = { path = "../orca-rpc" }
