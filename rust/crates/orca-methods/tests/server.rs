@@ -601,3 +601,47 @@ async fn rejects_git_history_base_ref_starting_with_dash() {
     assert_eq!(res["ok"], false);
     assert_eq!(res["error"]["code"], "invalid_argument");
 }
+
+#[tokio::test]
+async fn quick_command_edits_preserve_other_settings_and_hidden_commands() {
+    use orca_rpc::{Caller, Device, Scope};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ProfileStateStore::open_profile(tmp.path(), "quick-commands")
+        .await
+        .unwrap();
+    let (rev, _) = store.read_settings().await.unwrap();
+    let hidden = json!({"id":"private","label":"long","action":"agent-prompt","agent":"codex","prompt":"a".repeat(6001)});
+    let settings = serde_json::from_value(
+        json!({"defaultTuiAgent":"claude","terminalQuickCommands":[hidden]}),
+    )
+    .unwrap();
+    store.write_settings(rev, &settings).await.unwrap();
+    let mut router = MethodRouter::new();
+    register(
+        &mut router,
+        Deps::new("test", WorkspaceCatalog::new()).with_state(store.clone()),
+    );
+    let mobile = Caller::Paired(Device {
+        id: "phone".into(),
+        scope: Scope::Mobile,
+    });
+    let edit = |id: &str| json!({"mutation":{"type":"upsert","command":{"id":id,"label":" build ","command":"pnpm build","appendEnter":true}}});
+    let method = "settings.updateTerminalQuickCommands";
+    assert!(
+        router
+            .dispatch(method, edit("private"), mobile.clone())
+            .await
+            .is_err()
+    );
+    let reply = router
+        .dispatch(method, edit("build"), mobile)
+        .await
+        .unwrap();
+    let build = json!({"id":"build","label":"build","command":"pnpm build","appendEnter":true});
+    assert_eq!(reply, json!({"terminalQuickCommands":[build]}));
+    let (_, saved) = store.read_settings().await.unwrap();
+    assert_eq!(
+        serde_json::to_value(saved).unwrap(),
+        json!({"defaultTuiAgent":"claude","terminalQuickCommands":[hidden,build]})
+    );
+}
