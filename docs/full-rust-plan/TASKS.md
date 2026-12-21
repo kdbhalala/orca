@@ -38,7 +38,7 @@ Do not reopen these choices. Refine crate versions and features during Phase 0.
 
 ## 3. Subsystem Inventory
 
-Non-test source counts measured across the repository (excluding `node_modules`, `dist`, `out`, `target`, `.git`, `.cache`, `.expo`, `build`, `Pods`, `*.d.ts`, and `*.test.*`/`*.spec.*`/`__tests__`/`__mocks__`/`fixtures`/`testdata`).
+Non-test source counts measured across the repository (excluding `node_modules`, `dist`, `out`, `target`, `.git`, `.cache`, `.expo`, `build`, `Pods`, `*.d.ts`, and `*.test.*`/`*.spec.*`/`__tests__`/`__mocks__`/`fixtures`/`testdata`). Note: `src/shared/agent-launch` is 16,539 strict non-test lines (17,340 including 801 lines in `fixtures/`). `skill-guides/` and `skill-stubs/` do not exist at repo root; those files live at `src/cli/skills/guides` and `src/cli/skills/stubs`.
 
 | Subsystem                                                                              | Paths                       |  Files | Non-test Lines | Primary Electron / Node APIs                                                                                                                                                                                                                                                                                                                                                            |
 | -------------------------------------------------------------------------------------- | --------------------------- | -----: | -------------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -53,6 +53,11 @@ Non-test source counts measured across the repository (excluding `node_modules`,
 | Mobile app (keep as-is)                                                                | `mobile/`                   |  3,856 |        487,400 | Expo / React Native (unchanged; consumes wire-compatible RPC)                                                                                                                                                                                                                                                                                                                           |
 | Cloud services (keep as-is)                                                            | `cloud/`                    |    296 |         56,228 | Relay, relay-edge, relay-ingress, relay-fence-broker, push, connector-wake (unchanged)                                                                                                                                                                                                                                                                                                  |
 | Build & tooling config                                                                 | `config/`                   |    728 |        125,736 | `electron-vite`, `electron-builder`, `pnpm` patches, `oxlint`, `vitest`, `bun` AOT scripts                                                                                                                                                                                                                                                                                              |
+| Golden E2E journeys                                                                    | `tests/e2e/golden-journeys` |     25 |          4,828 | Playwright Electron harness (port runner to Rust app in T83)                                                                                                                                                                                                                                                                                                                            |
+| Bundled skill sources                                                                  | `skills/`                   |     11 |            681 | Markdown skill docs (packaged in T55; guides/stubs live in `src/cli/skills/guides` and `src/cli/skills/stubs`)                                                                                                                                                                                                                                                                          |
+| Homebrew Cask formulas                                                                 | `Casks/`                    |      2 |            105 | Ruby cask manifests (`orca.rb`, `orca@rc.rb`; updated in T81)                                                                                                                                                                                                                                                                                                                           |
+| Ambient TypeScript declarations                                                        | `src/types/`                |      2 |             16 | `.d.ts` only (`build-constants.d.ts`, `undici-agent-subpath.d.ts`; not ported)                                                                                                                                                                                                                                                                                                          |
+| Repo dev setup manifest                                                                | `orca.yaml`                 |      1 |              4 | Electron/pnpm bootstrap for this repo (not ported; user-workspace `orca.yaml` parser is in `src/shared/workspace-setup`)                                                                                                                                                                                                                                                                |
 
 **Largest `src/main` areas (non-test lines):**
 
@@ -115,14 +120,14 @@ Non-test source counts measured across the repository (excluding `node_modules`,
 
 Keep a runnable binary at every phase. Measure on macOS arm64 (same 10-run, 120 s idle protocol as the 805.5 MiB baseline) plus Linux x64 and Windows x64 smoke runs.
 
-| Phase                                                | Goal                                                                                                                                                                      | Tasks                                       | Exit Gate (vs 805.5 MiB Electron baseline)                                                                                                                                                                                                                                                                                                        |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Phase 0: Foundation**                              | Cargo workspace, CI, design tokens, RPC/storage specs, `native/` crate integration                                                                                        | T01–T05, T06                                | `cargo build --release` succeeds on macOS/Linux/Windows. Schema & RPC wire contract tests pass against captured Electron/mobile fixtures. Linux glibc ≤ 2.31 verified.                                                                                                                                                                            |
-| **Phase 1: Headless Backend**                        | Standalone `orcad-rs` running RPC, SQLite, git, watcher, `orca-terminal-host`, SSH/WSL; mobile & CLI work against it                                                      | T07–T14, T16–T18, T20–T23, T25–T34, T80     | **RAM gate:** headless `orcad-rs` idle ≤ **45 MiB** (vs 241 MiB Electron main + 59 MiB journal + 62 MiB scanner). **Startup gate:** RPC ready ≤ **150 ms**. Existing mobile app connects and opens/types in a terminal with zero changes to `mobile/`.                                                                                            |
-| **Phase 2: GPUI Shell + Terminal MVP**               | Bootable Orca GPUI desktop app with sidebar, tabs, split panes, GPU terminal, local + SSH + WSL                                                                           | T15, T63–T69 (core), T73–T74                | **Whole-app idle RAM gate:** ≤ **120 MiB** (≥ 85% reduction vs 805.5 MiB). **Startup to interactive terminal:** ≤ **400 ms**. **Key-to-glyph latency p99:** ≤ **8 ms**. **Terminal `cat` throughput:** ≥ Electron + WebGL baseline. **Scroll:** 120 fps steady on ProMotion / 60 fps on 60 Hz with 0 dropped frames on 50k-line scrollback.       |
-| **Phase 3: Editor, Git, Files & Core IDE**           | Editor/diff viewer, source-control UI, multi-provider git hosts, ripgrep, ports, settings, command palette                                                                | T24, T75, T78 (core), T72 (preflight/perms) | **Whole-app idle RAM gate:** ≤ **150 MiB** with 1 repo + 3 terminals + 1 editor open. **Large diff open (5,000 lines):** ≤ **150 ms**. **Ripgrep search:** ≤ existing `rg` baseline.                                                                                                                                                              |
-| **Phase 4: Browser, Agents, Chat, Bots & Ecosystem** | `wry` pane, `chromiumoxide` + Lightpanda + `chrome-headless-shell`, all agent providers, native chat, AI vault, bots, connectors, plugins, speech, computer-use, emulator | T35–T62, T76–T77, T78 (rest), T79           | **Whole-app idle RAM gate (browser closed, agents idle):** ≤ **180 MiB**. **Lightpanda idle RAM:** ≤ **40 MiB** when active, **0 MiB** after 60–120 s idle reaper. **`chrome-headless-shell`:** **0 MiB** when idle (reaped after 60–120 s). **AI vault scan CPU:** ≤ closed PR #60377 Rust scanner. **Whole-app idle CPU:** ≤ **0.5%** (1 core). |
-| **Phase 5: Polish, Packaging & Cutover**             | Auto-updater, crash reporting, signing/notarization, Electron/Node/preload removal                                                                                        | T19, T70–T71, T81–T82                       | **Whole-app idle RAM gate (all features enabled, 10-run median, 120 s idle):** ≤ **200 MiB** (≤ 25% of 805.5 MiB baseline). Zero Electron/Chromium/Node/Bun binaries in release bundle. All golden journeys pass.                                                                                                                                 |
+| Phase                                                | Goal                                                                                                                                                                      | Tasks                                            | Exit Gate (vs 805.5 MiB Electron baseline)                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Phase 0: Foundation**                              | Cargo workspace, CI, design tokens, RPC/storage specs, `native/` crate integration                                                                                        | T01–T05, T06                                     | `cargo build --release` succeeds on macOS/Linux/Windows. Schema & RPC wire contract tests pass against captured Electron/mobile fixtures. Linux glibc ≤ 2.31 verified.                                                                                                                                                                            |
+| **Phase 1: Headless Backend**                        | Standalone `orcad-rs` running RPC, SQLite, git, watcher, `orca-terminal-host`, SSH/WSL; mobile & CLI work against it                                                      | T07–T14, T16–T18, T20–T23, T25–T34, T80, T84–T85 | **RAM gate:** headless `orcad-rs` idle ≤ **45 MiB** (vs 241 MiB Electron main + 59 MiB journal + 62 MiB scanner). **Startup gate:** RPC ready ≤ **150 ms**. Existing mobile app connects and opens/types in a terminal with zero changes to `mobile/`.                                                                                            |
+| **Phase 2: GPUI Shell + Terminal MVP**               | Bootable Orca GPUI desktop app with sidebar, tabs, split panes, GPU terminal, local + SSH + WSL                                                                           | T15, T63–T69 (core), T73–T74, T83 (start)        | **Whole-app idle RAM gate:** ≤ **120 MiB** (≥ 85% reduction vs 805.5 MiB). **Startup to interactive terminal:** ≤ **400 ms**. **Key-to-glyph latency p99:** ≤ **8 ms**. **Terminal `cat` throughput:** ≥ Electron + WebGL baseline. **Scroll:** 120 fps steady on ProMotion / 60 fps on 60 Hz with 0 dropped frames on 50k-line scrollback.       |
+| **Phase 3: Editor, Git, Files & Core IDE**           | Editor/diff viewer, source-control UI, multi-provider git hosts, ripgrep, ports, settings, command palette                                                                | T24, T75, T78 (core), T72 (preflight/perms)      | **Whole-app idle RAM gate:** ≤ **150 MiB** with 1 repo + 3 terminals + 1 editor open. **Large diff open (5,000 lines):** ≤ **150 ms**. **Ripgrep search:** ≤ existing `rg` baseline.                                                                                                                                                              |
+| **Phase 4: Browser, Agents, Chat, Bots & Ecosystem** | `wry` pane, `chromiumoxide` + Lightpanda + `chrome-headless-shell`, all agent providers, native chat, AI vault, bots, connectors, plugins, speech, computer-use, emulator | T35–T62, T76–T77, T78 (rest), T79                | **Whole-app idle RAM gate (browser closed, agents idle):** ≤ **180 MiB**. **Lightpanda idle RAM:** ≤ **40 MiB** when active, **0 MiB** after 60–120 s idle reaper. **`chrome-headless-shell`:** **0 MiB** when idle (reaped after 60–120 s). **AI vault scan CPU:** ≤ closed PR #60377 Rust scanner. **Whole-app idle CPU:** ≤ **0.5%** (1 core). |
+| **Phase 5: Polish, Packaging & Cutover**             | Auto-updater, crash reporting, signing/notarization, Electron/Node/preload removal                                                                                        | T19, T70–T71, T81–T83                            | **Whole-app idle RAM gate (all features enabled, 10-run median, 120 s idle):** ≤ **200 MiB** (≤ 25% of 805.5 MiB baseline). Zero Electron/Chromium/Node/Bun binaries in release bundle. All golden journeys pass.                                                                                                                                 |
 
 ---
 
@@ -146,10 +151,18 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 14. **All `config/patches/` (35 `.patch` files + `xterm-src/`):** Includes 6 custom-patched `@xterm/*` packages, `node-pty@1.1.0.patch`, `electron-updater@6.8.12.patch`, `monaco-editor@0.55.1.patch`, `ssh2@1.17.0.patch`, `ws@8.23.2.patch`, `serve-sim@0.1.50.patch`, `@vscode/windows-process-tree@0.8.0.patch`. Retire as each npm package is removed.
 15. **Eval harnesses inside `src/cli`:** `src/cli/bot-orchestration-eval` (6,142 lines) and `src/cli/bot-automation-eval` (5,021 lines). Keep as standalone dev/CI tools speaking RPC; do not compile into the desktop binary.
 16. **N-API `.node` wrappers:** `native/macos-history-swipe` (100 lines), `native/macos-menu-dead-key` (110 lines), `native/macos-shipit-scheduling` (108 lines), `native/windows-notifications` (87 lines), `native/windows-power` (195 lines), `native/windows-registry` (284 lines), `native/windows-security` (1,329 lines). Replace with direct Rust `objc2` / `windows-sys` calls in the Cargo workspace.
+17. **`src/types/` (16 lines, 2 `.d.ts` files):** `build-constants.d.ts` and `undici-agent-subpath.d.ts`. Replace with Rust compile-time `env!()` constants and `reqwest` (no `undici`).
+18. **`orca.yaml` (4 lines):** Repo-local dev setup script invoking `pnpm install` for this Electron checkout. Replaced by `cargo build`. (User-workspace `orca.yaml` hook parsing lives in `src/shared/workspace-setup` and is ported in T29.)
+19. **`src/shared/pets` (196 lines):** Shared sprite pet defaults/copy paired with `src/renderer/src/components/pet`. Defer or drop.
+20. **`src/shared/schema` (132 lines), `src/shared/timers` (12 lines), `src/shared/background-worker` (5 lines):** Node/Zod workarounds (`lazy-zod-schema.ts`, `unref-timer.ts`, worker pause channels). Also drop `zod-salvage.ts` inside `src/shared/validation`.
+21. **`src/shared/runtime` (780 lines):** Bun AOT rollout contracts and Node sibling-require helper. No Bun/Node runtime ships.
+22. **`src/shared/desktop-distribution` (165 lines):** Electron AppImage Node runtime cache and ShipIt process listing helpers (superseded by T71/T81).
+23. **`src/shared/history-swipe` (181 lines):** Trackpad history-swipe gesture shim for `native/macos-history-swipe`. WKWebView/`wry` handles native swipe gestures.
+24. **Mocks, fixtures, and test-support dirs:** `src/main/__mocks__` (0 non-test, 130 mock lines), `src/renderer/src/components/__mocks__` (0 non-test, 230 mock lines), `src/renderer/src/test-support` (11 lines, Monaco test helper), `src/shared/__fixtures__` (98 lines), `src/shared/fixtures` (JSON fixtures), `src/shared/testing` (130 lines), and `src/shared/__tests__` (test directory). Replace with Rust unit/integration test fixtures.
 
 ---
 
-## 7. Detailed Migration Tasks (T01–T82)
+## 7. Detailed Migration Tasks (T01–T85)
 
 ### A. Workspace, Build & Shared Core
 
@@ -172,7 +185,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T02. Port shared core types, IDs, and error contracts (`orca-core`)
 
 1. **ID & Title:** T02 — Port shared core types, IDs, and error contracts
-2. **Current Orca code:** `src/shared/` (4,790 files, 489,665 lines; notably `src/shared/rpc-contract` 19,160 lines, `src/shared/agent-session` 40,631 lines, `src/shared/remote-runtime` 34,457 lines, `src/shared/terminal` 18,687 lines, `src/shared/workspace-layout` 18,537 lines, `src/shared/worktree` 7,996 lines, `src/shared/project` 3,812 lines, `src/shared/execution-host` 2,296 lines)
+2. **Current Orca code:** `src/shared/` (4,790 files, 489,665 lines; notably `src/shared/rpc-contract` 19,160 lines, `src/shared/agent-session` 40,631 lines, `src/shared/remote-runtime` 34,457 lines, `src/shared/terminal` 18,687 lines, `src/shared/workspace-layout` 18,537 lines, `src/shared/worktree` 7,996 lines, `src/shared/project` 3,812 lines, `src/shared/execution-host` 2,296 lines), `src/shared/collections` (836 lines), `src/shared/errors` (55 lines), `src/shared/hashing` (116 lines), `src/shared/identifiers` (31 lines), `src/shared/json` (295 lines), `src/shared/time-format` (28 lines), `src/shared/validation` (199 lines)
 3. **What it does today:** Defines TypeScript types, Zod validators, host-qualified ID composers, and wire contracts shared across main, renderer, CLI, `orcad`, and mobile.
 4. **Rust replacement:** `serde`, `serde_json`, `uuid`, `thiserror`, `schemars` (for JSON Schema generation / TS drift checks). Zero runtime Zod compilation overhead.
 5. **How:**
@@ -188,7 +201,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T03. Port i18n catalogs, themes, and design tokens
 
 1. **ID & Title:** T03 — Port i18n catalogs, themes, and design tokens
-2. **Current Orca code:** `src/main/i18n` (109 lines), `src/renderer/src/i18n` (876 lines), `src/main/theme` (298 lines), `src/renderer/src/assets/main.css` (6,301 lines), `docs/STYLEGUIDE.md` (106 lines), `src/main/warp-themes` (1,269 lines), `src/main/ghostty` (1,043 lines), `src/main/kitty` (425 lines), `src/main/terminal-config-import` (219 lines), `src/shared/text/emojibase-en-shortcodes.json` (4,276 lines)
+2. **Current Orca code:** `src/main/i18n` (109 lines), `src/renderer/src/i18n` (876 lines), `src/main/theme` (298 lines), `src/renderer/src/assets/main.css` (6,301 lines), `docs/STYLEGUIDE.md` (106 lines), `src/main/warp-themes` (1,269 lines), `src/main/ghostty` (1,043 lines), `src/main/kitty` (425 lines), `src/main/terminal-config-import` (219 lines), `src/shared/text/emojibase-en-shortcodes.json` (4,276 lines), `src/shared/i18n` (480 lines), `src/shared/color` (147 lines), `src/shared/styles` (193 lines), `src/shared/terminal-themes` (1,881 lines), `src/shared/theme` (262 lines), `src/shared/text` (1,799 lines), `src/renderer/src/assets` (11,784 lines)
 3. **What it does today:** Loads i18next JSON catalogs, resolves light/dark CSS variable tokens, and imports Warp/Ghostty/Kitty terminal themes.
 4. **Rust replacement:** `rust-i18n` or lightweight embedded JSON lookup table (`phf` / `HashMap` loaded on demand for active locale only); GPUI `Theme` struct mirroring `main.css` semantic tokens (`background`, `card`, `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive`, `border`, `ring`, `sidebar*`, `--git-decoration-*`).
 5. **How:**
@@ -204,7 +217,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T04. Port structured logging, telemetry, observability, and diagnostics
 
 1. **ID & Title:** T04 — Port structured logging, telemetry, observability, and diagnostics
-2. **Current Orca code:** `src/main/telemetry` (4,665 lines), `src/main/observability` (2,176 lines), `src/main/diagnostics` (1,141 lines), `src/main/perf-notices` (215 lines), `src/main/stats` (518 lines), `src/shared/telemetry` (4,619 lines), `native/process-footprint-macos/main.swift` (23 lines)
+2. **Current Orca code:** `src/main/telemetry` (4,665 lines), `src/main/observability` (2,176 lines), `src/main/diagnostics` (1,141 lines), `src/main/perf-notices` (215 lines), `src/main/stats` (518 lines), `src/shared/telemetry` (4,619 lines), `native/process-footprint-macos/main.swift` (23 lines), `src/renderer/src/diagnostics` (4,190 lines), `src/shared/observability` (505 lines), `src/shared/diagnostics` (173 lines), `src/shared/feedback` (103 lines), `src/shared/perf-notices` (47 lines), `src/cli/diagnostics` (137 lines)
 3. **What it does today:** Emits structured logs, sends opt-in PostHog telemetry, tracks memory/process footprint, and gathers diagnostic bundles.
 4. **Rust replacement:** `tracing`, `tracing-subscriber`, `tracing-appender` (rolling non-blocking file logs), lightweight async PostHog batch client via `reqwest` (gated at compile time by `ORCA_BUILD_IDENTITY`), and OS memory probes (`mach2` / `proc_pid_rusage` on macOS, `/proc/self/smaps_rollup` on Linux, `GetProcessMemoryInfo` on Windows).
 5. **How:**
@@ -220,7 +233,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T05. Port process host, PATH budgeting, and safe spawn wrappers
 
 1. **ID & Title:** T05 — Port process host, PATH budgeting, and safe spawn wrappers
-2. **Current Orca code:** `src/packages/process-host` (3,889 lines, 32 files), `src/main/windows/windows-process-table.ts` (part of `src/main/windows` 2,889 lines), `src/main/lib` (567 lines), `src/main/system` (59 lines)
+2. **Current Orca code:** `src/packages/process-host` (3,889 lines, 32 files), `src/main/windows/windows-process-table.ts` (part of `src/main/windows` 2,889 lines), `src/main/lib` (567 lines), `src/main/system` (59 lines), `src/shared/process-observation` (2,768 lines), `src/shared/concurrency` (1,206 lines), `src/shared/process-streams` (216 lines)
 3. **What it does today:** Spawns child processes safely across OSes, enforces Windows 30,720-char PATH budgets (31,744 with leading Orca CLI dir), prevents MSYS breakaway, and reads the Windows process table without `powershell.exe`.
 4. **Rust replacement:** `tokio::process::Command` + `windows-sys` (`CreateToolhelp32Snapshot`, Job Objects without `JOB_OBJECT_LIMIT_BREAKAWAY_OK`, `NtQueryInformationProcess`) + `nix` (Unix process groups / `killpg`).
 5. **How:**
@@ -254,7 +267,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T07. Port profile state SQLite authority and atomic snapshots
 
 1. **ID & Title:** T07 — Port profile state SQLite authority and atomic snapshots
-2. **Current Orca code:** `src/main/persistence/profile-state` (12,666 lines, 94 files), `src/main/persistence/atomic-snapshot-writer.ts`, `src/main/orca-profiles` (10,348 lines, 77 files)
+2. **Current Orca code:** `src/main/persistence/profile-state` (12,666 lines, 94 files), `src/main/persistence/atomic-snapshot-writer.ts`, `src/main/orca-profiles` (10,348 lines, 77 files), `src/shared/orca-profiles` (1,843 lines)
 3. **What it does today:** Stores profile settings, project catalogs, repo state, automation runs, document parts, and backups in SQLite via a worker authority.
 4. **Rust replacement:** `orca-db::profile_state` running on the dedicated writer thread from T06. Replaces `profile-state-writer-worker-entry` and `profile-state-backup-worker-entry`.
 5. **How:**
@@ -270,7 +283,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T08. Port loading-store, caches, and terminal topology persistence
 
 1. **ID & Title:** T08 — Port loading-store, caches, and terminal topology persistence
-2. **Current Orca code:** `src/main/persistence/loading-store` (18,438 lines, 117 files), `src/main/persistence/terminal-topology` (4,914 lines, 32 files), `src/main/persistence/tracking-repos` (3,967 lines), `src/main/persistence/restoring-sessions` (3,114 lines), `src/main/persistence/applying-settings` (1,954 lines), `src/main/persistence/scheduling-automations` (1,947 lines), `src/main/persistence/leasing-ssh-ptys` (1,126 lines)
+2. **Current Orca code:** `src/main/persistence/loading-store` (18,438 lines, 117 files), `src/main/persistence/terminal-topology` (4,914 lines, 32 files), `src/main/persistence/tracking-repos` (3,967 lines), `src/main/persistence/restoring-sessions` (3,114 lines), `src/main/persistence/applying-settings` (1,954 lines), `src/main/persistence/scheduling-automations` (1,947 lines), `src/main/persistence/leasing-ssh-ptys` (1,126 lines), `src/shared/settings` (2,977 lines), `src/shared/workspace-session` (3,797 lines)
 3. **What it does today:** Loads workspace sessions, terminal tab/split topologies, GitHub caches, SSH PTY leases, settings, and workspace lineage at startup.
 4. **Rust replacement:** Typed `orca-db` repositories backed by T06. Replaces `github-cache-writer-worker-entry` and `worktree-catalog-worker-entry`.
 5. **How:**
@@ -302,7 +315,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T10. Build one-shot legacy JSON importer (replace ongoing dual-write)
 
 1. **ID & Title:** T10 — Build one-shot legacy JSON importer
-2. **Current Orca code:** `src/main/persistence/profile-state/legacy-json` (479 lines, 7 files), `src/main/persistence/moving-wsl-projects` (15,644 lines, 116 files), `src/main/persistence/migrating-orcad-catalog` (9,416 lines, 69 files)
+2. **Current Orca code:** `src/main/persistence/profile-state/legacy-json` (479 lines, 7 files), `src/main/persistence/moving-wsl-projects` (15,644 lines, 116 files), `src/main/persistence/migrating-orcad-catalog` (9,416 lines, 69 files), `src/shared/orcad-migration` (3,401 lines), `src/shared/wsl-move` (2,623 lines)
 3. **What it does today:** Imports pre-SQLite JSON state files, migrates legacy `orcad` catalogs, and manages moving WSL projects between drives.
 4. **Rust replacement:** Standalone `orca-db::import` module run only when no SQLite DB exists (or via `orca migrate` CLI). Keep `moving-wsl-projects` logic as a dedicated task service.
 5. **How:**
@@ -367,7 +380,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T14. Port terminal shell readiness, hooks, and quick commands
 
 1. **ID & Title:** T14 — Port terminal shell readiness, hooks, and quick commands
-2. **Current Orca code:** `src/main/daemon/shell-readiness` (1,454 lines, 11 files), `src/main/daemon/process-scopes` (part of `src/main/daemon`), `src/main/pty/shell-startup/`, `src/renderer/src/components/terminal-quick-commands` (1,321 lines)
+2. **Current Orca code:** `src/main/daemon/shell-readiness` (1,454 lines, 11 files), `src/main/daemon/process-scopes` (part of `src/main/daemon`), `src/main/pty/shell-startup/`, `src/renderer/src/components/terminal-quick-commands` (1,321 lines), `src/shared/shell` (4,249 lines)
 3. **What it does today:** Detects shell prompt readiness via OSC 133/shell integration scripts, handles bash/zsh/fish/pwsh/cmd wrappers, tracks cwd changes, and runs quick commands.
 4. **Rust replacement:** Embedded shell integration scripts (`include_str!`) in `orca-daemon::shell_readiness` + OSC parser hooks in T12.
 5. **How:**
@@ -383,7 +396,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T15. Build GPU-accelerated terminal pane in GPUI
 
 1. **ID & Title:** T15 — Build GPU-accelerated terminal pane in GPUI
-2. **Current Orca code:** `src/renderer/src/components/terminal-pane` (93,376 lines, 837 files), `src/renderer/src/components/terminal` (9,830 lines, 86 files), `src/renderer/src/components/floating-terminal` (4,770 lines, 47 files), `src/renderer/src/lib/terminal` (860 lines), `src/renderer/src/store/terminals` (11,963 lines), `config/patches/@xterm__xterm@6.1.0-beta.340.patch`, `@xterm__addon-webgl`, `@xterm__addon-image`, `@xterm__addon-search`, `@xterm__addon-ligatures`
+2. **Current Orca code:** `src/renderer/src/components/terminal-pane` (93,376 lines, 837 files), `src/renderer/src/components/terminal` (9,830 lines, 86 files), `src/renderer/src/components/floating-terminal` (4,770 lines, 47 files), `src/renderer/src/lib/terminal` (860 lines), `src/renderer/src/store/terminals` (11,963 lines), `config/patches/@xterm__xterm@6.1.0-beta.340.patch`, `@xterm__addon-webgl`, `@xterm__addon-image`, `@xterm__addon-search`, `@xterm__addon-ligatures`, `src/renderer/src/components/standalone-terminal` (971 lines), `src/renderer/src/components/plain-ssh-terminal` (609 lines), `src/renderer/src/constants` (87 lines)
 3. **What it does today:** Renders terminals via patched xterm.js + WebGL addon in Chromium, with split panes, search, ligatures, clickable links, inline images (Sixel/iTerm/Kitty), IME, selection, and floating overlay.
 4. **Rust replacement:** Custom GPUI `TerminalElement` reading `Arc<FairMutex<Term>>` directly (same architecture as Zed's terminal), using Metal (macOS), Vulkan/DX12/wgpu (Linux/Windows).
 5. **How:**
@@ -438,7 +451,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T18. Port binary channels, mobile E2EE, pairing, and cloud relays
 
 1. **ID & Title:** T18 — Port binary channels, mobile E2EE, pairing, and cloud relays
-2. **Current Orca code:** `src/main/runtime/mobile-desktop-relay` (6,957 lines), `src/main/runtime/mobile-cloud-relay` (6,866 lines), `src/main/runtime/push` (4,943 lines), `src/main/runtime/rpc/server/runtime-binary-channels.ts`, `src/main/runtime/rpc/server/pairing/`
+2. **Current Orca code:** `src/main/runtime/mobile-desktop-relay` (6,957 lines), `src/main/runtime/mobile-cloud-relay` (6,866 lines), `src/main/runtime/push` (4,943 lines), `src/main/runtime/rpc/server/runtime-binary-channels.ts`, `src/main/runtime/rpc/server/pairing/`, `src/shared/mobile-bridge` (12 lines)
 3. **What it does today:** Handles QR pairing offers, ticket exchange, NaCl (`tweetnacl`) E2EE framing over `cloud/apps/relay`, delegated mobile devices, binary terminal/browser streams, and push notification triggers.
 4. **Rust replacement:** `crypto_box` / `xsalsa20poly1305` (exact `tweetnacl` wire compatibility), `qrcode` crate (SVG/matrix generation), `tokio-tungstenite` outbound relay client.
 5. **How:**
@@ -471,7 +484,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T20. Port `git` CLI runner with admission control and WSL/SSH routing
 
 1. **ID & Title:** T20 — Port `git` CLI runner with admission control and WSL/SSH routing
-2. **Current Orca code:** `src/main/git/command-runner` (7,759 lines, 64 files), `docs/agents-md-refs/git-workflow.md` (31 lines)
+2. **Current Orca code:** `src/main/git/command-runner` (7,759 lines, 64 files), `docs/agents-md-refs/git-workflow.md` (31 lines), `src/shared/git` (12,944 lines)
 3. **What it does today:** Executes the user's `git` binary (floor: Git 2.25) with `GIT_OPTIONAL_LOCKS=0`, concurrency admission tiers, 10 MiB buffer bounds, streaming stdout, termination barriers, and WSL/SSH routing.
 4. **Rust replacement:** `orca-git::runner` built on `orca-core::ProcessHost` (T05). Uses `tokio::sync::Semaphore` per admission tier (`interactive`, `status`, `checkout`, `background`).
 5. **How:**
@@ -518,7 +531,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T23. Port source-control mutations and unified diff engine
 
 1. **ID & Title:** T23 — Port source-control mutations and unified diff engine
-2. **Current Orca code:** `src/main/git/source-control` (10,335 lines, 77 files), `src/main/source-control` (3,189 lines, 32 files), `src/shared/source-control` (13,698 lines)
+2. **Current Orca code:** `src/main/git/source-control` (10,335 lines, 77 files), `src/main/source-control` (3,189 lines, 32 files), `src/shared/source-control` (13,698 lines), `src/main/workspace-hooks` (2,383 lines)
 3. **What it does today:** Stages/unstages files and hunks, commits, amends, pushes, pulls, fetches, rebases, resolves conflicts, stashes, and streams unified diffs.
 4. **Rust replacement:** `orca-git::source_control` over T20 (`git` CLI) + `similar` crate for in-memory intra-line/word diff highlighting.
 5. **How:**
@@ -534,7 +547,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T24. Port multi-provider git hosts (GitHub, GitLab, Azure DevOps, Bitbucket, Gitea)
 
 1. **ID & Title:** T24 — Port multi-provider git hosts
-2. **Current Orca code:** `src/main/github` (32,857 lines, 224 files), `src/main/gitlab` (5,835 lines, 45 files), `src/main/azure-devops` (1,494 lines), `src/main/bitbucket` (1,389 lines), `src/main/gitea` (1,273 lines), `src/shared/github` (4,293 lines)
+2. **Current Orca code:** `src/main/github` (32,857 lines, 224 files), `src/main/gitlab` (5,835 lines, 45 files), `src/main/azure-devops` (1,494 lines), `src/main/bitbucket` (1,389 lines), `src/main/gitea` (1,273 lines), `src/shared/github` (4,293 lines), `src/shared/work-items` (1,425 lines), `src/shared/gitlab` (505 lines), `src/shared/bitbucket` (48 lines)
 3. **What it does today:** Fetches PRs/MRs, issues, checks, reviews, diffs, comments, and projects via `gh`/`glab` CLIs and REST/GraphQL APIs, respecting provider-agnostic concepts and `gh` rate limits.
 4. **Rust replacement:** `orca-integrations::git_hosts` using `reqwest` (`rustls-tls`) + `orca-core::ProcessHost` for `gh`/`glab` CLI auth/batching + `orca-db` cache (T08).
 5. **How:**
@@ -552,7 +565,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T25. Integrate `native/orca-sidecar` watcher engine in-process
 
 1. **ID & Title:** T25 — Integrate `native/orca-sidecar` watcher engine in-process
-2. **Current Orca code:** `native/orca-sidecar` (8,979 lines, 12 files; `src/` 11 files, 8,450 lines), `src/main/ipc/filesystem` (15,157 lines, 130 files — watcher-process subset)
+2. **Current Orca code:** `native/orca-sidecar` (8,979 lines, 12 files; `src/` 11 files, 8,450 lines), `src/main/ipc/filesystem` (15,157 lines, 130 files — watcher-process subset), `src/shared/file-watch` (186 lines)
 3. **What it does today:** Standalone Rust watcher sidecar (`FSEvents` + `SeenCreatedCache` on macOS, direct `inotify` + `eventfd` on Linux, `ReadDirectoryChangesW` on Windows) with shallow `.git` allowlists, 50 ms coalescing, overflow recovery, and delivery health canary.
 4. **Rust replacement:** Convert `native/orca-sidecar` into a library crate (`lib.rs`) + thin binary wrapper (still usable by SSH relay if needed). Embed it directly inside `orca-fs` — zero extra sidecar process or JSON pipe!
 5. **How:**
@@ -567,7 +580,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T26. Port workspace filesystem operations, previews, and archives
 
 1. **ID & Title:** T26 — Port workspace filesystem operations, previews, and archives
-2. **Current Orca code:** `src/main/filesystem` (4,889 lines, 46 files), `src/main/ipc/filesystem` (15,157 lines, 130 files), `src/main/archive` (97 lines), `src/main/runtime/files` (4,791 lines), `src/shared/file-preview` (2,324 lines)
+2. **Current Orca code:** `src/main/filesystem` (4,889 lines, 46 files), `src/main/ipc/filesystem` (15,157 lines, 130 files), `src/main/archive` (97 lines), `src/main/runtime/files` (4,791 lines), `src/shared/file-preview` (2,324 lines), `src/shared/file-access` (1,449 lines), `src/shared/file-listing` (704 lines), `src/shared/file-content` (653 lines), `src/shared/file-links` (594 lines), `src/shared/file-write` (511 lines), `src/shared/filesystem` (259 lines), `src/shared/file-import` (241 lines), `src/shared/source-scan` (234 lines), `src/shared/host-copy` (157 lines), `src/shared/file-names` (43 lines), `src/shared/archives` (43 lines)
 3. **What it does today:** Lists directories, reads/writes files with encoding detection (`chardet`), guards path traversal/symlinks, extracts archives (`tar`, `fflate`), and serves file previews.
 4. **Rust replacement:** `orca-fs` using `tokio::fs`, `ignore` (gitignore-aware walking), `encoding_rs` + `chardetng`, `tar` + `flate2` + `zip`, `mime_guess`.
 5. **How:**
@@ -583,7 +596,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T27. Port ripgrep search integration
 
 1. **ID & Title:** T27 — Port ripgrep search integration
-2. **Current Orca code:** `src/main/ripgrep` (478 lines, 6 files), `config/bundled-ripgrep-resources.cjs`
+2. **Current Orca code:** `src/main/ripgrep` (478 lines, 6 files), `config/bundled-ripgrep-resources.cjs`, `src/shared/quick-open` (1,110 lines), `src/shared/file-search` (685 lines), `src/shared/ripgrep` (612 lines), `src/shared/text-search` (138 lines)
 3. **What it does today:** Runs bundled `rg` binary across local, WSL, and SSH hosts for fast workspace text and file search.
 4. **Rust replacement:** Keep bundled `rg` binary (or link `ripgrep`'s `grep-searcher` + `ignore` crates directly for zero-fork local search; keep `rg` CLI for WSL/SSH per `docs/agents-md-refs/cross-platform-support.md`).
 5. **How:**
@@ -598,7 +611,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T28. Port local/remote port scanning and forwarding
 
 1. **ID & Title:** T28 — Port local/remote port scanning and forwarding
-2. **Current Orca code:** `src/main/ports` (6,251 lines, 44 files), `src/main/network` (3,335 lines), `native/socket-owner-macos/main.swift` (105 lines), `src/cli/workspace-ports` (237 lines)
+2. **Current Orca code:** `src/main/ports` (6,251 lines, 44 files), `src/main/network` (3,335 lines), `native/socket-owner-macos/main.swift` (105 lines), `src/cli/workspace-ports` (237 lines), `src/shared/network` (2,132 lines)
 3. **What it does today:** Discovers listening TCP ports owned by workspace processes (remember: moving this to a Bun helper raised RAM by **5 MB** and was dropped), manages proxy/network settings, and tracks port forwards.
 4. **Rust replacement:** In-process `orca-fs::ports` using native OS APIs (macOS: `proc_pidinfo`/`libproc` replacing `native/socket-owner-macos`; Linux: `/proc/net/tcp{,6}` + `/proc/*/fd`; Windows: `GetExtendedTcpTable` via `windows-sys`) on a low-priority `spawn_blocking` task.
 5. **How:**
@@ -615,7 +628,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T29. Port workspace, folder-workspace, and session-graph domain model
 
 1. **ID & Title:** T29 — Port workspace, folder-workspace, and session-graph domain model
-2. **Current Orca code:** `src/main/workspaces` (27,044 lines, 190 files), `src/main/runtime/workspaces` (30,636 lines, 207 files), `src/main/runtime/session-tabs` (16,827 lines), `src/main/runtime/session-lifecycle` (10,393 lines), `src/main/runtime/session-graph` (5,396 lines), `src/main/runtime/repositories` (4,440 lines), `src/main/runtime/workspace-layout` (4,325 lines), `src/main/runtime/sidebar-inputs` (4,540 lines)
+2. **Current Orca code:** `src/main/workspaces` (27,044 lines, 190 files), `src/main/runtime/workspaces` (30,636 lines, 207 files), `src/main/runtime/session-tabs` (16,827 lines), `src/main/runtime/session-lifecycle` (10,393 lines), `src/main/runtime/session-graph` (5,396 lines), `src/main/runtime/repositories` (4,440 lines), `src/main/runtime/workspace-layout` (4,325 lines), `src/main/runtime/sidebar-inputs` (4,540 lines), `src/shared/workspace` (1,712 lines), `src/shared/workspace-setup` (2,414 lines), `src/shared/workspace-attachments` (1,585 lines), `src/shared/folder-workspaces` (1,118 lines), `src/shared/repository` (969 lines), `src/shared/sidebar-feed-client` (216 lines), `src/shared/sidebar-list` (11,575 lines)
 3. **What it does today:** Manages workspace lifecycle (git worktrees and plain folder workspaces), session tabs, split layouts, lineage graphs, sidebar input feeds, and ephemeral VMs (`src/main/ephemeral-vm`, 2,144 lines).
 4. **Rust replacement:** `orca-core::workspace` state machine with immutable snapshots / per-ID change deltas (`tokio::sync::watch` + `broadcast`) feeding both GPUI and `orca-rpc`.
 5. **How:**
@@ -631,7 +644,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T30. Port project groups, catalog, and space analysis
 
 1. **ID & Title:** T30 — Port project groups, catalog, and space analysis
-2. **Current Orca code:** `src/main/project-groups` (1,634 lines), `src/main/host-repo-catalog-snapshot` (158 lines), `src/main/workspaces/space-analysis/`, `src/main/runtime/hosts` (1,641 lines), `src/main/remote-layout-snapshot` (348 lines), `src/main/remote-policies` (300 lines)
+2. **Current Orca code:** `src/main/project-groups` (1,634 lines), `src/main/host-repo-catalog-snapshot` (158 lines), `src/main/workspaces/space-analysis/`, `src/main/runtime/hosts` (1,641 lines), `src/main/remote-layout-snapshot` (348 lines), `src/main/remote-policies` (300 lines), `src/shared/workspace-disk-space` (858 lines)
 3. **What it does today:** Groups projects/repos in the sidebar, maintains host repo catalogs, computes workspace disk usage, and syncs remote layout/policy snapshots.
 4. **Rust replacement:** `orca-core::projects` + `jwalk` parallel disk-usage walker replacing `workspace-space-scan-worker-entry`.
 5. **How:**
@@ -647,7 +660,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T31. Build standalone Rust `orcad` daemon binary
 
 1. **ID & Title:** T31 — Build standalone Rust `orcad` daemon binary
-2. **Current Orca code:** `src/main/orcad` (21,411 lines, 176 files), `src/main/server` (270 lines), `src/main/backend` (4,981 lines), `src/main/backend-desktop` (1,473 lines), `src/main/core-desktop` (1,722 lines)
+2. **Current Orca code:** `src/main/orcad` (21,411 lines, 176 files), `src/main/server` (270 lines), `src/main/backend` (4,981 lines), `src/main/backend-desktop` (1,473 lines), `src/main/core-desktop` (1,722 lines), `src/shared/backend` (2,132 lines)
 3. **What it does today:** Headless server binary (`orcad`) that runs on local desktop, Linux/macOS/Windows servers, and SSH hosts, currently built as a Node or Bun AOT bundle.
 4. **Rust replacement:** Single static/small Rust binary `orcad` linking `orca-rpc`, `orca-db`, `orca-daemon`, `orca-git`, `orca-fs`, `orca-agents`, `orca-chat`, `orca-bots`, `orca-integrations`. Zero Node/Bun runtime required.
 5. **How:**
@@ -678,7 +691,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T33. Port SSH client (`russh`), SFTP, port forwarding, and remote exec
 
 1. **ID & Title:** T33 — Port SSH client, SFTP, port forwarding, and remote exec
-2. **Current Orca code:** `src/main/ssh` (27,138 lines, 203 files, excluding `legacy-relay` 5,326 lines), `src/main/provider-relay` (8,515 lines, 67 files), `src/main/runtime/window-ownership` (12,458 lines), `src/main/runtime/client` (4,373 lines)
+2. **Current Orca code:** `src/main/ssh` (27,138 lines, 203 files, excluding `legacy-relay` 5,326 lines), `src/main/provider-relay` (8,515 lines, 67 files), `src/main/runtime/window-ownership` (12,458 lines), `src/main/runtime/client` (4,373 lines), `src/shared/window-ownership` (4,461 lines), `src/renderer/src/ssh` (1,111 lines)
 3. **What it does today:** Parses `~/.ssh/config`, connects via patched `ssh2` (1.17.0) or system OpenSSH, validates `known_hosts`, authenticates (agent/key/password/MFA), transfers files, forwards ports, and tunnels RPC + provider relays.
 4. **Rust replacement:** `russh` + `russh-keys` + `russh-sftp` (pure Rust async SSH, zero OpenSSL dep with `rustls`/ring) with optional system `ssh` transport fallback for exotic `ProxyCommand`/FIDO2 configs.
 5. **How:**
@@ -695,7 +708,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T34. Port WSL host integration and Rust `wsl-guest` binary
 
 1. **ID & Title:** T34 — Port WSL host integration and Rust `wsl-guest` binary
-2. **Current Orca code:** `src/main/wsl` (25,679 lines, 224 files), `src/wsl-guest` (7,345 lines, 53 files), `src/main/ipc/wsl` (3,093 lines)
+2. **Current Orca code:** `src/main/wsl` (25,679 lines, 224 files), `src/wsl-guest` (7,345 lines, 53 files), `src/main/ipc/wsl` (3,093 lines), `src/wsl-guest/agent-hooks` (2,901 lines), `src/wsl-guest/transport` (2,774 lines), `src/wsl-guest/commands` (645 lines), `src/wsl-guest/plugins` (833 lines)
 3. **What it does today:** Discovers WSL distros, runs commands via `wsl.exe --exec`, manages WSL `orcad` lifecycle, forwards browser networking, and relays agent hooks from Linux guests to Windows host.
 4. **Rust replacement:** `orca-wsl` (Windows host side) + tiny static Linux Rust binary `orca-wsl-guest` (replacing Node `src/wsl-guest` scripts).
 5. **How:**
@@ -713,7 +726,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T35. Build user-visible embedded browser pane with `wry`
 
 1. **ID & Title:** T35 — Build user-visible embedded browser pane with `wry`
-2. **Current Orca code:** `src/main/browser/guest-lifecycle` (16,449 lines, 113 files), `src/main/browser/backends` (1,152 lines), `src/main/browser/routing` (5,416 lines), `src/main/browser/client-hosts` (5,328 lines), `src/main/browser/client-pages` (5,151 lines), `src/main/runtime/browser` (13,929 lines), `src/main/runtime/browser-host` (7,059 lines)
+2. **Current Orca code:** `src/main/browser/guest-lifecycle` (16,449 lines, 113 files), `src/main/browser/backends` (1,152 lines), `src/main/browser/routing` (5,416 lines), `src/main/browser/client-hosts` (5,328 lines), `src/main/browser/client-pages` (5,151 lines), `src/main/runtime/browser` (13,929 lines), `src/main/runtime/browser-host` (7,059 lines), `src/shared/browser` (10,294 lines)
 3. **What it does today:** Embeds Chromium guest views (`WebContentsView` / offscreen `BrowserWindow`), manages tab lifecycle, idle freeing, navigation routing, and multi-client mirroring.
 4. **Rust replacement:** `wry` child webview mounted over GPUI pane bounds (WKWebView macOS, WebKitGTK Linux, WebView2 Windows). Zero Chromium bundled inside Orca.
 5. **How:**
@@ -778,7 +791,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T39. Port element grab, document preview, link preview, and dictation bridge
 
 1. **ID & Title:** T39 — Port element grab, document preview, link preview, and dictation bridge
-2. **Current Orca code:** `src/main/browser/element-grab` (4,474 lines, 38 files), `src/main/browser/document-preview` (1,906 lines), `src/main/link-preview` (1,075 lines), `src/main/browser/dictation` (92 lines), `src/main/lib/html-to-pdf.ts`
+2. **Current Orca code:** `src/main/browser/element-grab` (4,474 lines, 38 files), `src/main/browser/document-preview` (1,906 lines), `src/main/link-preview` (1,075 lines), `src/main/browser/dictation` (92 lines), `src/main/lib/html-to-pdf.ts`, `src/shared/document-preview` (828 lines)
 3. **What it does today:** Injects an inspector script for grabbing DOM elements/CSS into agent chat, previews PDF/Markdown/HTML/images, fetches OpenGraph link cards, and exports HTML to PDF.
 4. **Rust replacement:** Lightweight JS injection script inside `wry` (T35) for element-grab; pure Rust `scraper` + `reqwest` for link previews (SSRF-guarded); `pdfium-render` or `wry` PDF viewer for PDFs; `chrome-headless-shell` `Page.printToPDF` (T37) for HTML-to-PDF.
 5. **How:**
@@ -793,7 +806,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T40. Build browser pane GPUI chrome
 
 1. **ID & Title:** T40 — Build browser pane GPUI chrome
-2. **Current Orca code:** `src/renderer/src/components/browser-pane` (59,432 lines, 457 files), `src/renderer/src/lib/browser` (6,295 lines)
+2. **Current Orca code:** `src/renderer/src/components/browser-pane` (59,432 lines, 457 files), `src/renderer/src/lib/browser` (6,295 lines), `src/renderer/src/components/link-actions` (518 lines)
 3. **What it does today:** Renders browser address bar, back/forward/reload, tabs, profile switcher, device viewport presets, grab button, download indicator, certificate warning banner, and security surface.
 4. **Rust replacement:** GPUI `BrowserPaneView` hosting the `wry` child view (T35) with thin monochrome chrome matching `docs/STYLEGUIDE.md`.
 5. **How:**
@@ -811,7 +824,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T41. Build provider trait, JSONL RPC client, and reuse `native/provider-exec`
 
 1. **ID & Title:** T41 — Build provider trait, JSONL RPC client, and reuse `native/provider-exec`
-2. **Current Orca code:** `src/main/providers` (14,577 lines, 99 files), `src/main/provider-process` (5,503 lines), `src/main/jsonl-rpc` (1,038 lines), `src/main/agent-launch` (3,273 lines), `src/main/runtime/agent-senders` (2,134 lines), `src/main/runtime/agent-state-rules` (1,686 lines), `native/provider-exec/provider-exec.c` (2,249 lines)
+2. **Current Orca code:** `src/main/providers` (14,577 lines, 99 files), `src/main/provider-process` (5,503 lines), `src/main/jsonl-rpc` (1,038 lines), `src/main/agent-launch` (3,273 lines), `src/main/runtime/agent-senders` (2,134 lines), `src/main/runtime/agent-state-rules` (1,686 lines), `native/provider-exec/provider-exec.c` (2,249 lines), `src/shared/json-stream` (1,032 lines)
 3. **What it does today:** Defines unified agent provider lifecycle, launches agent CLIs through `orca-provider-exec` owner process (surviving app restarts), parses JSONL-RPC streams, and computes agent status rules.
 4. **Rust replacement:** `orca-agents::core` defining `AgentProvider` trait + async `JsonlRpcClient` + reusing `native/provider-exec/provider-exec.c` unchanged.
 5. **How:**
@@ -827,7 +840,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T42. Port Codex and Claude adapters, accounts, and usage scanners
 
 1. **ID & Title:** T42 — Port Codex and Claude adapters, accounts, and usage scanners
-2. **Current Orca code:** `src/main/codex` (75,159 lines, 507 files), `src/main/claude` (38,610 lines, 274 files), `src/main/codex-accounts` (9,004 lines), `src/main/claude-accounts` (7,345 lines), `src/main/claude-usage` (3,874 lines), `src/main/codex-usage` (2,463 lines), `src/main/codex-cli` (442 lines)
+2. **Current Orca code:** `src/main/codex` (75,159 lines, 507 files), `src/main/claude` (38,610 lines, 274 files), `src/main/codex-accounts` (9,004 lines), `src/main/claude-accounts` (7,345 lines), `src/main/claude-usage` (3,874 lines), `src/main/codex-usage` (2,463 lines), `src/main/codex-cli` (442 lines), `src/shared/agent-accounts` (2,324 lines)
 3. **What it does today:** Drives Codex and Claude CLI/SDK (`@anthropic-ai/claude-agent-sdk`), parses transcripts/rollouts, forks conversations, manages multi-account profiles/trust grants, and scans disk/token usage.
 4. **Rust replacement:** `orca-agents::codex` and `orca-agents::claude` speaking CLI/stdio/JSONL protocols directly over T41. Replaces 5 Node workers (`claude-conversation-fork`, `claude-profile-setup`, `codex-history-disk-usage`, `codex-account-copies`, `codex-rollout-history-references`, `codex-project-trust`, `usage-scan`).
 5. **How:**
@@ -859,7 +872,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T44. Port remaining agent provider adapters (table-driven)
 
 1. **ID & Title:** T44 — Port remaining agent provider adapters
-2. **Current Orca code:** `src/main/pi` (11,314 lines), `src/main/opencode` (7,549 lines), `src/main/opencode2` (469 lines), `src/main/hermes` (2,568 lines), `src/main/dsh` (1,652 lines), `src/main/grok` (1,225 lines), `src/main/zcode` (1,204 lines), `src/main/kimi` (1,003 lines), `src/main/copilot` (982 lines), `src/main/kiro` (925 lines), `src/main/droid` (885 lines), `src/main/cursor` (734 lines), `src/main/jcode` (698 lines), `src/main/devin` (560 lines), `src/main/muse` (544 lines), `src/main/omp` (440 lines), `src/main/amp` (422 lines), `src/main/command-code` (400 lines), `src/main/gemini` (374 lines), `src/main/minimax` (340 lines), `src/main/qwen-code` (258 lines), `src/main/mimo` (227 lines), `src/main/deepseek` (136 lines), `src/main/codebuddy` (125 lines), `src/main/qoder` (122 lines), `src/main/qoder-cn` (115 lines), `src/main/goose` (107 lines), `src/main/auggie` (57 lines), `src/main/kilo` (53 lines), `src/main/cline` (48 lines), `src/main/opencode-usage` (1,656 lines), `src/main/muse-usage` (836 lines)
+2. **Current Orca code:** `src/main/pi` (11,314 lines), `src/main/opencode` (7,549 lines), `src/main/opencode2` (469 lines), `src/main/hermes` (2,568 lines), `src/main/dsh` (1,652 lines), `src/main/grok` (1,225 lines), `src/main/zcode` (1,204 lines), `src/main/kimi` (1,003 lines), `src/main/copilot` (982 lines), `src/main/kiro` (925 lines), `src/main/droid` (885 lines), `src/main/cursor` (734 lines), `src/main/jcode` (698 lines), `src/main/devin` (560 lines), `src/main/muse` (544 lines), `src/main/omp` (440 lines), `src/main/amp` (422 lines), `src/main/command-code` (400 lines), `src/main/gemini` (374 lines), `src/main/minimax` (340 lines), `src/main/qwen-code` (258 lines), `src/main/mimo` (227 lines), `src/main/deepseek` (136 lines), `src/main/codebuddy` (125 lines), `src/main/qoder` (122 lines), `src/main/qoder-cn` (115 lines), `src/main/goose` (107 lines), `src/main/auggie` (57 lines), `src/main/kilo` (53 lines), `src/main/cline` (48 lines), `src/main/opencode-usage` (1,656 lines), `src/main/muse-usage` (836 lines), `src/shared/hermes` (64 lines)
 3. **What it does today:** Integrates 25+ smaller agent CLIs with hook installation, config patching, transcript import, and usage readers.
 4. **Rust replacement:** Declarative TOML/struct provider registry + custom adapter modules only for `pi`, `opencode`, `hermes`, `dsh`, `zcode` (everything under ~1,000 lines is config-driven).
 5. **How:**
@@ -941,7 +954,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T49. Port AI Vault full-text search (SQLite FTS5)
 
 1. **ID & Title:** T49 — Port AI Vault full-text search
-2. **Current Orca code:** `src/main/ai-vault-search` (11,141 lines, 78 files), `src/cli/session-search` (392 lines)
+2. **Current Orca code:** `src/main/ai-vault-search` (11,141 lines, 78 files), `src/cli/session-search` (392 lines), `src/renderer/src/components/session-search` (236 lines)
 3. **What it does today:** Builds and queries a full-text search index over agent sessions in `session-search-worker-entry`.
 4. **Rust replacement:** SQLite **FTS5** (built into `rusqlite` bundled SQLite — no extra index engine or dependency like `tantivy` needed unless benchmarks demand it).
 5. **How:**
@@ -957,7 +970,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T50. Port native chat runtime and multi-agent orchestrator
 
 1. **ID & Title:** T50 — Port native chat runtime and multi-agent orchestrator
-2. **Current Orca code:** `src/main/native-chat` (remaining ~104,630 lines outside `agent-session-journal`), `src/main/runtime/orchestration` (94,827 lines, 667 files; `db/` 33,459 lines), `src/main/runtime/agent-session` (20,779 lines), `src/main/memory` (3,406 lines), `src/shared/native-chat` (33,913 lines), `src/shared/orchestration` (4,867 lines)
+2. **Current Orca code:** `src/main/native-chat` (remaining ~104,630 lines outside `agent-session-journal`), `src/main/runtime/orchestration` (94,827 lines, 667 files; `db/` 33,459 lines), `src/main/runtime/agent-session` (20,779 lines), `src/main/memory` (3,406 lines), `src/shared/native-chat` (33,913 lines), `src/shared/orchestration` (4,867 lines), `src/shared/agent-conversations` (249 lines), `src/cli/orchestration` (5,432 lines)
 3. **What it does today:** Coordinates multi-agent dispatches, worker docks, task DAGs, ask/reply mail, conversation adoption/recovery, steering/interrupts, memory blocks, and visual attachments.
 4. **Rust replacement:** `orca-chat::runtime` + `orca-chat::orchestration` backed by `rusqlite` (replaces `orchestration-reader-entry` Node worker) and `tokio` actor tasks per active session.
 5. **How:**
@@ -992,7 +1005,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T52. Port issue trackers and Google Workspace integration
 
 1. **ID & Title:** T52 — Port issue trackers and Google Workspace integration
-2. **Current Orca code:** `src/main/google` (9,657 lines, 64 files), `src/main/linear` (8,323 lines, 56 files), `src/main/jira` (5,536 lines, 42 files), `src/main/host-oauth` (192 lines), `src/main/runtime/integrations` (10,801 lines)
+2. **Current Orca code:** `src/main/google` (9,657 lines, 64 files), `src/main/linear` (8,323 lines, 56 files), `src/main/jira` (5,536 lines, 42 files), `src/main/host-oauth` (192 lines), `src/main/runtime/integrations` (10,801 lines), `src/shared/google` (2,030 lines), `src/shared/linear` (1,894 lines), `src/shared/jira` (1,347 lines)
 3. **What it does today:** Integrates Linear, Jira, and Google (Drive/Docs/PDF/OAuth) with caching, issue search, creation, and PDF text extraction (`google-pdf-text-worker-entry`).
 4. **Rust replacement:** `orca-integrations::{linear,jira,google}` using `reqwest`, `oauth2` crate, and `pdf-extract`/`lopdf` on `spawn_blocking` (replacing `google-pdf-text-worker-entry`).
 5. **How:**
@@ -1008,7 +1021,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T53. Port chat connectors (Lark, Telegram, iMessage, Composio, Webhooks, Connector Cloud)
 
 1. **ID & Title:** T53 — Port chat connectors
-2. **Current Orca code:** `src/main/external-conversations` (14,017 lines, 81 files), `src/main/connector-cloud` (11,281 lines), `src/main/lark` (10,999 lines), `src/main/telegram` (6,155 lines), `src/main/imessage` (3,238 lines), `src/main/composio` (2,478 lines), `src/main/webhooks` (2,135 lines), `src/main/local-connectors` (963 lines), `src/main/connector-avatars` (162 lines), `src/main/managed-data-accounts` (1,206 lines)
+2. **Current Orca code:** `src/main/external-conversations` (14,017 lines, 81 files), `src/main/connector-cloud` (11,281 lines), `src/main/lark` (10,999 lines), `src/main/telegram` (6,155 lines), `src/main/imessage` (3,238 lines), `src/main/composio` (2,478 lines), `src/main/webhooks` (2,135 lines), `src/main/local-connectors` (963 lines), `src/main/connector-avatars` (162 lines), `src/main/managed-data-accounts` (1,206 lines), `src/shared/connectors` (2,760 lines), `src/shared/composio` (254 lines)
 3. **What it does today:** Bridges external messaging apps and cloud webhooks into Orca bots and native chat conversations.
 4. **Rust replacement:** `orca-integrations::connectors` using `reqwest`, `tokio-tungstenite`, `axum` webhook listener, and T09 for macOS iMessage `chat.db`.
 5. **How:**
@@ -1024,7 +1037,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T54. Port MCP server host and client
 
 1. **ID & Title:** T54 — Port MCP server host and client
-2. **Current Orca code:** `src/main/mcp-servers` (10,008 lines, 66 files), `src/main/mcp-skills` (802 lines), `src/cli/mcp` (936 lines)
+2. **Current Orca code:** `src/main/mcp-servers` (10,008 lines, 66 files), `src/main/mcp-skills` (802 lines), `src/cli/mcp` (936 lines), `src/shared/mcp` (1,145 lines), `src/shared/mcp-servers` (1,106 lines)
 3. **What it does today:** Manages configured MCP servers (stdio + HTTP/SSE), proxies tools/resources/prompts to agents, and exposes Orca's own MCP endpoints using `@modelcontextprotocol/sdk`.
 4. **Rust replacement:** Official Rust MCP SDK (`rmcp`) or thin JSON-RPC 2.0 MCP client/server over `tokio::process` stdio and `reqwest` Streamable HTTP/SSE.
 5. **How:**
@@ -1040,7 +1053,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T55. Port skills bundling, registry, and freshness checks
 
 1. **ID & Title:** T55 — Port skills bundling, registry, and freshness checks
-2. **Current Orca code:** `src/main/skills` (17,008 lines, 132 files), `src/shared/skills` (3,197 lines), `src/cli/skills` (6,616 lines), `resources/skills/`
+2. **Current Orca code:** `src/main/skills` (17,008 lines, 132 files), `src/shared/skills` (3,197 lines), `src/cli/skills` (6,616 lines), `resources/skills/`, `skills` (0 code (11 assets)), `src/cli/skills/guides` (0 code (45 assets)), `src/cli/skills/stubs` (0 code (12 assets))
 3. **What it does today:** Installs, validates, hashes, updates, and discovers bundled and user skills pinned to `ORCA_BUILD_COMMIT`.
 4. **Rust replacement:** `orca-integrations::skills` using `serde_yaml`/`toml`, `sha2`, and embedded commit constant (`env!("ORCA_BUILD_COMMIT")`).
 5. **How:**
@@ -1107,7 +1120,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T59. Port speech-to-text dictation
 
 1. **ID & Title:** T59 — Port speech-to-text dictation
-2. **Current Orca code:** `src/main/speech` (5,501 lines, 47 files), `src/renderer/src/components/dictation` (4,836 lines)
+2. **Current Orca code:** `src/main/speech` (5,501 lines, 47 files), `src/renderer/src/components/dictation` (4,836 lines), `src/shared/speech` (1,786 lines)
 3. **What it does today:** Records microphone audio, runs local Whisper inference via `transcribe-cpp` (0.6.0, Metal/Vulkan/CPU) inside `stt-worker`, or calls OpenAI Whisper API.
 4. **Rust replacement:** `cpal` (cross-platform mic capture) + **`whisper-rs`** (lazy-loaded model, unloaded after idle) + `reqwest` multipart client for OpenAI API fallback.
 5. **How:**
@@ -1123,7 +1136,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T60. Port computer-use host (reuse existing native helpers)
 
 1. **ID & Title:** T60 — Port computer-use host
-2. **Current Orca code:** `src/main/computer` (5,440 lines, 45 files), `src/cli/computer` (1,412 lines), `native/computer-use-macos` (9,897 lines Swift), `native/computer-use-windows/runtime.ps1` (3,083 lines), `native/computer-use-linux/runtime.py` (2,770 lines)
+2. **Current Orca code:** `src/main/computer` (5,440 lines, 45 files), `src/cli/computer` (1,412 lines), `native/computer-use-macos` (9,897 lines Swift), `native/computer-use-windows/runtime.ps1` (3,083 lines), `native/computer-use-linux/runtime.py` (2,770 lines), `src/shared/computer` (645 lines)
 3. **What it does today:** Manages OS-level background accessibility/input automation helpers via `computer-sidecar.ts` IPC.
 4. **Rust replacement:** `orca-os::computer_use` spawning and supervising the **existing** `native/computer-use-macos`, `native/computer-use-windows/runtime.ps1`, and `native/computer-use-linux/runtime.py` helpers directly (do NOT rewrite 15.7k lines of battle-tested AX/input code during this migration).
 5. **How:**
@@ -1138,7 +1151,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T61. Port emulator/simulator pane (`serve-sim` replacement)
 
 1. **ID & Title:** T61 — Port emulator/simulator pane
-2. **Current Orca code:** `src/main/emulator` (7,153 lines, 68 files), `src/cli/emulator` (431 lines), `src/renderer/src/components/emulator-pane` (5,401 lines), `src/renderer/src/lib/simulator` (1,822 lines)
+2. **Current Orca code:** `src/main/emulator` (7,153 lines, 68 files), `src/cli/emulator` (431 lines), `src/renderer/src/components/emulator-pane` (5,401 lines), `src/renderer/src/lib/simulator` (1,822 lines), `src/shared/emulator` (378 lines)
 3. **What it does today:** Wraps patched `serve-sim` (0.1.50) to stream and control iOS Simulator / Android Emulator screens inside Orca.
 4. **Rust replacement:** `orca-os::emulator` supervising `xcrun simctl` / `adb` directly (plus MJPEG/framebuffer decode via `image` crate into GPUI texture) — or run `serve-sim` standalone binary only if installed externally.
 5. **How:**
@@ -1153,7 +1166,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T62. Port text generation, avatars, media, notebooks, artifacts, and repo icons
 
 1. **ID & Title:** T62 — Port text generation, avatars, media, notebooks, artifacts, and repo icons
-2. **Current Orca code:** `src/main/text-generation` (5,060 lines), `src/main/avatar-generation` (1,625 lines), `src/main/media` (1,050 lines), `src/main/notebook` (416 lines), `src/main/artifacts` (1,876 lines), `src/main/repository-icons` (418 lines), `src/main/external-editors` (703 lines), `src/main/editor` (165 lines)
+2. **Current Orca code:** `src/main/text-generation` (5,060 lines), `src/main/avatar-generation` (1,625 lines), `src/main/media` (1,050 lines), `src/main/notebook` (416 lines), `src/main/artifacts` (1,876 lines), `src/main/repository-icons` (418 lines), `src/main/external-editors` (703 lines), `src/main/editor` (165 lines), `src/shared/text-generation` (914 lines), `src/shared/artifacts` (252 lines), `src/shared/avatar-generation` (69 lines)
 3. **What it does today:** Generates PR/commit/branch names via LLM APIs, caches avatars/repo icons, serves media/artifacts, opens external editors (VS Code/Cursor/Zed), and formats text.
 4. **Rust replacement:** Small modules in `orca-integrations::misc` (`reqwest`, `image`, `orca-db` cache, `open`/`ProcessHost`).
 5. **How:**
@@ -1172,7 +1185,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T63. Port secure secret storage (`safeStorage` replacement)
 
 1. **ID & Title:** T63 — Port secure secret storage
-2. **Current Orca code:** `src/main/credentials` (2,370 lines), `src/main/host/electron-secret-store.ts` (128 lines), `src/main/host/safe-storage-availability.ts`, `src/main/macos-keychain` (161 lines), `src/main/linux-secret-service` (969 lines), `src/main/windows-dpapi` (67 lines), `native/windows-security` (1,143 lines)
+2. **Current Orca code:** `src/main/credentials` (2,370 lines), `src/main/host/electron-secret-store.ts` (128 lines), `src/main/host/safe-storage-availability.ts`, `src/main/macos-keychain` (161 lines), `src/main/linux-secret-service` (969 lines), `src/main/windows-dpapi` (67 lines), `native/windows-security` (1,143 lines), `src/shared/secure-storage` (1,827 lines)
 3. **What it does today:** Seals API keys, OAuth tokens, and pairing keys via Electron `safeStorage`, macOS Keychain, Linux Secret Service D-Bus, and Windows DPAPI.
 4. **Rust replacement:** `orca-os::secrets` calling OS APIs directly: macOS `security-framework`, Windows `windows-sys` (`CryptProtectData` / `CryptUnprotectData`), Linux `oo7` / `zbus` Secret Service (preserving exact Keychain service names so existing secrets stay readable!).
 5. **How:**
@@ -1188,7 +1201,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T64. Port OS notifications and focus-state suppression
 
 1. **ID & Title:** T64 — Port OS notifications and focus-state suppression
-2. **Current Orca code:** `src/main/notifications` (1,080 lines, 11 files), `src/main/ipc/notifications` (1,717 lines), `native/notification-status-macos/main.swift` (28 lines), `native/windows-notifications` (47 lines)
+2. **Current Orca code:** `src/main/notifications` (1,080 lines, 11 files), `src/main/ipc/notifications` (1,717 lines), `native/notification-status-macos/main.swift` (28 lines), `native/windows-notifications` (47 lines), `src/shared/notifications` (778 lines), `src/renderer/src/components/notifications` (558 lines)
 3. **What it does today:** Delivers native notifications for agent completions/approvals, suppresses duplicates when user is focused on the workspace, and tracks desktop away state for mobile push routing.
 4. **Rust replacement:** `orca-os::notifications`: macOS `objc2-user-notifications`, Linux `notify-rust` (D-Bus), Windows WinRT Toast (`windows` crate). Remove `native/windows-notifications` N-API addon.
 5. **How:**
@@ -1236,7 +1249,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T67. Port clipboard (text, images, file paths, Wayland/X11)
 
 1. **ID & Title:** T67 — Port clipboard
-2. **Current Orca code:** `src/main/window/clipboard` (2,005 lines, 26 files), `src/renderer/src/lib/clipboard` (1,091 lines), `native/wayland-clipboard` (782 lines, 5 files)
+2. **Current Orca code:** `src/main/window/clipboard` (2,005 lines, 26 files), `src/renderer/src/lib/clipboard` (1,091 lines), `native/wayland-clipboard` (782 lines, 5 files), `src/shared/clipboard` (396 lines), `src/renderer/src/components/clipboard` (314 lines)
 3. **What it does today:** Reads/writes text, HTML, images (PNG/JPEG), and copied file paths (`NSFilenamesPboardType`, `CF_HDROP`, `text/uri-list`), with Wayland/X11 background publishing helper.
 4. **Rust replacement:** GPUI clipboard for text + `arboard` for images/rich formats + native file-path format readers (`objc2-app-kit` / `windows-sys` / X11) + keep `native/wayland-clipboard` C helper on Linux Wayland.
 5. **How:**
@@ -1284,7 +1297,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T70. Port crash capture (minidumps) and lightweight hang watchdog
 
 1. **ID & Title:** T70 — Port crash capture and lightweight hang watchdog
-2. **Current Orca code:** `src/main/crash-reporting` (5,434 lines, 38 files: `capture/`, `minidumps/`, `memory/`, `process-exits/`, `recovery/`, `reports/`, `breadcrumbs/`), `src/main/hang-watchdog` (4,010 lines, 33 files)
+2. **Current Orca code:** `src/main/crash-reporting` (5,434 lines, 38 files: `capture/`, `minidumps/`, `memory/`, `process-exits/`, `recovery/`, `reports/`, `breadcrumbs/`), `src/main/hang-watchdog` (4,010 lines, 33 files), `src/shared/crash-reporting` (815 lines)
 3. **What it does today:** Runs Electron Crashpad locally (no upload server), parses `.dmp` signatures, prunes dumps (128 MiB / 64 dumps cap), tracks breadcrumbs/process exits, and watches for main-thread hangs.
 4. **Rust replacement:** `crash-handler` + `minidumper` (local-only `.dmp` capture, same 128 MiB / 64 dump prune budget) + `minidump` crate signature parser + ~200-line tokio heartbeat hang watchdog thread.
 5. **How:**
@@ -1300,7 +1313,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T71. Port cross-platform auto-updater
 
 1. **ID & Title:** T71 — Port cross-platform auto-updater
-2. **Current Orca code:** `src/main/updater` (12,103 lines, 78 files: `lifecycle/`, `linux-package/`, `mac-install/`, `windows-bridge-onehop/`, `releases/`, `nudges/`, `rollout/`), `native/macos-shipit-scheduling` (95 lines)
+2. **Current Orca code:** `src/main/updater` (12,103 lines, 78 files: `lifecycle/`, `linux-package/`, `mac-install/`, `windows-bridge-onehop/`, `releases/`, `nudges/`, `rollout/`), `native/macos-shipit-scheduling` (95 lines), `src/shared/updater` (881 lines)
 3. **What it does today:** Checks release feeds (stable/rc/hourly/adhoc), downloads updates via patched `electron-updater` (6.8.12), verifies signatures, handles macOS ShipIt deferred restart, Linux deb/rpm/AppImage installs, and Windows NSIS upgrades.
 4. **Rust replacement:** `orca-os::updater` using `reqwest` + `ed25519-dalek` signature verification + `sha2` + atomic platform installer helpers (remove `electron-updater` + `native/macos-shipit-scheduling`).
 5. **How:**
@@ -1318,7 +1331,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T72. Port uninstall, preflight, environment doctor, and macOS permissions
 
 1. **ID & Title:** T72 — Port uninstall, preflight, environment doctor, and macOS permissions
-2. **Current Orca code:** `src/main/uninstall` (1,016 lines), `src/main/preflight` (1,419 lines), `src/main/environment-doctor` (726 lines), `src/main/macos-permissions` (637 lines), `src/main/macos-update-requirement` (64 lines), `src/main/environment-providers` (417 lines), `src/main/local-builds` (553 lines)
+2. **Current Orca code:** `src/main/uninstall` (1,016 lines), `src/main/preflight` (1,419 lines), `src/main/environment-doctor` (726 lines), `src/main/macos-permissions` (637 lines), `src/main/macos-update-requirement` (64 lines), `src/main/environment-providers` (417 lines), `src/main/local-builds` (553 lines), `src/shared/uninstall` (153 lines), `src/renderer/src/components/macos-update-requirement` (276 lines)
 3. **What it does today:** Checks startup prerequisites, diagnoses shell/git/rg/keyring/WSL/SSH health, monitors macOS TCC/Full Disk Access grants (app vs terminal host separately), enforces minimum macOS version, and runs clean uninstall.
 4. **Rust replacement:** `orca-os::doctor` + `orca-os::macos_permissions` (using `objc2` / `tcc` probes without spawning lingering `log stream` orphans).
 5. **How:**
@@ -1336,7 +1349,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T73. Build GPUI app shell, window management, and design system primitives (`orca-ui`)
 
 1. **ID & Title:** T73 — Build GPUI app shell, window management, and design system primitives
-2. **Current Orca code:** `src/main/window` (19,938 lines, 164 files), `src/main/startup` (17,535 lines, 163 files), `src/renderer/src/app-shell` (9,705 lines), `src/renderer/src/components/ui` (7,716 lines, 76 files), `src/renderer/src/store` (125,842 lines, 997 files), `src/renderer/src/hooks` (24,447 lines), `src/renderer/src/components/dashboard-popout`, `src/renderer/src/components/window-ownership`
+2. **Current Orca code:** `src/main/window` (19,938 lines, 164 files), `src/main/startup` (17,535 lines, 163 files), `src/renderer/src/app-shell` (9,705 lines), `src/renderer/src/components/ui` (7,716 lines, 76 files), `src/renderer/src/store` (125,842 lines, 997 files), `src/renderer/src/hooks` (24,447 lines), `src/renderer/src/components/dashboard-popout`, `src/renderer/src/components/window-ownership`, `src/renderer/src/startup` (627 lines), `src/renderer/src/components/shared` (1,262 lines), `src/renderer/src/components/dismiss` (534 lines), `src/renderer/src/components/icons` (321 lines), `src/renderer/src/components/error-boundaries` (125 lines), `src/renderer/src/components/workspace-space` (249 lines), `src/shared/app-lifecycle` (807 lines), `src/shared/ui-chrome` (783 lines), `src/shared/agent-icons` (0 code (40 assets))
 3. **What it does today:** Manages Electron main/popout/space windows, visual lifecycle, splash/startup, Radix/shadcn UI primitives, Tailwind styling, and Zustand renderer store.
 4. **Rust replacement:** `orca-ui` + `orca-app` built on **GPUI** (`gpui::Application`, `cx.open_window`, `Entity<T>` reactive state, component primitives mirroring `docs/STYLEGUIDE.md`).
 5. **How:**
@@ -1352,7 +1365,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T74. Build sidebar, app rail, tab bar, tab groups, status bar, and command palette
 
 1. **ID & Title:** T74 — Build sidebar, app rail, tab bar, tab groups, status bar, and command palette
-2. **Current Orca code:** `src/renderer/src/components/sidebar` (118,391 lines), `src/renderer/src/components/right-sidebar` (102,007 lines), `src/renderer/src/components/status-bar` (35,986 lines), `src/renderer/src/components/tab-bar` (23,067 lines), `src/renderer/src/components/tab-group` (7,195 lines), `src/renderer/src/components/app-rail` (3,685 lines), `src/renderer/src/components/worktree-jump` (9,192 lines), `src/renderer/src/components/cmd-j` (4,422 lines), `src/renderer/src/components/new-workspace` (13,956 lines), `src/renderer/src/components/host-picker`, `src/renderer/src/lib/workspace` (37,340 lines), `src/renderer/src/lib/pane-manager` (19,304 lines)
+2. **Current Orca code:** `src/renderer/src/components/sidebar` (118,391 lines), `src/renderer/src/components/right-sidebar` (102,007 lines), `src/renderer/src/components/status-bar` (35,986 lines), `src/renderer/src/components/tab-bar` (23,067 lines), `src/renderer/src/components/tab-group` (7,195 lines), `src/renderer/src/components/app-rail` (3,685 lines), `src/renderer/src/components/worktree-jump` (9,192 lines), `src/renderer/src/components/cmd-j` (4,422 lines), `src/renderer/src/components/new-workspace` (13,956 lines), `src/renderer/src/components/host-picker`, `src/renderer/src/lib/workspace` (37,340 lines), `src/renderer/src/lib/pane-manager` (19,304 lines), `src/renderer/src/components/repo` (3,558 lines), `src/renderer/src/components/worktree-creation` (2,108 lines), `src/renderer/src/components/file-actions` (1,973 lines), `src/renderer/src/components/rail-page` (1,213 lines), `src/renderer/src/components/source-control` (604 lines), `src/renderer/src/components/workspace-emoji` (566 lines), `src/renderer/src/components/pane-resize` (557 lines), `src/renderer/src/components/ports` (426 lines), `src/renderer/src/components/wsl-host-mark` (99 lines), `src/shared/palette-match` (2,223 lines), `src/shared/new-workspace` (1,368 lines), `src/shared/workspace-view` (738 lines), `src/shared/workspace-cards` (603 lines), `src/shared/status-bar` (207 lines), `src/shared/new-tab-menu` (120 lines)
 3. **What it does today:** Provides the primary IDE navigation: project/workspace tree (virtualized), drag-and-drop tabs and split groups, right sidebar (files/git/ports/changes), status bar, `Cmd+J`/quick-jump palette, host picker, and new-workspace modal.
 4. **Rust replacement:** GPUI `uniform_list` / virtualized tree views + drag-and-drop layout tree + `nucleo` fuzzy palette.
 5. **How:**
@@ -1369,7 +1382,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T75. Build code editor and diff viewer in GPUI
 
 1. **ID & Title:** T75 — Build code editor and diff viewer in GPUI
-2. **Current Orca code:** `src/renderer/src/components/editor` (91,985 lines, 758 files), `src/renderer/src/lib/editor` (12,796 lines), `src/renderer/src/lib/monaco-languages` (3,784 lines), `src/renderer/src/lib/syntax-highlighting` (1,010 lines), `src/renderer/src/components/diff-comments` (3,484 lines), `config/patches/monaco-editor@0.55.1.patch`
+2. **Current Orca code:** `src/renderer/src/components/editor` (91,985 lines, 758 files), `src/renderer/src/lib/editor` (12,796 lines), `src/renderer/src/lib/monaco-languages` (3,784 lines), `src/renderer/src/lib/syntax-highlighting` (1,010 lines), `src/renderer/src/components/diff-comments` (3,484 lines), `config/patches/monaco-editor@0.55.1.patch`, `src/shared/editor` (759 lines), `src/shared/editor-language` (285 lines), `src/shared/file-review` (280 lines)
 3. **What it does today:** Hosts Monaco Editor (with Vim mode via `monaco-vim`), `@pierre/diffs` + Shiki/tree-sitter/oniguruma syntax highlighting, combined diff review view, and inline diff comments.
 4. **Rust replacement:** **Rope-backed GPUI text editor** (`ropey` + `tree-sitter` incremental highlighting + optional minimal Vim modal state machine) + virtualized split/unified diff viewer reusing `similar` (T23). (Alternative: evaluate extracting Zed's `editor`/rope design patterns without dragging in all of Zed.)
 5. **How:**
@@ -1385,7 +1398,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T76. Build native chat, recovery, and markdown UI in GPUI
 
 1. **ID & Title:** T76 — Build native chat, recovery, and markdown UI in GPUI
-2. **Current Orca code:** `src/renderer/src/components/native-chat` (164,326 lines, 1,212 files), `src/renderer/src/components/native-chat-recovery` (4,864 lines), `src/renderer/src/components/comment-markdown` (3,380 lines), `src/renderer/src/components/agent` (14,681 lines), `src/renderer/src/lib/agent-session` (30,772 lines)
+2. **Current Orca code:** `src/renderer/src/components/native-chat` (164,326 lines, 1,212 files), `src/renderer/src/components/native-chat-recovery` (4,864 lines), `src/renderer/src/components/comment-markdown` (3,380 lines), `src/renderer/src/components/agent` (14,681 lines), `src/renderer/src/lib/agent-session` (30,772 lines), `src/shared/markdown` (3,695 lines), `src/shared/attachment-text` (518 lines), `src/renderer/src/components/agent-session-continuation` (511 lines), `src/renderer/src/components/agent-command-failure` (415 lines), `src/renderer/src/components/agent-workspace-trust` (25 lines), `src/renderer/src/components/notes` (100 lines), `src/renderer/src/components/orchestration` (89 lines)
 3. **What it does today:** Renders streaming agent conversations, rich markdown/GFM/math (KaTeX)/code blocks/tables/diagrams, tool-call cards, approval security cards, composer (Tiptap/ProseMirror), file/image/@-mention attachments, recovery view, and inline Orca visuals.
 4. **Rust replacement:** GPUI virtualized transcript list + `pulldown-cmark` AST renderer + `tree-sitter` code block highlighting + custom composer (`ropey` + `@`-mention popup) + optional `wry` mini-frame **only** for interactive HTML chat visuals (`orca-chat-visuals`).
 5. **How:**
@@ -1402,7 +1415,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T77. Build bots, automations, activity, task-page, and PR-page UI
 
 1. **ID & Title:** T77 — Build bots, automations, activity, task-page, and PR-page UI
-2. **Current Orca code:** `src/renderer/src/components/bots` (137,750 lines, 885 files), `src/renderer/src/components/task-page` (41,621 lines), `src/renderer/src/components/automations` (32,135 lines), `src/renderer/src/components/activity` (16,090 lines), `src/renderer/src/components/github-item-dialog` (10,253 lines), `src/renderer/src/components/pull-request-page` (9,069 lines), `src/renderer/src/components/github-project` (7,677 lines), `src/renderer/src/components/github` (7,382 lines), `src/renderer/src/components/gitlab-item-dialog` (2,607 lines)
+2. **Current Orca code:** `src/renderer/src/components/bots` (137,750 lines, 885 files), `src/renderer/src/components/task-page` (41,621 lines), `src/renderer/src/components/automations` (32,135 lines), `src/renderer/src/components/activity` (16,090 lines), `src/renderer/src/components/github-item-dialog` (10,253 lines), `src/renderer/src/components/pull-request-page` (9,069 lines), `src/renderer/src/components/github-project` (7,677 lines), `src/renderer/src/components/github` (7,382 lines), `src/renderer/src/components/gitlab-item-dialog` (2,607 lines), `src/renderer/src/components/gitlab` (223 lines), `src/shared/bot-mascots` (0 code (105 assets))
 3. **What it does today:** Provides bot management/rooms/share dialogs, automation schedule editor/run logs, activity inbox, GitHub/GitLab/Jira/Linear task & PR pages, and project boards.
 4. **Rust replacement:** GPUI views reusing `orca-ui` primitives (T73), virtualized lists, and markdown viewer (T76).
 5. **How:**
@@ -1418,7 +1431,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T78. Build settings, onboarding, skills, plugins, integrations, and accounts UI
 
 1. **ID & Title:** T78 — Build settings, onboarding, skills, plugins, integrations, and accounts UI
-2. **Current Orca code:** `src/renderer/src/components/settings` (152,296 lines, 1,077 files), `src/renderer/src/components/plugins` (22,610 lines), `src/renderer/src/components/feature-wall` (14,388 lines), `src/renderer/src/components/skills` (14,141 lines), `src/renderer/src/components/onboarding` (7,995 lines), `src/renderer/src/components/feature-tips` (7,521 lines), `src/renderer/src/components/integrations` (4,690 lines), `src/renderer/src/components/contextual-tours` (3,088 lines), `src/renderer/src/components/languages` (2,765 lines), `src/renderer/src/components/provider-accounts` (2,337 lines), `src/renderer/src/components/agent-cli-update` (1,839 lines), `src/renderer/src/components/setup-guide` (1,383 lines)
+2. **Current Orca code:** `src/renderer/src/components/settings` (152,296 lines, 1,077 files), `src/renderer/src/components/plugins` (22,610 lines), `src/renderer/src/components/feature-wall` (14,388 lines), `src/renderer/src/components/skills` (14,141 lines), `src/renderer/src/components/onboarding` (7,995 lines), `src/renderer/src/components/feature-tips` (7,521 lines), `src/renderer/src/components/integrations` (4,690 lines), `src/renderer/src/components/contextual-tours` (3,088 lines), `src/renderer/src/components/languages` (2,765 lines), `src/renderer/src/components/provider-accounts` (2,337 lines), `src/renderer/src/components/agent-cli-update` (1,839 lines), `src/renderer/src/components/setup-guide` (1,383 lines), `src/renderer/src/components/managed-runtime` (1,067 lines), `src/renderer/src/components/orca-profiles` (874 lines), `src/renderer/src/components/network` (529 lines), `src/renderer/src/components/unexpected-signout` (302 lines), `src/renderer/src/components/machine-identity` (105 lines), `src/renderer/src/components/script-editor` (47 lines), `src/shared/feature-education` (1,816 lines), `src/shared/onboarding` (60 lines)
 3. **What it does today:** Renders all settings categories (`SettingsGroup`, max 720 px column), onboarding wizard, skills browser, plugin catalog/consent dialogs, integration connectors, provider accounts, language picker, and CLI updater UI.
 4. **Rust replacement:** Data-driven GPUI settings renderer (schema -> `SettingsGroup` rows) + focused modal/page views.
 5. **How:**
@@ -1434,7 +1447,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T79. Build stats, artifacts, workspace-cleanup, WSL-move, dashboard, and mobile-pairing UI
 
 1. **ID & Title:** T79 — Build stats, artifacts, workspace-cleanup, WSL-move, dashboard, and mobile-pairing UI
-2. **Current Orca code:** `src/renderer/src/components/dashboard` (7,476 lines), `src/renderer/src/components/workspace-cleanup` (7,002 lines), `src/renderer/src/components/wsl-move` (5,767 lines), `src/renderer/src/components/mobile` (5,604 lines), `src/renderer/src/components/stats` (4,675 lines), `src/renderer/src/components/artifacts` (4,049 lines), `src/renderer/src/components/wsl-drive-project` (2,109 lines), `src/renderer/src/components/maintenance`, `src/renderer/src/components/macos-permissions`, `src/renderer/src/components/crash-report`, `src/renderer/src/components/ssh-host-form`, `src/renderer/src/components/ssh-host-recovery`, `src/renderer/src/components/sparse`
+2. **Current Orca code:** `src/renderer/src/components/dashboard` (7,476 lines), `src/renderer/src/components/workspace-cleanup` (7,002 lines), `src/renderer/src/components/wsl-move` (5,767 lines), `src/renderer/src/components/mobile` (5,604 lines), `src/renderer/src/components/stats` (4,675 lines), `src/renderer/src/components/artifacts` (4,049 lines), `src/renderer/src/components/wsl-drive-project` (2,109 lines), `src/renderer/src/components/maintenance`, `src/renderer/src/components/macos-permissions`, `src/renderer/src/components/crash-report`, `src/renderer/src/components/ssh-host-form`, `src/renderer/src/components/ssh-host-recovery`, `src/renderer/src/components/sparse`, `src/renderer/src/components/perf-notices` (796 lines), `src/renderer/src/components/runtime-access` (685 lines), `src/renderer/src/components/ssh-authentication` (234 lines), `src/renderer/src/components/wsl-host-stopped` (192 lines), `src/shared/workspace-cleanup` (1,446 lines)
 3. **What it does today:** Provides usage dashboards/charts, artifact viewer, disk-space cleanup wizard, WSL project mover, mobile QR pairing screen, crash-report viewer, SSH host form/recovery, and sparse checkout UI.
 4. **Rust replacement:** GPUI pages using simple native vector bar/line charts (no Chart.js/ECharts) + QR rendering via `qrcode` crate drawn as GPUI quads.
 5. **How:**
@@ -1452,7 +1465,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T80. Build native Rust `orca` CLI binary (`clap`)
 
 1. **ID & Title:** T80 — Build native Rust `orca` CLI binary
-2. **Current Orca code:** `src/cli` (606 files, 80,980 lines — excluding eval harnesses `bot-orchestration-eval` 6,142 lines and `bot-automation-eval` 5,021 lines), `native/windows-cli-launcher` (538 lines, 5 files)
+2. **Current Orca code:** `src/cli` (606 files, 80,980 lines — excluding eval harnesses `bot-orchestration-eval` 6,142 lines and `bot-automation-eval` 5,021 lines), `native/windows-cli-launcher` (538 lines, 5 files), `src/cli/runtime` (8,931 lines), `src/cli/workspaces` (4,301 lines), `src/cli/hosts` (2,171 lines), `src/cli/browser` (2,015 lines), `src/cli/google` (1,921 lines), `src/cli/linear` (1,842 lines), `src/cli/accounts` (1,791 lines), `src/cli/agents` (1,554 lines), `src/cli/discovery` (1,443 lines), `src/cli/terminals` (1,334 lines), `src/cli/workspace-selection` (1,015 lines), `src/cli/arguments` (867 lines), `src/cli/projects` (807 lines), `src/cli/slack` (805 lines), `src/cli/windows` (719 lines), `src/cli/server` (646 lines), `src/cli/jira` (631 lines), `src/cli/chat-apps` (546 lines), `src/cli/files` (540 lines), `src/cli/output` (437 lines), `src/cli/dispatch` (392 lines), `src/cli/references` (326 lines), `src/cli/webhooks` (288 lines), `src/cli/artifacts` (268 lines), `src/cli/profiles` (218 lines), `src/cli/tab-reference` (157 lines), `src/cli/screenshots` (96 lines), `src/cli/speech` (66 lines), `src/cli/lark` (10 lines), `src/shared/cli` (367 lines)
 3. **What it does today:** Node CLI (`out/cli/index.js`) exposing all `orca` subcommands (workspaces, terminals, orchestration, bots, automations, plugins, skills, browser, computer, mcp, google, linear, accounts, hosts, server, files, profiles, windows, emulator, session-search, artifacts, webhooks).
 4. **Rust replacement:** `orca-cli` binary built with `clap` v4 + `orca-rpc` client (T16/T17). Reuse `native/windows-cli-launcher` patterns (minimal PE, `panic = "abort"`, `opt-level = "z"`) so Windows EDR stays clean.
 5. **How:**
@@ -1468,7 +1481,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T81. Build cross-platform packaging, signing, notarization, and CI
 
 1. **ID & Title:** T81 — Build cross-platform packaging, signing, notarization, and CI
-2. **Current Orca code:** `config/electron-builder.config.cjs` (1,379 lines), `config/scripts/desktop-distribution/`, `config/scripts/native-build/`, `.github/workflows/rust-native.yml`
+2. **Current Orca code:** `config/electron-builder.config.cjs` (1,379 lines), `config/scripts/desktop-distribution/`, `config/scripts/native-build/`, `.github/workflows/rust-native.yml`, `Casks` (0 code (2 assets))
 3. **What it does today:** Packages Electron bundles (DMG/zip, NSIS, AppImage/deb/rpm), builds native addons, signs/notarizes macOS with entitlements and stable `LC_UUID`, signs Windows via SignPath/Azure, and verifies glibc 2.31 floor.
 4. **Rust replacement:** Lightweight Rust/shell packaging pipeline (no `electron-builder`, no `app.asar`, no `@electron/rebuild`, no `@electron/osx-sign`).
 5. **How:**
@@ -1484,7 +1497,7 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 #### T82. Electron/Node removal, web-client decision, and final parity gate
 
 1. **ID & Title:** T82 — Electron/Node removal, web-client decision, and final parity gate
-2. **Current Orca code:** `src/main/`, `src/renderer/`, `src/preload/`, `src/shared/`, `src/cli/`, `src/wsl-guest/`, `src/packages/process-host/`, `electron.vite.config.ts`, `config/patches/`, `config/dark-build-switches.cjs`, `src/renderer/src/web` (14,782 lines)
+2. **Current Orca code:** `src/main/`, `src/renderer/`, `src/preload/`, `src/shared/`, `src/cli/`, `src/wsl-guest/`, `src/packages/process-host/`, `electron.vite.config.ts`, `config/patches/`, `config/dark-build-switches.cjs`, `src/renderer/src/web` (14,782 lines), `src/shared/mobile-web-bundle` (458 lines), `src/shared/web-client` (57 lines)
 3. **What it does today:** Houses the entire Electron desktop codebase plus a browser-served web client (`src/renderer/src/web`, `build:web-from-renderer`).
 4. **Rust replacement:** Delete Electron/Node desktop code after parity sign-off. Decide explicitly whether to keep a slim static web client (`src/renderer/src/web`) talking to `orcad-rs` (zero desktop RAM cost) or retire it too.
 5. **How:**
@@ -1499,6 +1512,56 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 
 ---
 
+### R. Shared Agent State & E2E Verification
+
+#### T83. Port golden E2E journey verification harness
+
+1. **ID & Title:** T83 — Port golden E2E journey verification harness
+2. **Current Orca code:** `tests/e2e/golden-journeys` (25 files, 4,828 lines; covers worktree create/switch, file open/edit/save, source-control commit/diff, agent TUI launch, shell-after-agent-exit, tab-bar agent launch, fresh-profile terminal, multi-window, pi keepalive restart, POSIX profile index fsync, GitHub tasks clear-search, and shell command)
+3. **What it does today:** Runs Playwright Electron E2E specs verifying Orca's critical user journeys against a packaged or dev desktop build.
+4. **Rust replacement:** Automated E2E harness driving the Rust `orca-app` binary via `orca-cli` RPC + OS accessibility/input or GPUI test driver (`#[gpui::test]` headless checks for layout/state + smoke runner binary on mac/linux/windows CI).
+5. **How:**
+   1. Start in Phase 2 with `golden-fresh-profile-terminal`, `golden-shell-command`, `golden-agent-tui-launch`, and `golden-shell-after-agent-exit`.
+   2. Add `golden-worktree-create-switch`, `golden-file-open-edit-save`, `golden-source-control-commit`, and `golden-source-control-open-diff` in Phase 3.
+   3. Add `golden-multi-window`, `golden-pi-keepalive-restart`, `golden-posix-profile-index-fsync`, `golden-tab-bar-agent-launch`, and `golden-github-tasks-clear-search` in Phase 4/5.
+   4. Keep the harness headless with `ORCA_BACKGROUND_LAUNCH=1` so it never steals desktop focus.
+6. **Expected RAM and CPU effect:** **0 MiB** shipping runtime cost (test-only harness; removes Playwright/Chromium CI overhead once Electron retires).
+7. **Performance risk & regression prevention:** Slow or flaky E2E runs hide regressions. Record startup time, idle RSS, and step durations in every run; fail CI on Phase 1–5 budget regressions.
+8. **Cross-platform / Remote / WSL / Folder / Mobile:** Run core journeys on macOS, Linux (Xvfb/headless), and Windows, plus one SSH and one WSL smoke journey.
+9. **Size & dependencies:** L | Deps: T15, T73, T74, T80 (full suite gated at T82).
+
+#### T84. Port shared agent status, OSC program-status projector, and attention policy
+
+1. **ID & Title:** T84 — Port shared agent status, OSC program-status projector, and attention policy
+2. **Current Orca code:** `src/shared/agent-status` (184 files, 18,988 lines), `src/shared/program-status` (12 files, 1,250 lines), `src/renderer/src/attention` (26 files, 2,855 lines)
+3. **What it does today:** Defines unified agent lifecycle states, approval/child-work/activity-mark contracts, OSC terminal program-status projection, and attention acknowledgement/auto-ack rules shared by backend, renderer, CLI, and mobile.
+4. **Rust replacement:** `orca-agents::status` pure state-machine crate (no IO) feeding T12 (OSC scanner), T45 (hooks), T50 (orchestration), T64 (notifications), T65 (dock badge), T74 (sidebar dots), and T17 (RPC wire format).
+5. **How:**
+   1. Port `agent-status` contracts (`identity`, `lifecycle`, `approval`, `child-work`, `activity-marks`) as typed Rust enums/structs with serde wire parity.
+   2. Port `program-status/osc-scanner` and `agent-status-projector` directly onto the `alacritty_terminal` OSC handler (T12).
+   3. Port `attention` policy and auto-ack surface rules so focusing a pane/tab/workspace clears unread state consistently across desktop notifications and mobile push.
+   4. Add table-driven state-transition invariant tests covering concurrent hook + OSC + exit updates.
+6. **Expected RAM and CPU effect:** **Estimate:** **< 1 MiB** RAM (replaces duplicated TS status graphs across main and renderer). Zero regex scanning of terminal streams in JS.
+7. **Performance risk & regression prevention:** Status flap storms triggering O(N) UI redraws. Coalesce transitions per `(workspace_id, session_id)` and emit per-ID deltas only; benchmark 10k status events/s (target: < 5 ms CPU).
+8. **Cross-platform / Remote / WSL / Folder / Mobile:** Same status schema runs on local, SSH (`orcad`), and WSL hosts; keeps mobile notification badges and status pills wire-compatible.
+9. **Size & dependencies:** L | Deps: T02, T12, T41.
+
+#### T85. Port shared agent launch catalog, choices, and environment builder
+
+1. **ID & Title:** T85 — Port shared agent launch catalog, choices, and environment builder
+2. **Current Orca code:** `src/shared/agent-launch` (171 non-test files, 16,539 non-test lines; 17,340 including 801 lines in `fixtures/`)
+3. **What it does today:** Holds the agent CLI launch catalog, model/mode choice schemas, workspace slug helpers, environment assembly, and launch-intent validation shared by desktop, `orcad`, CLI, and mobile.
+4. **Rust replacement:** `orca-agents::launch` data-driven catalog (`const`/embedded TOML) + typed environment builder using `orca-core::ProcessHost` PATH rules (T05).
+5. **How:**
+   1. Export the catalog entries (binary names, flags, supported capabilities, model presets) as validated TOML embedded via `include_str!`.
+   2. Port `environment` builder (inheriting clean env, merging account overrides, enforcing Windows 30,720/31,744-char PATH limits without logging PATH contents).
+   3. Port `choices` and `contracts` with exact JSON serialization parity for mobile and CLI launch RPCs.
+   4. Port `cursor-workspace-slug` and launch-intent validation helpers with golden fixture tests.
+6. **Expected RAM and CPU effect:** **Estimate:** **< 0.5 MiB** static catalog memory; removes Zod schema compilation for launch intents in main/renderer.
+7. **Performance risk & regression prevention:** Slow launch preflight from repeated PATH/binary probes. Cache resolved CLI paths with TTL and invalidate on PATH/account change; benchmark launch-plan build (target: < 0.2 ms).
+8. **Cross-platform / Remote / WSL / Folder / Mobile:** Must distinguish Windows `--shell` vs `--command`, handle WSL path translation, support folder workspaces (no git assumptions), and preserve mobile launch intent JSON.
+9. **Size & dependencies:** L | Deps: T02, T05, T41.
+
 ## 8. Five Biggest Risks
 
 1. **GPUI maturity and OS edge cases (especially Windows, Linux Wayland, IME, and accessibility).** GPUI excels on macOS Metal, but Linux/Windows IME, screen readers, fractional DPI, and multi-window bugs can stall Phase 2/3. Mitigation: stand up T73 + T15 on all 3 OSes in Phase 2 before building T74–T79.
@@ -1506,3 +1569,628 @@ Skip these dead, obsolete, Electron-only, or low-value items found during the sc
 3. **Child-webview (`wry`) compositing and z-order over GPUI.** Native OS webviews paint in a separate OS layer above GPUI, which breaks popovers, command palettes, dialogs, and smooth split-divider resizes (T35/T40). Mitigation: prototype z-order hiding/snapshot fallback in a standalone spike before committing T40.
 4. **Lightpanda compatibility vs `chrome-headless-shell` fallback churn.** If real-world sites fail too often on Lightpanda, Orca will frequently spin up `chrome-headless-shell`, losing both RAM savings and latency (T36/T37). Mitigation: measure Lightpanda pass rate across top 20 agent browser test sites early and tune the 60–120 s idle reaper.
 5. **Massive surface area (4.43M non-test lines across `src/main` + `src/renderer` + `src/shared` + `src/cli`).** A literal 1:1 port of every feature (25+ agent CLIs, 5 git hosts, 6 chat connectors, 152k-line settings UI, 164k-line native chat UI) risks multi-year drift against active Electron development. Mitigation: use data-driven specs (T44, T78), keep existing `native/` helpers (T11, T22, T25, T41, T45, T60), drop dead/low-value code (Section 6), and freeze non-essential Electron churn per subsystem as it migrates.
+
+---
+
+## Appendix A: Coverage Check
+
+Every directory under `src/main` (173), `src/renderer/src` (16), `src/renderer/src/components` (100), `src/shared` (141), `src/cli` (43), `src/packages` (1), `src/wsl-guest` (4), `native` (24), `mobile/src` (49), and `cloud/apps` (6) — **557 directories total** — is mapped below. Non-test counts exclude `node_modules`, `dist`, `out`, `target`, `.git`, `.cache`, `.expo`, `build`, `Pods`, `*.d.ts`, `*.test.*`, `*.spec.*`, `__tests__`, `__mocks__`, `fixtures`, and `testdata`.
+
+### Top-Level Items Check
+
+| Item                        | Exists at Repo Root? |                     Count | Mapping                                                                                              |
+| --------------------------- | -------------------- | ------------------------: | ---------------------------------------------------------------------------------------------------- |
+| `tests/e2e/golden-journeys` | Yes                  |     25 files, 4,828 lines | T83                                                                                                  |
+| `Casks/`                    | Yes                  |        2 files, 105 lines | T81                                                                                                  |
+| `orca.yaml`                 | Yes                  |           1 file, 4 lines | Not ported (section 6) — repo dev setup; user-workspace parser is `src/shared/workspace-setup` (T29) |
+| `src/types/`                | Yes                  | 2 `.d.ts` files, 16 lines | Not ported (section 6)                                                                               |
+| `skills/`                   | Yes                  |       11 files, 681 lines | T55                                                                                                  |
+| `skill-guides/`             | No                   |                         — | Not present at repo root; actual source is `src/cli/skills/guides` (T55)                             |
+| `skill-stubs/`              | No                   |                         — | Not present at repo root; actual source is `src/cli/skills/stubs` (T55)                              |
+
+### `src/main` (173 directories)
+
+| Directory                              |             Non-test Lines | Mapping                                               |
+| -------------------------------------- | -------------------------: | ----------------------------------------------------- |
+| `src/main/__mocks__`                   | 0 non-test (130 test/mock) | Not ported (section 6)                                |
+| `src/main/acp`                         |                     45,029 | T43                                                   |
+| `src/main/agent-cli-update`            |                      6,185 | T46                                                   |
+| `src/main/agent-hooks`                 |                     28,288 | T45                                                   |
+| `src/main/agent-launch`                |                      3,273 | T41                                                   |
+| `src/main/ai-vault`                    |                     40,123 | T48                                                   |
+| `src/main/ai-vault-search`             |                     11,141 | T49                                                   |
+| `src/main/amp`                         |                        422 | T44                                                   |
+| `src/main/antigravity`                 |                     28,172 | T43                                                   |
+| `src/main/archive`                     |                         97 | T26                                                   |
+| `src/main/artifacts`                   |                      1,876 | T62                                                   |
+| `src/main/auggie`                      |                         57 | T44                                                   |
+| `src/main/automations`                 |                     10,308 | T56                                                   |
+| `src/main/avatar-generation`           |                      1,625 | T62                                                   |
+| `src/main/azure-devops`                |                      1,494 | T24                                                   |
+| `src/main/backend`                     |                      4,981 | T31                                                   |
+| `src/main/backend-desktop`             |                      1,473 | T31                                                   |
+| `src/main/bitbucket`                   |                      1,389 | T24                                                   |
+| `src/main/bots`                        |                     76,020 | T51                                                   |
+| `src/main/browser`                     |                    117,746 | T35–T39 (extensions/fixtures: Not ported (section 6)) |
+| `src/main/browser-passwords`           |                      2,569 | T38                                                   |
+| `src/main/claude`                      |                     38,610 | T42                                                   |
+| `src/main/claude-accounts`             |                      7,345 | T42                                                   |
+| `src/main/claude-usage`                |                      3,874 | T42                                                   |
+| `src/main/cli`                         |                      6,119 | T80                                                   |
+| `src/main/cline`                       |                         48 | T44                                                   |
+| `src/main/codebuddy`                   |                        125 | T44                                                   |
+| `src/main/codex`                       |                     75,159 | T42                                                   |
+| `src/main/codex-accounts`              |                      9,004 | T42                                                   |
+| `src/main/codex-cli`                   |                        442 | T42                                                   |
+| `src/main/codex-usage`                 |                      2,463 | T42                                                   |
+| `src/main/command-code`                |                        400 | T44                                                   |
+| `src/main/composio`                    |                      2,478 | T53                                                   |
+| `src/main/computer`                    |                      5,440 | T60                                                   |
+| `src/main/configuration-import`        |                         15 | Not ported (section 6)                                |
+| `src/main/connector-avatars`           |                        162 | T53                                                   |
+| `src/main/connector-cloud`             |                     11,281 | T53                                                   |
+| `src/main/copilot`                     |                        982 | T44                                                   |
+| `src/main/core-desktop`                |                      1,722 | T31                                                   |
+| `src/main/crash-reporting`             |                      5,434 | T70                                                   |
+| `src/main/credentials`                 |                      2,370 | T63                                                   |
+| `src/main/cursor`                      |                        734 | T44                                                   |
+| `src/main/cursor-accounts`             |                         32 | Not ported (section 6)                                |
+| `src/main/daemon`                      |                     71,057 | T12, T13, T14                                         |
+| `src/main/deepseek`                    |                        136 | T44                                                   |
+| `src/main/devin`                       |                        560 | T44                                                   |
+| `src/main/diagnostics`                 |                      1,141 | T04                                                   |
+| `src/main/dock`                        |                        321 | T65                                                   |
+| `src/main/droid`                       |                        885 | T44                                                   |
+| `src/main/dsh`                         |                      1,652 | T44                                                   |
+| `src/main/editor`                      |                        165 | T62                                                   |
+| `src/main/emulator`                    |                      7,153 | T61                                                   |
+| `src/main/environment-doctor`          |                        726 | T72                                                   |
+| `src/main/environment-providers`       |                        417 | T72                                                   |
+| `src/main/ephemeral-vm`                |                      2,144 | T29                                                   |
+| `src/main/external-conversations`      |                     14,017 | T53                                                   |
+| `src/main/external-editors`            |                        703 | T62                                                   |
+| `src/main/filesystem`                  |                      4,889 | T26                                                   |
+| `src/main/foreign-sqlite-readers`      |                      3,077 | T09                                                   |
+| `src/main/gemini`                      |                        374 | T44                                                   |
+| `src/main/ghostty`                     |                      1,043 | T03                                                   |
+| `src/main/git`                         |                     41,625 | T20–T23                                               |
+| `src/main/gitea`                       |                      1,273 | T24                                                   |
+| `src/main/github`                      |                     32,857 | T24                                                   |
+| `src/main/gitlab`                      |                      5,835 | T24                                                   |
+| `src/main/google`                      |                      9,657 | T52                                                   |
+| `src/main/goose`                       |                        107 | T44                                                   |
+| `src/main/grok`                        |                      1,225 | T44                                                   |
+| `src/main/grok-accounts`               |                         36 | Not ported (section 6)                                |
+| `src/main/hang-watchdog`               |                      4,010 | Not ported (section 6); replaced by T70               |
+| `src/main/hermes`                      |                      2,568 | T44                                                   |
+| `src/main/host`                        |                      2,115 | T63                                                   |
+| `src/main/host-oauth`                  |                        192 | T52                                                   |
+| `src/main/host-repo-catalog-snapshot`  |                        158 | T30                                                   |
+| `src/main/i18n`                        |                        109 | T03                                                   |
+| `src/main/imessage`                    |                      3,238 | T09, T53                                              |
+| `src/main/ipc`                         |                    114,257 | Not ported (section 6); replaced by T19               |
+| `src/main/jcode`                       |                        698 | T44                                                   |
+| `src/main/jira`                        |                      5,536 | T52                                                   |
+| `src/main/jsonl-rpc`                   |                      1,038 | T41                                                   |
+| `src/main/keybindings`                 |                        815 | T66                                                   |
+| `src/main/kilo`                        |                         53 | T44                                                   |
+| `src/main/kimi`                        |                      1,003 | T44                                                   |
+| `src/main/kiro`                        |                        925 | T44                                                   |
+| `src/main/kitty`                       |                        425 | T03                                                   |
+| `src/main/lark`                        |                     10,999 | T53                                                   |
+| `src/main/lib`                         |                        567 | T05, T39                                              |
+| `src/main/linear`                      |                      8,323 | T52                                                   |
+| `src/main/link-preview`                |                      1,075 | T39                                                   |
+| `src/main/linux-secret-service`        |                        969 | T63                                                   |
+| `src/main/local-builds`                |                        553 | T72                                                   |
+| `src/main/local-connectors`            |                        963 | T53                                                   |
+| `src/main/macos-keychain`              |                        161 | T63                                                   |
+| `src/main/macos-permissions`           |                        637 | T72                                                   |
+| `src/main/macos-update-requirement`    |                         64 | T72                                                   |
+| `src/main/managed-agent-cli`           |                        198 | T46                                                   |
+| `src/main/managed-data-accounts`       |                      1,206 | T53                                                   |
+| `src/main/managed-server`              |                     29,085 | T32                                                   |
+| `src/main/mcp-servers`                 |                     10,008 | T54                                                   |
+| `src/main/mcp-skills`                  |                        802 | T54                                                   |
+| `src/main/media`                       |                      1,050 | T62                                                   |
+| `src/main/memory`                      |                      3,406 | T50                                                   |
+| `src/main/menu`                        |                      1,019 | T66                                                   |
+| `src/main/mimo`                        |                        227 | T44                                                   |
+| `src/main/minimax`                     |                        340 | T44                                                   |
+| `src/main/muse`                        |                        544 | T44                                                   |
+| `src/main/muse-usage`                  |                        836 | T44                                                   |
+| `src/main/native-chat`                 |                    176,589 | T47, T50                                              |
+| `src/main/network`                     |                      3,335 | T28                                                   |
+| `src/main/node-runtime`                |                      3,395 | Not ported (section 6)                                |
+| `src/main/notebook`                    |                        416 | T62                                                   |
+| `src/main/notifications`               |                      1,080 | T64                                                   |
+| `src/main/observability`               |                      2,176 | T04                                                   |
+| `src/main/omp`                         |                        440 | T44                                                   |
+| `src/main/openclaude`                  |                          8 | Not ported (section 6)                                |
+| `src/main/opencode`                    |                      7,549 | T44                                                   |
+| `src/main/opencode-usage`              |                      1,656 | T44                                                   |
+| `src/main/opencode2`                   |                        469 | T44                                                   |
+| `src/main/orca-profiles`               |                     10,348 | T07                                                   |
+| `src/main/orcad`                       |                     21,411 | T31, T37                                              |
+| `src/main/perf-notices`                |                        215 | T04                                                   |
+| `src/main/persistence`                 |                     78,368 | T07, T08, T10                                         |
+| `src/main/pi`                          |                     11,314 | T44                                                   |
+| `src/main/plugins`                     |                     29,385 | T57, T58                                              |
+| `src/main/ports`                       |                      6,251 | T28                                                   |
+| `src/main/power`                       |                      2,488 | T68                                                   |
+| `src/main/preflight`                   |                      1,419 | T72                                                   |
+| `src/main/project-groups`              |                      1,634 | T30                                                   |
+| `src/main/provider-process`            |                      5,503 | T41                                                   |
+| `src/main/provider-relay`              |                      8,515 | T33                                                   |
+| `src/main/providers`                   |                     14,577 | T41                                                   |
+| `src/main/pty`                         |                     12,367 | T11, T14                                              |
+| `src/main/qoder`                       |                        122 | T44                                                   |
+| `src/main/qoder-cn`                    |                        115 | T44                                                   |
+| `src/main/qwen-code`                   |                        258 | T44                                                   |
+| `src/main/rate-limits`                 |                     28,652 | T46                                                   |
+| `src/main/remote-layout-snapshot`      |                        348 | T30                                                   |
+| `src/main/remote-policies`             |                        300 | T30                                                   |
+| `src/main/repository-icons`            |                        418 | T62                                                   |
+| `src/main/ripgrep`                     |                        478 | T27                                                   |
+| `src/main/runtime`                     |                    465,821 | T13, T16–T18, T26, T29–T30, T33, T35, T41, T50, T52   |
+| `src/main/schema-validation`           |                         17 | Not ported (section 6)                                |
+| `src/main/server`                      |                        270 | T31                                                   |
+| `src/main/skills`                      |                     17,008 | T55                                                   |
+| `src/main/source-control`              |                      3,189 | T23                                                   |
+| `src/main/speech`                      |                      5,501 | T59                                                   |
+| `src/main/sqlite`                      |                      2,040 | T06                                                   |
+| `src/main/ssh`                         |                     27,138 | T33 (legacy-relay: Not ported (section 6))            |
+| `src/main/star-nag`                    |                        743 | Not ported (section 6)                                |
+| `src/main/startup`                     |                     17,535 | T69, T73                                              |
+| `src/main/stats`                       |                        518 | T04                                                   |
+| `src/main/system`                      |                         59 | T05                                                   |
+| `src/main/telegram`                    |                      6,155 | T53                                                   |
+| `src/main/telemetry`                   |                      4,665 | T04                                                   |
+| `src/main/terminal-config-import`      |                        219 | T03                                                   |
+| `src/main/text-generation`             |                      5,060 | T62                                                   |
+| `src/main/theme`                       |                        298 | T03                                                   |
+| `src/main/tray`                        |                      1,423 | T65                                                   |
+| `src/main/uninstall`                   |                      1,016 | T72                                                   |
+| `src/main/updater`                     |                     12,103 | T71                                                   |
+| `src/main/usage`                       |                      4,540 | T46                                                   |
+| `src/main/utility-worker-host`         |                      1,784 | Not ported (section 6)                                |
+| `src/main/warp-themes`                 |                      1,269 | T03                                                   |
+| `src/main/webhooks`                    |                      2,135 | T53                                                   |
+| `src/main/window`                      |                     19,938 | T67, T73                                              |
+| `src/main/windows`                     |                      2,889 | T05                                                   |
+| `src/main/windows-dpapi`               |                         67 | T63                                                   |
+| `src/main/worker-thread-child-process` |                      1,460 | Not ported (section 6)                                |
+| `src/main/worker-threads`              |                      2,036 | Not ported (section 6)                                |
+| `src/main/workspace-hooks`             |                      2,383 | T23                                                   |
+| `src/main/workspaces`                  |                     27,044 | T29, T30                                              |
+| `src/main/wsl`                         |                     25,679 | T34                                                   |
+| `src/main/zcode`                       |                      1,204 | T44                                                   |
+
+### `src/renderer/src` (16 directories)
+
+| Directory                             | Non-test Lines | Mapping                                                     |
+| ------------------------------------- | -------------: | ----------------------------------------------------------- |
+| `src/renderer/src/app-shell`          |          9,705 | T73                                                         |
+| `src/renderer/src/assets`             |         11,784 | T03                                                         |
+| `src/renderer/src/attention`          |          2,855 | T84                                                         |
+| `src/renderer/src/component-fixtures` |          1,210 | Not ported (section 6)                                      |
+| `src/renderer/src/components`         |      1,355,766 | T14–T15, T40, T59, T61, T73–T79 (see component table below) |
+| `src/renderer/src/constants`          |             87 | T15                                                         |
+| `src/renderer/src/diagnostics`        |          4,190 | T04                                                         |
+| `src/renderer/src/hooks`              |         24,447 | T73                                                         |
+| `src/renderer/src/i18n`               |            876 | T03                                                         |
+| `src/renderer/src/lib`                |        152,341 | T15, T40, T61, T66, T67, T74, T75, T76                      |
+| `src/renderer/src/runtime`            |         86,201 | T17, T19                                                    |
+| `src/renderer/src/ssh`                |          1,111 | T33, T79                                                    |
+| `src/renderer/src/startup`            |            627 | T73                                                         |
+| `src/renderer/src/store`              |        125,842 | T15, T73                                                    |
+| `src/renderer/src/test-support`       |             11 | Not ported (section 6)                                      |
+| `src/renderer/src/web`                |         14,782 | T82                                                         |
+
+### `src/renderer/src/components` (100 directories)
+
+| Directory                                                |             Non-test Lines | Mapping                |
+| -------------------------------------------------------- | -------------------------: | ---------------------- |
+| `src/renderer/src/components/__mocks__`                  | 0 non-test (230 test/mock) | Not ported (section 6) |
+| `src/renderer/src/components/activity`                   |                     16,090 | T77                    |
+| `src/renderer/src/components/agent`                      |                     14,681 | T76                    |
+| `src/renderer/src/components/agent-cli-update`           |                      1,839 | T78                    |
+| `src/renderer/src/components/agent-command-failure`      |                        415 | T76                    |
+| `src/renderer/src/components/agent-session-continuation` |                        511 | T76                    |
+| `src/renderer/src/components/agent-workspace-trust`      |                         25 | T76                    |
+| `src/renderer/src/components/app-rail`                   |                      3,685 | T74                    |
+| `src/renderer/src/components/artifacts`                  |                      4,049 | T79                    |
+| `src/renderer/src/components/automations`                |                     32,135 | T77                    |
+| `src/renderer/src/components/bots`                       |                    137,750 | T77                    |
+| `src/renderer/src/components/browser-pane`               |                     59,432 | T40                    |
+| `src/renderer/src/components/clipboard`                  |                        314 | T67                    |
+| `src/renderer/src/components/cmd-j`                      |                      4,422 | T74                    |
+| `src/renderer/src/components/comment-markdown`           |                      3,380 | T76                    |
+| `src/renderer/src/components/contextual-tours`           |                      3,088 | T78                    |
+| `src/renderer/src/components/crash-report`               |                        790 | T79                    |
+| `src/renderer/src/components/dashboard`                  |                      7,476 | T79                    |
+| `src/renderer/src/components/dashboard-popout`           |                        393 | T73                    |
+| `src/renderer/src/components/dictation`                  |                      4,836 | T59                    |
+| `src/renderer/src/components/diff-comments`              |                      3,484 | T75                    |
+| `src/renderer/src/components/dismiss`                    |                        534 | T73                    |
+| `src/renderer/src/components/editor`                     |                     91,985 | T75                    |
+| `src/renderer/src/components/emulator-pane`              |                      5,401 | T61                    |
+| `src/renderer/src/components/error-boundaries`           |                        125 | T73                    |
+| `src/renderer/src/components/feature-tips`               |                      7,521 | T78                    |
+| `src/renderer/src/components/feature-wall`               |                     14,388 | T78                    |
+| `src/renderer/src/components/file-actions`               |                      1,973 | T74                    |
+| `src/renderer/src/components/floating-terminal`          |                      4,770 | T15                    |
+| `src/renderer/src/components/github`                     |                      7,382 | T77                    |
+| `src/renderer/src/components/github-item-dialog`         |                     10,253 | T77                    |
+| `src/renderer/src/components/github-project`             |                      7,677 | T77                    |
+| `src/renderer/src/components/gitlab`                     |                        223 | T77                    |
+| `src/renderer/src/components/gitlab-item-dialog`         |                      2,607 | T77                    |
+| `src/renderer/src/components/host-picker`                |                        464 | T74                    |
+| `src/renderer/src/components/icons`                      |                        321 | T73                    |
+| `src/renderer/src/components/integrations`               |                      4,690 | T78                    |
+| `src/renderer/src/components/languages`                  |                      2,765 | T78                    |
+| `src/renderer/src/components/link-actions`               |                        518 | T40                    |
+| `src/renderer/src/components/machine-identity`           |                        105 | T78                    |
+| `src/renderer/src/components/macos-permissions`          |                        521 | T79                    |
+| `src/renderer/src/components/macos-update-requirement`   |                        276 | T72                    |
+| `src/renderer/src/components/maintenance`                |                      2,229 | T79                    |
+| `src/renderer/src/components/managed-runtime`            |                      1,067 | T78                    |
+| `src/renderer/src/components/mobile`                     |                      5,604 | T79                    |
+| `src/renderer/src/components/native-chat`                |                    164,326 | T76                    |
+| `src/renderer/src/components/native-chat-recovery`       |                      4,864 | T76                    |
+| `src/renderer/src/components/network`                    |                        529 | T78                    |
+| `src/renderer/src/components/new-workspace`              |                     13,956 | T74                    |
+| `src/renderer/src/components/notes`                      |                        100 | T76                    |
+| `src/renderer/src/components/notifications`              |                        558 | T64                    |
+| `src/renderer/src/components/onboarding`                 |                      7,995 | T78                    |
+| `src/renderer/src/components/orca-profiles`              |                        874 | T78                    |
+| `src/renderer/src/components/orchestration`              |                         89 | T76                    |
+| `src/renderer/src/components/pane-resize`                |                        557 | T74                    |
+| `src/renderer/src/components/perf-notices`               |                        796 | T79                    |
+| `src/renderer/src/components/pet`                        |                      1,521 | Not ported (section 6) |
+| `src/renderer/src/components/plain-ssh-terminal`         |                        609 | T15                    |
+| `src/renderer/src/components/plugins`                    |                     22,610 | T78                    |
+| `src/renderer/src/components/ports`                      |                        426 | T74                    |
+| `src/renderer/src/components/provider-accounts`          |                      2,337 | T78                    |
+| `src/renderer/src/components/pull-request-page`          |                      9,069 | T77                    |
+| `src/renderer/src/components/rail-page`                  |                      1,213 | T74                    |
+| `src/renderer/src/components/repo`                       |                      3,558 | T74                    |
+| `src/renderer/src/components/right-sidebar`              |                    102,007 | T74                    |
+| `src/renderer/src/components/runtime-access`             |                        685 | T79                    |
+| `src/renderer/src/components/script-editor`              |                         47 | T78                    |
+| `src/renderer/src/components/session-search`             |                        236 | T49                    |
+| `src/renderer/src/components/settings`                   |                    152,296 | T78                    |
+| `src/renderer/src/components/setup-guide`                |                      1,383 | T78                    |
+| `src/renderer/src/components/shared`                     |                      1,262 | T73                    |
+| `src/renderer/src/components/sidebar`                    |                    118,391 | T74                    |
+| `src/renderer/src/components/skills`                     |                     14,141 | T78                    |
+| `src/renderer/src/components/source-control`             |                        604 | T74                    |
+| `src/renderer/src/components/sparse`                     |                      1,312 | T79                    |
+| `src/renderer/src/components/ssh-authentication`         |                        234 | T79                    |
+| `src/renderer/src/components/ssh-host-form`              |                        626 | T79                    |
+| `src/renderer/src/components/ssh-host-recovery`          |                        339 | T79                    |
+| `src/renderer/src/components/standalone-terminal`        |                        971 | T15                    |
+| `src/renderer/src/components/star-nag`                   |                        507 | Not ported (section 6) |
+| `src/renderer/src/components/stats`                      |                      4,675 | T79                    |
+| `src/renderer/src/components/status-bar`                 |                     35,986 | T74                    |
+| `src/renderer/src/components/tab-bar`                    |                     23,067 | T74                    |
+| `src/renderer/src/components/tab-group`                  |                      7,195 | T74                    |
+| `src/renderer/src/components/task-page`                  |                     41,621 | T77                    |
+| `src/renderer/src/components/terminal`                   |                      9,830 | T15                    |
+| `src/renderer/src/components/terminal-pane`              |                     93,376 | T15                    |
+| `src/renderer/src/components/terminal-quick-commands`    |                      1,321 | T14                    |
+| `src/renderer/src/components/ui`                         |                      7,716 | T73                    |
+| `src/renderer/src/components/unexpected-signout`         |                        302 | T78                    |
+| `src/renderer/src/components/window-ownership`           |                         79 | T73                    |
+| `src/renderer/src/components/workspace-cleanup`          |                      7,002 | T79                    |
+| `src/renderer/src/components/workspace-emoji`            |                        566 | T74                    |
+| `src/renderer/src/components/workspace-space`            |                        249 | T73                    |
+| `src/renderer/src/components/worktree-creation`          |                      2,108 | T74                    |
+| `src/renderer/src/components/worktree-jump`              |                      9,192 | T74                    |
+| `src/renderer/src/components/wsl-drive-project`          |                      2,109 | T79                    |
+| `src/renderer/src/components/wsl-host-mark`              |                         99 | T74                    |
+| `src/renderer/src/components/wsl-host-stopped`           |                        192 | T79                    |
+| `src/renderer/src/components/wsl-move`                   |                      5,767 | T79                    |
+
+### `src/shared` (141 directories)
+
+| Directory                          |             Non-test Lines | Mapping                                                     |
+| ---------------------------------- | -------------------------: | ----------------------------------------------------------- |
+| `src/shared/__fixtures__`          |                         98 | Not ported (section 6)                                      |
+| `src/shared/__tests__`             | 0 non-test (457 test/mock) | Not ported (section 6)                                      |
+| `src/shared/agent-accounts`        |                      2,324 | T42                                                         |
+| `src/shared/agent-conversations`   |                        249 | T50                                                         |
+| `src/shared/agent-hook-listener`   |                     24,766 | T45                                                         |
+| `src/shared/agent-icons`           |         0 code (40 assets) | T73                                                         |
+| `src/shared/agent-launch`          |                     16,539 | T85                                                         |
+| `src/shared/agent-session`         |                     40,631 | T02                                                         |
+| `src/shared/agent-status`          |                     18,988 | T84                                                         |
+| `src/shared/agent-usage`           |                      3,490 | T46                                                         |
+| `src/shared/ai-vault`              |                      4,589 | T48                                                         |
+| `src/shared/app-lifecycle`         |                        807 | T73                                                         |
+| `src/shared/archives`              |                         43 | T26                                                         |
+| `src/shared/artifacts`             |                        252 | T62                                                         |
+| `src/shared/attachment-text`       |                        518 | T76                                                         |
+| `src/shared/automations`           |                      5,988 | T56                                                         |
+| `src/shared/avatar-generation`     |                         69 | T62                                                         |
+| `src/shared/backend`               |                      2,132 | T31                                                         |
+| `src/shared/background-worker`     |                          5 | Not ported (section 6)                                      |
+| `src/shared/bitbucket`             |                         48 | T24                                                         |
+| `src/shared/bot-mascots`           |        0 code (105 assets) | T77                                                         |
+| `src/shared/bots`                  |                     28,805 | T51                                                         |
+| `src/shared/browser`               |                     10,294 | T35, T36                                                    |
+| `src/shared/cli`                   |                        367 | T80                                                         |
+| `src/shared/clipboard`             |                        396 | T67                                                         |
+| `src/shared/collections`           |                        836 | T02                                                         |
+| `src/shared/color`                 |                        147 | T03                                                         |
+| `src/shared/composio`              |                        254 | T53                                                         |
+| `src/shared/computer`              |                        645 | T60                                                         |
+| `src/shared/concurrency`           |                      1,206 | T05                                                         |
+| `src/shared/connectors`            |                      2,760 | T53                                                         |
+| `src/shared/crash-reporting`       |                        815 | T70                                                         |
+| `src/shared/desktop-distribution`  |                        165 | Not ported (section 6)                                      |
+| `src/shared/diagnostics`           |                        173 | T04                                                         |
+| `src/shared/document-preview`      |                        828 | T39                                                         |
+| `src/shared/editor`                |                        759 | T75                                                         |
+| `src/shared/editor-language`       |                        285 | T75                                                         |
+| `src/shared/emulator`              |                        378 | T61                                                         |
+| `src/shared/errors`                |                         55 | T02                                                         |
+| `src/shared/execution-host`        |                      2,296 | T02                                                         |
+| `src/shared/feature-education`     |                      1,816 | T78                                                         |
+| `src/shared/feedback`              |                        103 | T04                                                         |
+| `src/shared/file-access`           |                      1,449 | T26                                                         |
+| `src/shared/file-content`          |                        653 | T26                                                         |
+| `src/shared/file-import`           |                        241 | T26                                                         |
+| `src/shared/file-links`            |                        594 | T26                                                         |
+| `src/shared/file-listing`          |                        704 | T26                                                         |
+| `src/shared/file-names`            |                         43 | T26                                                         |
+| `src/shared/file-preview`          |                      2,324 | T26                                                         |
+| `src/shared/file-review`           |                        280 | T75                                                         |
+| `src/shared/file-search`           |                        685 | T27                                                         |
+| `src/shared/file-watch`            |                        186 | T25                                                         |
+| `src/shared/file-write`            |                        511 | T26                                                         |
+| `src/shared/filesystem`            |                        259 | T26                                                         |
+| `src/shared/fixtures`              |          0 code (1 assets) | Not ported (section 6)                                      |
+| `src/shared/folder-workspaces`     |                      1,118 | T29                                                         |
+| `src/shared/git`                   |                     12,944 | T20–T23                                                     |
+| `src/shared/github`                |                      4,293 | T24                                                         |
+| `src/shared/gitlab`                |                        505 | T24                                                         |
+| `src/shared/google`                |                      2,030 | T52                                                         |
+| `src/shared/hashing`               |                        116 | T02                                                         |
+| `src/shared/hermes`                |                         64 | T44                                                         |
+| `src/shared/history-swipe`         |                        181 | Not ported (section 6)                                      |
+| `src/shared/host-copy`             |                        157 | T26                                                         |
+| `src/shared/i18n`                  |                        480 | T03                                                         |
+| `src/shared/identifiers`           |                         31 | T02                                                         |
+| `src/shared/jira`                  |                      1,347 | T52                                                         |
+| `src/shared/json`                  |                        295 | T02                                                         |
+| `src/shared/json-stream`           |                      1,032 | T41                                                         |
+| `src/shared/keybindings`           |                      4,394 | T66                                                         |
+| `src/shared/linear`                |                      1,894 | T52                                                         |
+| `src/shared/markdown`              |                      3,695 | T76                                                         |
+| `src/shared/mcp`                   |                      1,145 | T54                                                         |
+| `src/shared/mcp-servers`           |                      1,106 | T54                                                         |
+| `src/shared/mobile-bridge`         |                         12 | T18                                                         |
+| `src/shared/mobile-web-bundle`     |                        458 | T82                                                         |
+| `src/shared/native-chat`           |                     33,913 | T50                                                         |
+| `src/shared/network`               |                      2,132 | T28                                                         |
+| `src/shared/new-tab-menu`          |                        120 | T74                                                         |
+| `src/shared/new-workspace`         |                      1,368 | T74                                                         |
+| `src/shared/node-runtime`          |                        284 | Not ported (section 6)                                      |
+| `src/shared/notifications`         |                        778 | T64                                                         |
+| `src/shared/observability`         |                        505 | T04                                                         |
+| `src/shared/onboarding`            |                         60 | T78                                                         |
+| `src/shared/orca-profiles`         |                      1,843 | T07                                                         |
+| `src/shared/orcad-migration`       |                      3,401 | T10                                                         |
+| `src/shared/orchestration`         |                      4,867 | T50                                                         |
+| `src/shared/palette-match`         |                      2,223 | T74                                                         |
+| `src/shared/perf-notices`          |                         47 | T04                                                         |
+| `src/shared/pets`                  |                        196 | Not ported (section 6)                                      |
+| `src/shared/plugins`               |                     23,218 | T57                                                         |
+| `src/shared/process-observation`   |                      2,768 | T05                                                         |
+| `src/shared/process-streams`       |                        216 | T05                                                         |
+| `src/shared/program-status`        |                      1,250 | T84                                                         |
+| `src/shared/project`               |                      3,812 | T02                                                         |
+| `src/shared/quick-open`            |                      1,110 | T27                                                         |
+| `src/shared/remote-runtime`        |                     34,457 | T02                                                         |
+| `src/shared/repository`            |                        969 | T29                                                         |
+| `src/shared/ripgrep`               |                        612 | T27                                                         |
+| `src/shared/rpc-contract`          |                     19,160 | T02, T17                                                    |
+| `src/shared/runtime`               |                        780 | Not ported (section 6)                                      |
+| `src/shared/schema`                |                        132 | Not ported (section 6)                                      |
+| `src/shared/secure-storage`        |                      1,827 | T63                                                         |
+| `src/shared/settings`              |                      2,977 | T08                                                         |
+| `src/shared/shell`                 |                      4,249 | T11, T14                                                    |
+| `src/shared/sidebar-feed-client`   |                        216 | T29                                                         |
+| `src/shared/sidebar-list`          |                     11,575 | T29 (feed/sidebar-inputs-switch.ts: Not ported (section 6)) |
+| `src/shared/skills`                |                      3,197 | T55                                                         |
+| `src/shared/source-control`        |                     13,698 | T23                                                         |
+| `src/shared/source-scan`           |                        234 | T26                                                         |
+| `src/shared/speech`                |                      1,786 | T59                                                         |
+| `src/shared/status-bar`            |                        207 | T74                                                         |
+| `src/shared/styles`                |                        193 | T03                                                         |
+| `src/shared/telemetry`             |                      4,619 | T04                                                         |
+| `src/shared/terminal`              |                     18,687 | T02, T12                                                    |
+| `src/shared/terminal-themes`       |                      1,881 | T03                                                         |
+| `src/shared/testing`               |                        130 | Not ported (section 6)                                      |
+| `src/shared/text`                  |                      1,799 | T03                                                         |
+| `src/shared/text-generation`       |                        914 | T62                                                         |
+| `src/shared/text-search`           |                        138 | T27                                                         |
+| `src/shared/theme`                 |                        262 | T03                                                         |
+| `src/shared/time-format`           |                         28 | T02                                                         |
+| `src/shared/timers`                |                         12 | Not ported (section 6)                                      |
+| `src/shared/ui-chrome`             |                        783 | T73                                                         |
+| `src/shared/uninstall`             |                        153 | T72                                                         |
+| `src/shared/updater`               |                        881 | T71                                                         |
+| `src/shared/validation`            |                        199 | T02 (zod-salvage.ts: Not ported (section 6))                |
+| `src/shared/web-client`            |                         57 | T82                                                         |
+| `src/shared/window-ownership`      |                      4,461 | T33, T73                                                    |
+| `src/shared/work-items`            |                      1,425 | T24, T52                                                    |
+| `src/shared/workspace`             |                      1,712 | T29                                                         |
+| `src/shared/workspace-attachments` |                      1,585 | T29                                                         |
+| `src/shared/workspace-cards`       |                        603 | T74                                                         |
+| `src/shared/workspace-cleanup`     |                      1,446 | T79                                                         |
+| `src/shared/workspace-disk-space`  |                        858 | T30                                                         |
+| `src/shared/workspace-layout`      |                     18,537 | T02, T29                                                    |
+| `src/shared/workspace-session`     |                      3,797 | T08, T29                                                    |
+| `src/shared/workspace-setup`       |                      2,414 | T29                                                         |
+| `src/shared/workspace-view`        |                        738 | T74                                                         |
+| `src/shared/worktree`              |                      7,996 | T02, T22                                                    |
+| `src/shared/wsl-move`              |                      2,623 | T10, T34                                                    |
+
+### `src/cli` (43 directories)
+
+| Directory                        | Non-test Lines | Mapping                |
+| -------------------------------- | -------------: | ---------------------- |
+| `src/cli/accounts`               |          1,791 | T80                    |
+| `src/cli/agents`                 |          1,554 | T80                    |
+| `src/cli/arguments`              |            867 | T80                    |
+| `src/cli/artifacts`              |            268 | T80                    |
+| `src/cli/automations`            |          2,885 | T56, T80               |
+| `src/cli/bot-automation-eval`    |          5,021 | Not ported (section 6) |
+| `src/cli/bot-orchestration-eval` |          6,142 | Not ported (section 6) |
+| `src/cli/bots`                   |          3,015 | T51, T80               |
+| `src/cli/browser`                |          2,015 | T80                    |
+| `src/cli/chat-apps`              |            546 | T80                    |
+| `src/cli/computer`               |          1,412 | T60, T80               |
+| `src/cli/diagnostics`            |            137 | T04, T80               |
+| `src/cli/discovery`              |          1,443 | T80                    |
+| `src/cli/dispatch`               |            392 | T80                    |
+| `src/cli/emulator`               |            431 | T61, T80               |
+| `src/cli/files`                  |            540 | T80                    |
+| `src/cli/google`                 |          1,921 | T80                    |
+| `src/cli/hosts`                  |          2,171 | T80                    |
+| `src/cli/jira`                   |            631 | T80                    |
+| `src/cli/lark`                   |             10 | T80                    |
+| `src/cli/linear`                 |          1,842 | T80                    |
+| `src/cli/mcp`                    |            936 | T54, T80               |
+| `src/cli/orchestration`          |          5,432 | T50, T80               |
+| `src/cli/output`                 |            437 | T80                    |
+| `src/cli/plugins`                |          5,008 | T57, T80               |
+| `src/cli/profiles`               |            218 | T80                    |
+| `src/cli/projects`               |            807 | T80                    |
+| `src/cli/references`             |            326 | T80                    |
+| `src/cli/runtime`                |          8,931 | T80                    |
+| `src/cli/screenshots`            |             96 | T80                    |
+| `src/cli/server`                 |            646 | T80                    |
+| `src/cli/session-search`         |            392 | T49, T80               |
+| `src/cli/skills`                 |          6,616 | T55, T80               |
+| `src/cli/slack`                  |            805 | T80                    |
+| `src/cli/specs`                  |          6,780 | T80                    |
+| `src/cli/speech`                 |             66 | T80                    |
+| `src/cli/tab-reference`          |            157 | T80                    |
+| `src/cli/terminals`              |          1,334 | T80                    |
+| `src/cli/webhooks`               |            288 | T80                    |
+| `src/cli/windows`                |            719 | T80                    |
+| `src/cli/workspace-ports`        |            237 | T28, T80               |
+| `src/cli/workspace-selection`    |          1,015 | T80                    |
+| `src/cli/workspaces`             |          4,301 | T80                    |
+
+### `src/packages` (1 directories)
+
+| Directory                   | Non-test Lines | Mapping |
+| --------------------------- | -------------: | ------- |
+| `src/packages/process-host` |          3,889 | T05     |
+
+### `src/wsl-guest` (4 directories)
+
+| Directory                   | Non-test Lines | Mapping |
+| --------------------------- | -------------: | ------- |
+| `src/wsl-guest/agent-hooks` |          2,901 | T34     |
+| `src/wsl-guest/commands`    |            645 | T34     |
+| `src/wsl-guest/plugins`     |            833 | T34     |
+| `src/wsl-guest/transport`   |          2,774 | T34     |
+
+### `native` (24 directories)
+
+| Directory                          | Non-test Lines | Mapping                                     |
+| ---------------------------------- | -------------: | ------------------------------------------- |
+| `native/computer-use-linux`        |          2,986 | T60 (reused)                                |
+| `native/computer-use-macos`        |          9,897 | T60 (reused)                                |
+| `native/computer-use-windows`      |          3,083 | T60 (reused)                                |
+| `native/journal-file-lock`         |            421 | T06 (ported to Rust; C kept only if shared) |
+| `native/keyboard-layout-macos`     |            110 | T66 (reused or objc2)                       |
+| `native/linux-launcher-badge`      |            162 | T65 (replaced by zbus)                      |
+| `native/macos-history-swipe`       |             87 | Not ported (section 6)                      |
+| `native/macos-menu-dead-key`       |             97 | Not ported (section 6)                      |
+| `native/macos-shipit-scheduling`   |             95 | Not ported (section 6)                      |
+| `native/menu-bar-macos`            |            208 | T65 (reused or tray-icon)                   |
+| `native/notification-status-macos` |             28 | T64 (replaced by objc2)                     |
+| `native/orca-sidecar`              |          8,979 | T25 (reused in-process)                     |
+| `native/orca-terminal-host`        |         10,715 | T11 (reused)                                |
+| `native/process-footprint-macos`   |             23 | T04 (replaced by proc_pid_rusage)           |
+| `native/provider-exec`             |          2,249 | T41 (reused)                                |
+| `native/socket-owner-macos`        |            105 | T28 (replaced by libproc)                   |
+| `native/wayland-clipboard`         |            782 | T67 (reused)                                |
+| `native/windows-agent-hook`        |            937 | T45 (reused)                                |
+| `native/windows-cli-launcher`      |            538 | T80 (reused pattern)                        |
+| `native/windows-notifications`     |             47 | Not ported (section 6)                      |
+| `native/windows-power`             |            138 | Not ported (section 6)                      |
+| `native/windows-registry`          |            215 | Not ported (section 6)                      |
+| `native/windows-security`          |          1,143 | Not ported (section 6)                      |
+| `native/worktree-cow-clone`        |          1,454 | T22 (reused)                                |
+
+### `mobile/src` (49 directories)
+
+| Directory                       | Non-test Lines | Mapping                                       |
+| ------------------------------- | -------------: | --------------------------------------------- |
+| `mobile/src/accounts`           |          4,387 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/activity`           |            991 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/agent-history`      |          3,683 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/agents`             |          2,813 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/app-move`           |            427 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/app-update`         |            456 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/artifacts`          |            733 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/automations`        |          7,219 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/bots`               |         57,631 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/browser`            |          7,319 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/components`         |         26,636 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/device-store`       |          1,090 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/diagnostics`        |          4,875 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/dictation`          |          3,238 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/drafts`             |          1,432 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/files`              |         21,983 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/home`               |         13,233 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/hooks`              |          2,301 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/host-catalog`       |          1,514 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/host-credentials`   |          1,150 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/host-descriptors`   |            565 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/host-folders`       |            409 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/host-screen`        |         14,360 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/host-update-notice` |            257 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/i18n`               |            752 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/layout`             |            636 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/mcp-servers`        |          3,684 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/mobile-web-shell`   |         19,132 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/navigation`         |          1,769 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/new-workspace`      |          9,832 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/notifications`      |          2,059 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/onboarding`         |            508 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/pairing`            |          2,628 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/platform`           |          4,538 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/project-admission`  |          1,477 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/query`              |          2,888 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/session`            |         98,202 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/settings`           |          2,798 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/source-control`     |         39,402 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/stats`              |            111 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/storage`            |            808 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/style-scoping`      |            100 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/tasks`              |         27,083 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/terminal`           |         29,271 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/test-support`       |         14,165 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/theme`              |            596 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/transport`          |         16,973 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/ui`                 |          5,124 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+| `mobile/src/worktree`           |          7,518 | Keep unchanged (mobile; consumes T17/T18 RPC) |
+
+### `cloud/apps` (6 directories)
+
+| Directory                       | Non-test Lines | Mapping                                     |
+| ------------------------------- | -------------: | ------------------------------------------- |
+| `cloud/apps/connector-wake`     |          1,766 | Keep unchanged (cloud; consumed by T53)     |
+| `cloud/apps/push`               |          2,788 | Keep unchanged (cloud; consumed by T18/T64) |
+| `cloud/apps/relay`              |         32,827 | Keep unchanged (cloud; consumed by T18)     |
+| `cloud/apps/relay-edge`         |          9,450 | Keep unchanged (cloud; consumed by T18)     |
+| `cloud/apps/relay-fence-broker` |            675 | Keep unchanged (cloud; consumed by T18)     |
+| `cloud/apps/relay-ingress`      |            241 | Keep unchanged (cloud; consumed by T18)     |
