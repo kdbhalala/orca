@@ -99,7 +99,7 @@ async fn connection<D: Dispatch>(stream: TcpStream, state: Arc<State<D>>) {
                         }
                         while streams.try_join_next().is_some() {}
                         match state
-                            .request_ws(text.as_bytes(), Some(&mut bound), &tx, &conn_id)
+                            .request_ws(text.as_bytes(), Some(&mut bound), &tx, &conn_id, false)
                             .await
                         {
                             DispatchOutcome::Reply(reply) => {

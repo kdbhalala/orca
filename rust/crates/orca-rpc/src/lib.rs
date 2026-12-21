@@ -210,7 +210,7 @@ impl<D: Dispatch> State<D> {
         binding: Option<&mut Option<String>>,
         out: &mpsc::Sender<String>,
     ) -> String {
-        match self.request_ws(bytes, binding, out, "local").await {
+        match self.request_ws(bytes, binding, out, "local", false).await {
             DispatchOutcome::Reply(line) => line,
             DispatchOutcome::Stream { id, .. } => self.finalize_reply(
                 &id,
@@ -228,6 +228,7 @@ impl<D: Dispatch> State<D> {
         binding: Option<&mut Option<String>>,
         out: &mpsc::Sender<String>,
         connection_id: &str,
+        e2ee: bool,
     ) -> DispatchOutcome {
         let parsed = serde_json::from_slice::<Value>(bytes);
         let v = parsed.as_ref().unwrap_or(&Value::Null);
@@ -238,7 +239,7 @@ impl<D: Dispatch> State<D> {
                 Err(RpcError::new("bad_request", "Invalid JSON request")),
             ));
         }
-        match self.admit(v, binding, out, connection_id).await {
+        match self.admit(v, binding, out, connection_id, e2ee).await {
             Ok(DispatchOutcome::Stream { id, rx }) => DispatchOutcome::Stream { id, rx },
             Ok(DispatchOutcome::Reply(line)) => DispatchOutcome::Reply(line),
             Err(e) => DispatchOutcome::Reply(self.finalize_reply(id, Err(e))),
@@ -251,6 +252,7 @@ impl<D: Dispatch> State<D> {
         binding: Option<&mut Option<String>>,
         out: &mpsc::Sender<String>,
         connection_id: &str,
+        e2ee: bool,
     ) -> Result<DispatchOutcome, RpcError> {
         let id =
             field(v, "id").ok_or_else(|| RpcError::new("bad_request", "Missing request id"))?;
@@ -264,6 +266,12 @@ impl<D: Dispatch> State<D> {
                 .devices
                 .authenticate(t)
                 .ok_or_else(|| RpcError::new("unauthorized", "Invalid device token"))?;
+            if !e2ee && self.mobile.is_some() && device.scope == Scope::Mobile {
+                return Err(RpcError::new(
+                    "forbidden",
+                    "E2EE v2 required for mobile devices",
+                ));
+            }
             if bound.as_ref().is_some_and(|b| b != &device.id) {
                 return Err(RpcError::new("unauthorized", "Device token mismatch"));
             }

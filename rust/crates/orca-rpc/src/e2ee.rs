@@ -129,7 +129,7 @@ pub(crate) async fn run<D: Dispatch>(
                         let Some(plain) = session.open_text(text.as_str()) else { break };
                         while streams.try_join_next().is_some() {}
                         let request = with_token(&plain, &token);
-                        match state.request_ws(&request, Some(&mut bound), &tx, &conn_id).await {
+                        match state.request_ws(&request, Some(&mut bound), &tx, &conn_id, true).await {
                             DispatchOutcome::Reply(reply) => {
                                 if tx.try_send(reply).is_err() { break; }
                             }
