@@ -9,6 +9,7 @@ use orca_state::{DomainMutation, ProfileStateStore, types::domains};
 use serde_json::{Map, Value, json};
 
 use crate::error::{from_state_error, invalid_argument, runtime_error};
+use crate::quick_commands::{KEY, Update};
 use crate::{Deps, MethodRouter};
 
 fn merge_object(base: &mut Map<String, Value>, patch: &Map<String, Value>) {
@@ -35,20 +36,13 @@ async fn read_settings(
 async fn write_settings(
     state: Option<&ProfileStateStore>,
     fallback: &Arc<RwLock<SettingsSnapshot>>,
-    patch: &Map<String, Value>,
+    change: impl Fn(&mut SettingsSnapshot) -> Result<(), RpcError>,
 ) -> Result<SettingsSnapshot, RpcError> {
     if let Some(state) = state {
         for attempt in 0..2 {
             let (rev, current) = state.read_settings().await.map_err(from_state_error)?;
-            let mut obj = match serde_json::to_value(current.unwrap_or_default())
-                .map_err(|e| runtime_error(e.to_string()))?
-            {
-                Value::Object(m) => m,
-                _ => Map::new(),
-            };
-            merge_object(&mut obj, patch);
-            let updated: SettingsSnapshot = serde_json::from_value(Value::Object(obj))
-                .map_err(|e| invalid_argument(e.to_string()))?;
+            let mut updated = current.unwrap_or_default();
+            change(&mut updated)?;
             match state.write_settings(rev, &updated).await {
                 Ok(_) => return Ok(updated),
                 Err(orca_state::Error::RevisionConflict { .. }) if attempt == 0 => continue,
@@ -57,17 +51,12 @@ async fn write_settings(
         }
     }
 
-    let current = fallback.read().map(|g| g.clone()).unwrap_or_default();
-    let mut obj = match serde_json::to_value(current).map_err(|e| runtime_error(e.to_string()))? {
-        Value::Object(m) => m,
-        _ => Map::new(),
-    };
-    merge_object(&mut obj, patch);
-    let updated: SettingsSnapshot =
-        serde_json::from_value(Value::Object(obj)).map_err(|e| invalid_argument(e.to_string()))?;
-    if let Ok(mut guard) = fallback.write() {
-        *guard = updated.clone();
-    }
+    let mut guard = fallback
+        .write()
+        .map_err(|_| runtime_error("Settings unavailable"))?;
+    let mut updated = guard.clone();
+    change(&mut updated)?;
+    *guard = updated.clone();
     Ok(updated)
 }
 
@@ -129,6 +118,36 @@ async fn write_ui(
 }
 
 pub fn register(router: &mut MethodRouter, deps: &Deps) {
+    for (name, write) in [
+        ("settings.getTerminalQuickCommands", false),
+        ("settings.updateTerminalQuickCommands", true),
+    ] {
+        let state = deps.state.clone();
+        let fallback = deps.settings_fallback.clone();
+        router.insert(
+            name,
+            Arc::new(move |params, caller| {
+                let state = state.clone();
+                let fallback = fallback.clone();
+                let legacy = matches!(caller, orca_rpc::Caller::Paired(_));
+                Box::pin(async move {
+                    let mut settings = if write {
+                        let update: Update = serde_json::from_value(params)
+                            .map_err(|e| invalid_argument(e.to_string()))?;
+                        write_settings(state.as_ref(), &fallback, |s| update.apply(s, legacy))
+                            .await?
+                    } else {
+                        read_settings(state.as_ref(), &fallback).await?
+                    };
+                    let mut commands = settings.extra.remove(KEY).unwrap_or_else(|| json!([]));
+                    if legacy && let Some(list) = commands.as_array_mut() {
+                        crate::quick_commands::project_legacy(list);
+                    }
+                    Ok(json!({"terminalQuickCommands": commands}))
+                })
+            }),
+        );
+    }
     let state = deps.state.clone();
     let fallback = deps.settings_fallback.clone();
     router.insert(
@@ -137,7 +156,8 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
             let state = state.clone();
             let fallback = fallback.clone();
             Box::pin(async move {
-                let settings = read_settings(state.as_ref(), &fallback).await?;
+                let mut settings = read_settings(state.as_ref(), &fallback).await?;
+                settings.extra.remove(KEY);
                 serde_json::to_value(SettingsGetResult { settings })
                     .map_err(|e| runtime_error(e.to_string()))
             })
@@ -155,7 +175,23 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
                 let patch = params
                     .as_object()
                     .ok_or_else(|| invalid_argument("settings.update expects an object"))?;
-                let settings = write_settings(state.as_ref(), &fallback, patch).await?;
+                let mut settings = write_settings(state.as_ref(), &fallback, |current| {
+                    if patch.contains_key(KEY) {
+                        return Err(invalid_argument("Use settings.updateTerminalQuickCommands"));
+                    }
+                    let mut obj = serde_json::to_value(&*current)
+                        .map_err(|e| runtime_error(e.to_string()))?;
+                    merge_object(
+                        obj.as_object_mut()
+                            .ok_or_else(|| runtime_error("Invalid settings"))?,
+                        patch,
+                    );
+                    *current =
+                        serde_json::from_value(obj).map_err(|e| invalid_argument(e.to_string()))?;
+                    Ok(())
+                })
+                .await?;
+                settings.extra.remove(KEY);
                 serde_json::to_value(SettingsGetResult { settings })
                     .map_err(|e| runtime_error(e.to_string()))
             })
