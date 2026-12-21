@@ -1,0 +1,20 @@
+[package]
+name = "orca-orcad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "orca-orcad"
+path = "src/main.rs"
+
+[features]
+default = []
+mimalloc = ["dep:mimalloc"]
+
+[dependencies]
+mimalloc = { workspace = true, optional = true }
+
+[lints]
+workspace = true
