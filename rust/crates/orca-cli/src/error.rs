@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 pub struct CliError {
     pub code: String,
     pub message: String,
-    pub data: Option<Value>,
+    // Boxed so GPUI's serde_json/preserve_order feature does not push CliError past result_large_err.
+    pub data: Option<Box<Value>>,
     pub runtime_id: Option<String>,
     pub exit_code: u8,
 }
@@ -23,7 +24,7 @@ impl CliError {
     }
 
     pub fn with_data(mut self, data: Value) -> Self {
-        self.data = Some(data);
+        self.data = Some(Box::new(data));
         self
     }
 
@@ -53,7 +54,7 @@ impl CliError {
             err_obj.insert("code".to_owned(), Value::String(self.code.clone()));
             err_obj.insert("message".to_owned(), Value::String(self.message.clone()));
             if let Some(ref data) = self.data {
-                err_obj.insert("data".to_owned(), data.clone());
+                err_obj.insert("data".to_owned(), data.as_ref().clone());
             }
             let envelope = json!({
                 "id": "local",
@@ -70,7 +71,8 @@ impl CliError {
             return;
         }
         eprintln!("{}", self.message);
-        if let Some(Value::Object(map)) = &self.data
+        if let Some(data) = &self.data
+            && let Value::Object(map) = data.as_ref()
             && let Some(Value::Array(steps)) = map.get("nextSteps")
         {
             for step in steps {
