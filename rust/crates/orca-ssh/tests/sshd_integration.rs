@@ -498,3 +498,73 @@ async fn exec_streaming_wrapped_pty_forward_and_sftp_roundtrip() {
     sftp.close().await.expect("sftp close");
     client.close().await.expect("client close");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn managed_slot_survives_disconnect_and_rejected_handover() {
+    use orca_ssh::managed_server::{Activation, Artifact, Platform, Policy, Update};
+    use sha2::{Digest, Sha256};
+    if Command::new("zstd").arg("--version").output().is_err() {
+        eprintln!("SKIP: zstd unavailable");
+        return;
+    }
+    let Some(sshd) = TempSshd::start() else {
+        return;
+    };
+    let target = sshd.target();
+    let opts = sshd.base_options(sshd.known_hosts_match.clone());
+    let connect = || async {
+        SshClient::connect(
+            &target,
+            &opts,
+            Arc::new(MemoryHostKeyStore::default()),
+            Arc::new(RecordingPrompter {
+                response: HostKeyPromptResponse::Reject,
+                calls: Mutex::new(Vec::new()),
+            }),
+            Arc::new(NoopCredentialPrompter),
+        )
+        .await
+        .expect("connect to local sshd")
+    };
+    let client = connect().await;
+
+    let dir = tempfile::Builder::new()
+        .prefix("slot ' ")
+        .tempdir()
+        .unwrap();
+    let active = dir.path().join("active");
+    std::fs::write(&active, "old").unwrap();
+    let sftp = client.sftp().await.unwrap();
+    let partial = dir.path().join(".upload-interrupted.zst");
+    sftp.write_file(
+        partial.to_str().unwrap(),
+        b"\x28\xb5",
+        WriteOptions::default(),
+    )
+    .await
+    .unwrap();
+    client.close().await.unwrap();
+    assert_eq!(std::fs::read_to_string(&active).unwrap(), "old");
+    let client = connect().await;
+    let mut update = Update {
+        directory: dir.path().to_str().unwrap(),
+        platform: Platform::Posix,
+        activation: Activation::Live,
+        automatic: false,
+        policy: Policy::ManualOnly,
+    };
+    let binary = br#"#!/bin/sh
+echo '{"type":"orca_server_ready"}'
+exec sleep 15
+"#;
+    let path = dir.path().join("release.zst");
+    Artifact::pack(&binary[..], std::fs::File::create(&path).unwrap()).unwrap();
+    let artifact = Artifact::new(path, Sha256::digest(binary).into());
+    assert!(update.install_remote(&client, &artifact).await.is_err());
+    assert_eq!(std::fs::read_to_string(&active).unwrap(), "old");
+    update.activation = Activation::Stopped;
+    update.install_remote(&client, &artifact).await.unwrap();
+    assert_eq!(std::fs::read_to_string(active).unwrap(), artifact.digest());
+    client.close().await.unwrap();
+}
