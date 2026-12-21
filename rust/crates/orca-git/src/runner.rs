@@ -122,6 +122,18 @@ impl GitRunner {
         before_start: impl Future<Output = bool> + Send,
         stream: Option<Consumer<'_>>,
     ) -> Result<GitOutput, GitError> {
+        self.run_process(cmd, can_start, before_start, stream, None)
+            .await
+    }
+
+    pub(crate) async fn run_process(
+        &self,
+        cmd: GitCommand,
+        can_start: impl Fn() -> bool + Send,
+        before_start: impl Future<Output = bool> + Send,
+        stream: Option<Consumer<'_>>,
+        hook: Option<(OsString, Vec<(String, String)>)>,
+    ) -> Result<GitOutput, GitError> {
         if cmd.host == HostTarget::Local
             && !tokio::fs::metadata(&cmd.cwd)
                 .await
@@ -145,7 +157,7 @@ impl GitRunner {
         {
             return Err(GitError::Cancelled);
         }
-        let env = build_env(
+        let mut env = build_env(
             &self.inherited,
             &EnvOptions {
                 optional_locks_disabled: !cmd.write,
@@ -153,10 +165,18 @@ impl GitRunner {
                 offline: cmd.offline,
             },
         );
+        let program = if let Some((program, vars)) = hook {
+            env.set
+                .retain(|(k, _)| !matches!(k.as_str(), "LANGUAGE" | "LANG" | "LC_ALL"));
+            env.set.extend(vars);
+            program
+        } else {
+            self.program.clone()
+        };
         let spec = self.router.route(
             &cmd.host,
             ProcessSpec {
-                program: self.program.clone(),
+                program,
                 args: cmd.args.clone(),
                 cwd: cmd.cwd.clone(),
                 env,

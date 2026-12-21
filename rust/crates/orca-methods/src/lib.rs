@@ -5,6 +5,7 @@ mod error;
 mod files;
 mod git;
 mod host;
+mod quick_commands;
 mod selector;
 mod settings;
 mod workspace;
