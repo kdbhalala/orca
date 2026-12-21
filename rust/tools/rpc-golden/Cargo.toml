@@ -1,0 +1,17 @@
+[package]
+name = "rpc-golden"
+version = "0.1.0"
+edition = "2021"
+description = "Replays mobile/rpc-foundation goldens against an Orca RPC endpoint and diffs golden sets"
+publish = false
+
+# Standalone until the coordinator moves it into rust/Cargo.toml.
+[workspace]
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"
+lto = true
