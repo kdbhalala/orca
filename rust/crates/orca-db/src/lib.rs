@@ -5,6 +5,7 @@
 mod config;
 mod db;
 mod error;
+pub mod foreign;
 mod harden;
 pub mod lock;
 mod write_floor;
