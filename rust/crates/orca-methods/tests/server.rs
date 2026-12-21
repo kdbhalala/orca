@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use orca_core::models::host::{RuntimeHostDescriptor, SshTargetSummary};
 use orca_core::models::workspace::{FolderWorkspace, ProjectGroup, RuntimeWorktreeStatus};
-use orca_db::{Db, DbConfig};
 use orca_methods::{Deps, MethodRouter, RepoEntry, WorkspaceCatalog, WorkspaceEntry, register};
 use orca_rpc::{MemoryRegistry, Server};
+use orca_state::ProfileStateStore;
 use serde_json::{Value, json};
 
 fn git(dir: &Path, args: &[&str]) {
@@ -115,11 +115,11 @@ impl TestFixture {
             extra: Default::default(),
         });
 
-        let db = Db::open(data_dir.join("state.db"), DbConfig::default())
+        let state = ProfileStateStore::open_profile(&data_dir, "local-default")
             .await
             .unwrap();
         let deps = Deps::new("test-rt", catalog)
-            .with_db(db)
+            .with_state(state.clone())
             .with_host_descriptor(RuntimeHostDescriptor {
                 installation_id: "inst-1".into(),
                 machine_binding: None,
@@ -222,7 +222,7 @@ async fn end_to_end_phase1_methods() {
     assert_eq!(ssh["ok"], true);
     assert_eq!(ssh["result"]["targets"][0]["id"], "ssh-1");
 
-    // Settings persisted via orca-db + ui stubs pending T07
+    // Settings & UI persisted via orca-state
     let s0 = fx.call("settings.get", Value::Null);
     assert_eq!(s0["ok"], true);
     let s1 = fx.call(
@@ -233,14 +233,17 @@ async fn end_to_end_phase1_methods() {
     let s2 = fx.call("settings.get", Value::Null);
     assert_eq!(s2["result"]["settings"]["defaultTuiAgent"], "codex");
 
-    assert_eq!(
-        fx.call("ui.get", Value::Null)["error"]["code"],
-        "method_not_supported"
-    );
-    assert_eq!(
-        fx.call("ui.set", json!({}))["error"]["code"],
-        "method_not_supported"
-    );
+    let u0 = fx.call("ui.get", Value::Null);
+    assert_eq!(u0["ok"], true);
+    assert_eq!(u0["result"]["ui"], json!({}));
+    let u1 = fx.call("ui.set", json!({ "sidebarOpen": false, "theme": "dark" }));
+    assert_eq!(u1["ok"], true);
+    assert_eq!(u1["result"]["ui"]["sidebarOpen"], false);
+    let u2 = fx.call("ui.set", json!({ "theme": Value::Null }));
+    assert_eq!(u2["ok"], true);
+    assert!(u2["result"]["ui"].get("theme").is_none());
+    let u3 = fx.call("ui.get", Value::Null);
+    assert_eq!(u3["result"]["ui"]["sidebarOpen"], false);
 
     // Workspaces & repos
     assert_eq!(
@@ -468,6 +471,35 @@ async fn end_to_end_phase1_methods() {
     // Touch fields to avoid dead_code warnings
     let _ = (&fx.repo_dir, &fx.folder_dir);
 
+    // Confirm settings, ui, and worktreeMeta were actually written to profile-state.db.
+    let reopen = ProfileStateStore::open_read_only(
+        orca_state::profile_state_db_file(&fx._tmp.path().join("data"), "local-default"),
+        "local-default",
+        true,
+    )
+    .await
+    .unwrap();
+    let (_, persisted_settings) = reopen.read_settings().await.unwrap();
+    assert_eq!(
+        persisted_settings.unwrap().default_tui_agent.as_deref(),
+        Some("codex")
+    );
+    let (_, persisted_ui) = reopen.read_domain_json("ui").await.unwrap().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&persisted_ui).unwrap()["sidebarOpen"],
+        false
+    );
+    let (_, persisted_meta) = reopen
+        .read_domain_json("worktreeMeta")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&persisted_meta).unwrap()["repo-1::wt"]["linkedPR"],
+        42
+    );
+    reopen.close().await.unwrap();
+
     // Benchmark: git.status & worktree.list round-trip latency (target < 5 ms local)
     let _ = fx.call("git.status", json!({ "worktree": "id:repo-1::wt" }));
     let _ = fx.call("worktree.list", json!({ "repo": "id:repo-1" }));
@@ -493,5 +525,123 @@ async fn end_to_end_phase1_methods() {
     eprintln!(
         "bench: git.status median={:.2}ms p95={:.2}ms | worktree.list median={:.2}ms p95={:.2}ms",
         git_times[10], git_times[19], wt_times[10], wt_times[19]
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejects_symlink_ancestor_and_leaf_escape_on_write_and_copy() {
+    let fx = TestFixture::new().await;
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim.txt");
+    fs::write(&victim, "original").unwrap();
+
+    // Symlinked ancestor pointing outside the workspace (non-existent child subdir under it).
+    let link_dir = fx.repo_dir.join("escape-dir");
+    std::os::unix::fs::symlink(outside.path(), &link_dir).unwrap();
+    let create_nested = fx.call(
+        "files.createFile",
+        json!({ "worktree": "id:repo-1::wt", "relativePath": "escape-dir/sub/pwn.txt" }),
+    );
+    assert_eq!(create_nested["ok"], false);
+    assert_eq!(create_nested["error"]["code"], "invalid_argument");
+    assert!(!outside.path().join("sub/pwn.txt").exists());
+
+    // Symlinked leaf pointing at an existing file outside the workspace.
+    let link_leaf = fx.repo_dir.join("escape-leaf.txt");
+    std::os::unix::fs::symlink(&victim, &link_leaf).unwrap();
+    let copy_leaf = fx.call(
+        "files.copy",
+        json!({
+            "worktree": "id:repo-1::wt",
+            "sourceRelativePath": "README.md",
+            "destinationRelativePath": "escape-leaf.txt"
+        }),
+    );
+    assert_eq!(copy_leaf["ok"], false);
+    assert_eq!(copy_leaf["error"]["code"], "invalid_argument");
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+
+    // In-workspace symlink leaf must also be rejected on copy.
+    let in_ws_link = fx.repo_dir.join("local-link.txt");
+    std::os::unix::fs::symlink(fx.repo_dir.join("README.md"), &in_ws_link).unwrap();
+    let copy_local_link = fx.call(
+        "files.copy",
+        json!({
+            "worktree": "id:repo-1::wt",
+            "sourceRelativePath": "untracked.txt",
+            "destinationRelativePath": "local-link.txt"
+        }),
+    );
+    assert_eq!(copy_local_link["ok"], false);
+    assert_eq!(copy_local_link["error"]["code"], "invalid_argument");
+    assert_eq!(
+        fs::read_to_string(fx.repo_dir.join("README.md")).unwrap(),
+        "# Hello Orca\n"
+    );
+
+    // Dangling symlink ancestor must also be rejected.
+    let dangling = fx.repo_dir.join("dangling");
+    std::os::unix::fs::symlink(outside.path().join("missing-dir"), &dangling).unwrap();
+    let create_dangling = fx.call(
+        "files.createDir",
+        json!({ "worktree": "id:repo-1::wt", "relativePath": "dangling/child" }),
+    );
+    assert_eq!(create_dangling["ok"], false);
+    assert_eq!(create_dangling["error"]["code"], "invalid_argument");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejects_git_history_base_ref_starting_with_dash() {
+    let fx = TestFixture::new().await;
+    let res = fx.call(
+        "git.history",
+        json!({ "worktree": "id:repo-1::wt", "baseRef": "--output=/tmp/should-not-exist" }),
+    );
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["error"]["code"], "invalid_argument");
+}
+
+#[tokio::test]
+async fn quick_command_edits_preserve_other_settings_and_hidden_commands() {
+    use orca_rpc::{Caller, Device, Scope};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ProfileStateStore::open_profile(tmp.path(), "quick-commands")
+        .await
+        .unwrap();
+    let (rev, _) = store.read_settings().await.unwrap();
+    let hidden = json!({"id":"private","label":"long","action":"agent-prompt","agent":"codex","prompt":"a".repeat(6001)});
+    let settings = serde_json::from_value(
+        json!({"defaultTuiAgent":"claude","terminalQuickCommands":[hidden]}),
+    )
+    .unwrap();
+    store.write_settings(rev, &settings).await.unwrap();
+    let mut router = MethodRouter::new();
+    register(
+        &mut router,
+        Deps::new("test", WorkspaceCatalog::new()).with_state(store.clone()),
+    );
+    let mobile = Caller::Paired(Device {
+        id: "phone".into(),
+        scope: Scope::Mobile,
+    });
+    let edit = |id: &str| json!({"mutation":{"type":"upsert","command":{"id":id,"label":" build ","command":"pnpm build","appendEnter":true}}});
+    let method = "settings.updateTerminalQuickCommands";
+    assert!(
+        router
+            .dispatch(method, edit("private"), mobile.clone())
+            .await
+            .is_err()
+    );
+    let reply = router
+        .dispatch(method, edit("build"), mobile)
+        .await
+        .unwrap();
+    let build = json!({"id":"build","label":"build","command":"pnpm build","appendEnter":true});
+    assert_eq!(reply, json!({"terminalQuickCommands":[build]}));
+    let (_, saved) = store.read_settings().await.unwrap();
+    assert_eq!(
+        serde_json::to_value(saved).unwrap(),
+        json!({"defaultTuiAgent":"claude","terminalQuickCommands":[hidden,build]})
     );
 }

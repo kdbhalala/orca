@@ -325,6 +325,9 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
                     .unwrap_or(DEFAULT_HISTORY_LIMIT)
                     .clamp(1, MAX_HISTORY_LIMIT);
                 let base_ref = optional_str(&params, "baseRef").filter(|s| !s.is_empty());
+                if base_ref.is_some_and(|r| r.starts_with('-')) {
+                    return Err(invalid_argument("Invalid baseRef"));
+                }
                 let items = git
                     .log(&ws.path, limit, base_ref, Tier::Background)
                     .await

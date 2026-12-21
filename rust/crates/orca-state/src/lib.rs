@@ -11,11 +11,17 @@ pub mod automation_runs;
 pub mod backup;
 pub mod documents;
 pub mod error;
+pub mod import;
+pub mod loading;
 pub mod parts;
 pub mod paths;
+pub mod row_cache;
 pub mod schema;
 pub mod store;
+pub mod topology;
 pub mod types;
+pub mod workspace;
+pub mod wsl_move;
 
 pub use atomic::{
     AtomicSnapshotWriter, AtomicSnapshotWriterOptions, durable_write_temp_path,
@@ -27,6 +33,10 @@ pub use backup::{
     create_database_backup, list_database_backups, prune_database_backups,
 };
 pub use error::{Error, Result};
+pub use loading::{
+    LoadedProfileState, SSH_REMOTE_PTY_LEASES_DOMAIN, apply_settings_defaults, load_profile_state,
+    load_profile_state_at, persist_topology_state,
+};
 pub use paths::{
     AppPathMode, DEFAULT_LOCAL_ORCA_PROFILE_ID, DEFAULT_LOCAL_ORCA_PROFILE_NAME,
     LEGACY_BACKUP_COUNT, LEGACY_DATA_FILE_NAME, PROFILE_DIRECTORY_NAME, PROFILE_INDEX_FILE_NAME,
@@ -38,7 +48,20 @@ pub use paths::{
     profile_state_authority_marker_path, profile_state_db_file, profile_state_db_files,
     profiles_dir, resolve_app_data_path, resolve_user_data_path,
 };
+pub use row_cache::{
+    GITHUB_CACHE_BARRIER_BUSY_TIMEOUT_MS, GITHUB_CACHE_DEFAULT_TTL, GITHUB_CACHE_FILE_NAME,
+    GITHUB_CACHE_ROUTINE_BUSY_TIMEOUT_MS, GITHUB_CACHE_SCHEMA_VERSION, GitHubCacheData,
+    GitHubCacheStore, KeyedJsonRowCache, github_cache_db_file,
+};
 pub use store::{ProfileStateStore, WriteResult};
+pub use topology::{
+    CLOSED_TERMINAL_TAB_TOMBSTONE_TTL_MS, CloseSurfaceTarget, ClosedTerminalTabTombstone,
+    MAX_CLOSED_TERMINAL_TAB_TOMBSTONES, PaneLayoutNode, PersistedWorkspaceSession,
+    SshRemotePtyLease, TerminalLayoutSnapshot, TerminalLeafMoveRefusal, TerminalLeafMoveRequest,
+    TerminalLeafMoveResult, TerminalTabRecord, close_leaf_or_tab, drop_closed_terminal_tabs,
+    has_closed_tab_record, make_pane_key, move_terminal_leaf, normalize_terminal_layout,
+    prune_closed_tab_tombstones, prune_retired_ssh_pty_leases, tabs_holding_leaf,
+};
 pub use types::{
     AgentHookSettings, DomainMutation, ORCA_PROFILE_INDEX_SCHEMA_VERSION, OrcaProfileAvatar,
     OrcaProfileIndex, OrcaProfileKind, OrcaProfileSummary, ProjectSummary,

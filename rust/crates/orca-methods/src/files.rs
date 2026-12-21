@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
+use orca_fs::ops::path_guard::{ResolveOptions, WorkspacePathGuard};
 use orca_fs::search::{
     QuickOpenIndex, QuickOpenListOptions, SearchOptions, list_quick_open_files_with_rg,
     run_text_search_with_rg,
@@ -112,17 +113,27 @@ fn safe_join_existing(root: &Path, rel: &str, allow_empty: bool) -> Result<PathB
 
 fn safe_join_new(root: &Path, rel: &str) -> Result<PathBuf, RpcError> {
     let clean = validate_relative_path(rel, false)?;
-    let canon_root = fs::canonicalize(root).map_err(from_io_error)?;
+    let guard = WorkspacePathGuard::new(root);
+    let canon_root = guard
+        .primary_canonical_root()
+        .ok_or_else(|| invalid_argument("invalid_relative_path"))?;
     let candidate = canon_root.join(&clean);
-    if let Some(parent) = candidate.parent()
-        && parent.exists()
+    let preserved = guard
+        .resolve(
+            &candidate,
+            ResolveOptions {
+                preserve_symlink: true,
+            },
+        )
+        .map_err(|_| invalid_argument("invalid_relative_path"))?;
+    if let Ok(meta) = fs::symlink_metadata(&preserved)
+        && meta.file_type().is_symlink()
     {
-        let canon_parent = fs::canonicalize(parent).map_err(from_io_error)?;
-        if !canon_parent.starts_with(&canon_root) {
-            return Err(invalid_argument("invalid_relative_path"));
-        }
+        return Err(invalid_argument("invalid_relative_path"));
     }
-    Ok(candidate)
+    guard
+        .resolve(&preserved, ResolveOptions::default())
+        .map_err(|_| invalid_argument("invalid_relative_path"))
 }
 
 fn compare_natural(a: &str, b: &str) -> Ordering {
@@ -686,7 +697,7 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
                 let new_rel = required_str(&params, "newRelativePath", "Missing destination path")?;
                 let src = safe_join_existing(&ws.path, old_rel, false)?;
                 let dst = safe_join_new(&ws.path, new_rel)?;
-                if dst.exists() {
+                if fs::symlink_metadata(&dst).is_ok() {
                     return Err(RpcError::new("file_exists", "File already exists"));
                 }
                 if let Some(parent) = dst.parent() {
@@ -716,21 +727,30 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
                 if let Some(parent) = dst.parent() {
                     fs::create_dir_all(parent).map_err(from_io_error)?;
                 }
-                fs::copy(&src, &dst).map_err(from_io_error)?;
+                let mut src_file = fs::File::open(&src).map_err(from_io_error)?;
+                let mut dst_file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&dst)
+                    .map_err(from_io_error)?;
+                std::io::copy(&mut src_file, &mut dst_file).map_err(from_io_error)?;
+                dst_file.flush().map_err(from_io_error)?;
                 Ok(json!({ "ok": true }))
             })
         }),
     );
 
-    // TODO(T25): stream workspace file watcher events once T25 lands.
+    // `orca_fs::watch::WatchManager` is merged, but `orca_rpc::Dispatch` has no streaming emit API yet.
     router.insert(
         "files.watch",
-        Arc::new(|_params, _caller| Box::pin(async { Err(not_implemented("files.watch", "T25")) })),
+        Arc::new(|_params, _caller| {
+            Box::pin(async { Err(not_implemented("files.watch", "T25/orca-rpc streaming")) })
+        }),
     );
     router.insert(
         "files.unwatch",
         Arc::new(|_params, _caller| {
-            Box::pin(async { Err(not_implemented("files.unwatch", "T25")) })
+            Box::pin(async { Err(not_implemented("files.unwatch", "T25/orca-rpc streaming")) })
         }),
     );
 }

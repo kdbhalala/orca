@@ -21,5 +21,9 @@ pub use command::{
 pub use error::GitError;
 pub use runner::GitRunner;
 pub use version::GitVersion;
+mod emoji;
+mod fast;
 #[cfg(windows)]
 mod job;
+pub mod source_control;
+pub mod worktrees;

@@ -9,6 +9,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+similar = "2.7"
+serde_yaml_ng = "0.10"
+serde_json = { workspace = true }
+unicode-segmentation = "1.12"
+gix = { version = "0.91", default-features = false, features = ["sha1"] }
+unicode-normalization = "0.1"
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { version = "0.7", default-features = false }
@@ -31,3 +37,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
+
+[[bench]]
+name = "lifecycle"
+harness = false
+
+[[bench]]
+name = "diff"
+harness = false

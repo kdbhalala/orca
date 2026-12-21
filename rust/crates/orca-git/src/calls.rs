@@ -111,7 +111,11 @@ impl GitRunner {
         Ok(parse_worktree_list(&out.stdout, nul))
     }
 
-    pub async fn branch_refs(&self, cwd: &Path, tier: Tier) -> Result<Vec<BranchRef>, GitError> {
+    pub async fn branch_refs_cli(
+        &self,
+        cwd: &Path,
+        tier: Tier,
+    ) -> Result<Vec<BranchRef>, GitError> {
         let out = self
             .run(GitCommand::new(cwd, BRANCH_REF_ARGS).tier(tier))
             .await?
@@ -120,7 +124,7 @@ impl GitRunner {
     }
 
     /// Commit metadata (no diffs), newest first, at most `max_count` commits.
-    pub async fn log(
+    pub async fn log_cli(
         &self,
         cwd: &Path,
         max_count: usize,

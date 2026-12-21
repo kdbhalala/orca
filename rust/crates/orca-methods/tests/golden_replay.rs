@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use orca_core::models::host::{RuntimeHostDescriptor, SshTargetSummary};
 use orca_core::models::workspace::RuntimeWorktreeStatus;
-use orca_db::{Db, DbConfig};
 use orca_methods::{Deps, MethodRouter, RepoEntry, WorkspaceCatalog, WorkspaceEntry, register};
 use orca_rpc::{MemoryRegistry, Server};
+use orca_state::ProfileStateStore;
 
 fn git(dir: &Path, args: &[&str]) {
     let ok = Command::new("git")
@@ -63,6 +63,8 @@ const IMPLEMENTED_METHODS: &[&str] = &[
     "ssh.getState",
     "settings.get",
     "settings.update",
+    "ui.get",
+    "ui.set",
     "repo.list",
     "repo.show",
     "repo.hooks",
@@ -147,11 +149,11 @@ async fn replay_goldens_per_method() {
         catalog.add_workspace(wt);
     }
 
-    let db = Db::open(data_dir.join("state.db"), DbConfig::default())
+    let state = ProfileStateStore::open_profile(&data_dir, "local-default")
         .await
         .unwrap();
     let deps = Deps::new("golden-rt", catalog)
-        .with_db(db)
+        .with_state(state)
         .with_host_descriptor(RuntimeHostDescriptor {
             installation_id: "golden-inst".into(),
             machine_binding: None,

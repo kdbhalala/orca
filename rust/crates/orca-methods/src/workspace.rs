@@ -8,7 +8,7 @@ use orca_core::models::workspace::{
 };
 use serde_json::{Value, json};
 
-use crate::error::{invalid_argument, runtime_error, selector_not_found};
+use crate::error::{from_state_error, invalid_argument, runtime_error, selector_not_found};
 use crate::selector::{optional_str, resolve_repo, resolve_workspace, strip_id_prefix};
 use crate::{Deps, MethodRouter};
 
@@ -240,9 +240,13 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
                         entry.is_archived = archived;
                     }
                 });
-                if updated.is_none() {
+                let Some(updated) = updated else {
                     return Err(selector_not_found(format!("Worktree not found: {}", ws.id)));
-                }
+                };
+                catalog
+                    .persist_workspace_meta(&updated)
+                    .await
+                    .map_err(from_state_error)?;
                 Ok(json!({ "ok": true }))
             })
         }),
