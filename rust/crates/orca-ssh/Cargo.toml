@@ -10,6 +10,7 @@ base64 = "=0.22.1"
 directories.workspace = true
 flate2 = "=1.1.11"
 hmac = "=0.12.1"
+rand = "=0.9.5"
 russh = { version = "=0.66.1", features = ["ring"] }
 russh-sftp = "=4.0.0"
 serde.workspace = true
@@ -19,6 +20,7 @@ subtle = "=2.6.1"
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zstd = "=0.13.6"
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.192"

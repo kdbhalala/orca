@@ -13,6 +13,7 @@ pub mod error;
 pub mod exec_wrap;
 pub mod host_key;
 pub mod known_hosts;
+pub mod managed_server;
 pub mod proxy;
 pub mod sftp;
 pub mod timing;
