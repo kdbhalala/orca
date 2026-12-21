@@ -34,8 +34,8 @@ struct ServeArgs {
     /// Data root. Defaults to $ORCA_USER_DATA, then ~/.orca.
     #[arg(long)]
     data_dir: Option<PathBuf>,
-    /// WebSocket port on loopback; 0 picks a free one.
-    #[arg(long, default_value_t = 0)]
+    /// WebSocket port on loopback (defaults to 6768, falling back on conflict); 0 picks a free one.
+    #[arg(long, default_value_t = orca_rpc::DEFAULT_WS_PORT)]
     port: u16,
     #[arg(long)]
     json: bool,
@@ -53,20 +53,9 @@ fn data_root(arg: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 /// Opens existing profile DBs only; a schema-less new file would confuse the Electron build.
-async fn open_profile_db(root: &std::path::Path) -> Option<orca_db::Db> {
-    let path = root
-        .join("profiles")
-        .join("default")
-        .join("profile-state.db");
-    if !path.is_file() {
-        return None;
-    }
-    let config = orca_db::DbConfig {
-        readers: 1,
-        ..Default::default()
-    };
-    match orca_db::Db::open(path, config).await {
-        Ok(db) => Some(db),
+async fn open_profile_state(root: &std::path::Path) -> Option<orca_state::ProfileStateStore> {
+    match orca_state::ProfileStateStore::open_profile(root, "default").await {
+        Ok(state) => Some(state),
         Err(e) => {
             tracing::warn!("profile-state.db unavailable: {e}");
             None
@@ -102,10 +91,10 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
     let _lock = lock::acquire(&root, VERSION).map_err(|e| config(&e))?;
     let _log = log::init(LogConfig::new(root.join("logs"), HostKind::Local))
         .map_err(|e| (EXIT_FAILED, e.to_string()))?;
-    let _db = open_profile_db(&root).await;
+    let state = open_profile_state(&root).await;
 
     let runtime_id = uuid::Uuid::new_v4().to_string();
-    let dispatcher = dispatch::Orcad::new(runtime_id.clone(), VERSION);
+    let dispatcher = dispatch::Orcad::new(runtime_id.clone(), VERSION, state).await;
     let devices = Arc::new(MemoryRegistry::default());
     let _server = Server::start(
         &root,

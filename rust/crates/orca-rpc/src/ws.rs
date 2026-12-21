@@ -9,6 +9,7 @@ use tokio_tungstenite::{
     accept_async_with_config,
     tungstenite::{Message, protocol::WebSocketConfig},
 };
+
 pub async fn serve<D: Dispatch>(listener: TcpListener, state: Arc<State<D>>) {
     let mut clients = JoinSet::new();
     while let Ok((stream, _)) = listener.accept().await {
@@ -18,6 +19,39 @@ pub async fn serve<D: Dispatch>(listener: TcpListener, state: Arc<State<D>>) {
         }
     }
 }
+
+async fn pump_stream(
+    id: String,
+    runtime_id: String,
+    mut rx: mpsc::Receiver<Value>,
+    out: mpsc::Sender<String>,
+) {
+    let mut saw_end = false;
+    while let Some(item) = rx.recv().await {
+        if item.get("type").and_then(Value::as_str) == Some("end") {
+            saw_end = true;
+        }
+        let line = stream_frame(&id, &runtime_id, item);
+        if line.len() > 4 * MAX {
+            let err = error(
+                &id,
+                &runtime_id,
+                RpcError::new("reply_too_large", "Stream frame exceeds the maximum size"),
+            )
+            .to_string();
+            let _ = out.try_send(err);
+            return;
+        }
+        // Slow-consumer eviction: drop only this lagging stream instead of stalling or buffering unboundedly.
+        if out.try_send(line).is_err() {
+            return;
+        }
+    }
+    if !saw_end {
+        let _ = out.try_send(stream_frame(&id, &runtime_id, json!({"type": "end"})));
+    }
+}
+
 async fn connection<D: Dispatch>(stream: TcpStream, state: Arc<State<D>>) {
     let _ = stream.set_nodelay(true);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -31,36 +65,64 @@ async fn connection<D: Dispatch>(stream: TcpStream, state: Arc<State<D>>) {
     else {
         return;
     };
+    let conn_id = uuid::Uuid::new_v4().to_string();
     let (mut sink, mut source) = socket.split();
-    let (tx, mut rx) = mpsc::channel::<String>(8);
+    let (tx, mut rx) = mpsc::channel::<String>(STREAM_QUEUE_CAPACITY);
+    let mut streams = JoinSet::new();
     let mut bound = None;
     let mut last = Instant::now();
     let tick = Duration::from_secs(15);
     let mut heartbeat = interval_at(last + tick, tick);
+
     loop {
         let msg = tokio::select! {
-        biased;
-        _=tokio::time::sleep_until(deadline),if bound.is_none()=>return,
-        _=heartbeat.tick()=>{if last.elapsed()>=tick*3{return}Message::Ping(Default::default())},
-        Some(line)=rx.recv()=>Message::text(line),
-        frame=source.next()=>{
-        last=Instant::now();
-        match frame{
-        Some(Ok(Message::Text(text)))=>{
-        let reply=state.request(text.as_bytes(),Some(&mut bound),&tx).await;
-        if tx.try_send(reply).is_err(){return}
-        continue
-        }
-        Some(Ok(Message::Ping(b)))=>Message::Pong(b),
-        Some(Ok(Message::Pong(_)))=>continue,
-        _=>return
-        }
-        }};
+            biased;
+            _ = tokio::time::sleep_until(deadline), if bound.is_none() => break,
+            _ = heartbeat.tick() => {
+                if last.elapsed() >= tick * 3 {
+                    break;
+                }
+                Message::Ping(Default::default())
+            }
+            Some(line) = rx.recv() => Message::text(line),
+            frame = source.next() => {
+                last = Instant::now();
+                match frame {
+                    Some(Ok(Message::Text(text))) => {
+                        while streams.try_join_next().is_some() {}
+                        match state
+                            .request_ws(text.as_bytes(), Some(&mut bound), &tx, &conn_id)
+                            .await
+                        {
+                            DispatchOutcome::Reply(reply) => {
+                                if tx.try_send(reply).is_err() {
+                                    break;
+                                }
+                            }
+                            DispatchOutcome::Stream { id, rx: stream_rx } => {
+                                streams.spawn(pump_stream(
+                                    id,
+                                    state.id.clone(),
+                                    stream_rx,
+                                    tx.clone(),
+                                ));
+                            }
+                        }
+                        continue;
+                    }
+                    Some(Ok(Message::Ping(b))) => Message::Pong(b),
+                    Some(Ok(Message::Pong(_))) => continue,
+                    _ => break,
+                }
+            }
+        };
         if !matches!(
             timeout(Duration::from_secs(5), sink.send(msg)).await,
             Ok(Ok(()))
         ) {
-            return;
+            break;
         }
     }
+    streams.abort_all();
+    state.dispatch.on_connection_closed(&conn_id);
 }

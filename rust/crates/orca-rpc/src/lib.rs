@@ -18,6 +18,23 @@ mod windows;
 mod ws;
 pub use server::Server;
 
+pub const DEFAULT_WS_PORT: u16 = 6768;
+pub const DEV_PINNED_WS_PORT: u16 = 6769;
+pub const WS_FALLBACK_LADDER_SIZE: u16 = 31;
+/// Per-subscriber bounded stream queue depth before evicting a slow consumer.
+pub const STREAM_QUEUE_CAPACITY: usize = 64;
+
+/// Deterministic WebSocket fallback ports matching `wsFallbackPortLadder` in TS.
+pub fn ws_fallback_port_ladder(preferred_port: u16) -> Vec<u16> {
+    if preferred_port == 0 {
+        return Vec::new();
+    }
+    let last = preferred_port.saturating_add(WS_FALLBACK_LADDER_SIZE);
+    ((preferred_port.saturating_add(1))..=last)
+        .filter(|&port| port != DEV_PINNED_WS_PORT)
+        .collect()
+}
+
 // TODO(T02): move wire types to orca-core.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Scope {
@@ -60,6 +77,26 @@ pub trait Dispatch: Send + Sync + 'static {
         params: Value,
         caller: Caller,
     ) -> impl Future<Output = Result<Value, RpcError>> + Send;
+    /// Subscribe to a streaming RPC method over WebSocket.
+    /// Closing the returned receiver signals cancellation/disconnect to the producer.
+    fn subscribe(
+        &self,
+        method: &str,
+        _params: Value,
+        _caller: Caller,
+        _connection_id: &str,
+        _request_id: &str,
+    ) -> impl Future<Output = Result<mpsc::Receiver<Value>, RpcError>> + Send {
+        let method = method.to_owned();
+        async move {
+            Err(RpcError::new(
+                "method_not_supported",
+                format!("Method {method} is not supported"),
+            ))
+        }
+    }
+    /// Called when a WebSocket connection closes so handlers can release any owned subscriptions.
+    fn on_connection_closed(&self, _connection_id: &str) {}
     /// T17 must authorize the target resource for each share rule.
     fn allow_share(&self, _device: &Device, _rule: &str, _method: &str, _params: &Value) -> bool {
         false
@@ -119,6 +156,15 @@ pub enum E2eeFrame {
 type Rule = (&'static str, &'static str, bool, bool, bool, &'static str);
 static RULES: &[Rule] = include!(concat!(env!("OUT_DIR"), "/rules.rs"));
 const MAX: usize = 1 << 20;
+
+pub(crate) enum DispatchOutcome {
+    Reply(String),
+    Stream {
+        id: String,
+        rx: mpsc::Receiver<Value>,
+    },
+}
+
 struct State<D> {
     id: String,
     secret: String,
@@ -132,22 +178,12 @@ fn field<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
 pub(crate) fn error(id: &str, runtime: &str, e: RpcError) -> Value {
     json!({"id":id,"ok":false,"error":e,"_meta":{"runtimeId":runtime}})
 }
+pub(crate) fn stream_frame(id: &str, runtime: &str, result: Value) -> String {
+    json!({"id":id,"ok":true,"result":result,"streaming":true,"_meta":{"runtimeId":runtime}})
+        .to_string()
+}
 impl<D: Dispatch> State<D> {
-    async fn request(
-        &self,
-        bytes: &[u8],
-        binding: Option<&mut Option<String>>,
-        out: &mpsc::Sender<String>,
-    ) -> String {
-        let parsed = serde_json::from_slice::<Value>(bytes);
-        let v = parsed.as_ref().unwrap_or(&Value::Null);
-        let id = field(v, "id").unwrap_or("unknown");
-        let result = if parsed.is_err() {
-            Err(RpcError::new("bad_request", "Invalid JSON request"))
-        } else {
-            self.admit(v, binding, out).await
-        };
-
+    fn finalize_reply(&self, id: &str, result: Result<Value, RpcError>) -> String {
         let response = match result {
             Ok(result) => json!({"id":id,"ok":true,"result":result,"_meta":{"runtimeId":self.id}}),
             Err(e) => error(id, &self.id, e),
@@ -165,15 +201,56 @@ impl<D: Dispatch> State<D> {
         }
     }
 
+    async fn request(
+        &self,
+        bytes: &[u8],
+        binding: Option<&mut Option<String>>,
+        out: &mpsc::Sender<String>,
+    ) -> String {
+        match self.request_ws(bytes, binding, out, "local").await {
+            DispatchOutcome::Reply(line) => line,
+            DispatchOutcome::Stream { id, .. } => self.finalize_reply(
+                &id,
+                Err(RpcError::new(
+                    "method_not_supported",
+                    "Method requires a streaming transport",
+                )),
+            ),
+        }
+    }
+
+    async fn request_ws(
+        &self,
+        bytes: &[u8],
+        binding: Option<&mut Option<String>>,
+        out: &mpsc::Sender<String>,
+        connection_id: &str,
+    ) -> DispatchOutcome {
+        let parsed = serde_json::from_slice::<Value>(bytes);
+        let v = parsed.as_ref().unwrap_or(&Value::Null);
+        let id = field(v, "id").unwrap_or("unknown");
+        if parsed.is_err() {
+            return DispatchOutcome::Reply(self.finalize_reply(
+                id,
+                Err(RpcError::new("bad_request", "Invalid JSON request")),
+            ));
+        }
+        match self.admit(v, binding, out, connection_id).await {
+            Ok(DispatchOutcome::Stream { id, rx }) => DispatchOutcome::Stream { id, rx },
+            Ok(DispatchOutcome::Reply(line)) => DispatchOutcome::Reply(line),
+            Err(e) => DispatchOutcome::Reply(self.finalize_reply(id, Err(e))),
+        }
+    }
+
     async fn admit(
         &self,
         v: &Value,
         binding: Option<&mut Option<String>>,
         out: &mpsc::Sender<String>,
-    ) -> Result<Value, RpcError> {
-        if field(v, "id").is_none() {
-            return Err(RpcError::new("bad_request", "Missing request id"));
-        }
+        connection_id: &str,
+    ) -> Result<DispatchOutcome, RpcError> {
+        let id =
+            field(v, "id").ok_or_else(|| RpcError::new("bad_request", "Missing request id"))?;
         let method =
             field(v, "method").ok_or_else(|| RpcError::new("bad_request", "Missing RPC method"))?;
         let ws = binding.is_some();
@@ -224,7 +301,8 @@ impl<D: Dispatch> State<D> {
         let rule = rule.ok_or_else(|| {
             RpcError::new("method_not_found", format!("Unknown method: {method}"))
         })?;
-        if rule.4 && !ws {
+        let is_stream = rule.4;
+        if is_stream && !ws {
             return Err(RpcError::new(
                 "method_not_supported",
                 format!("Method {method} requires a streaming transport"),
@@ -234,6 +312,16 @@ impl<D: Dispatch> State<D> {
             return Err(RpcError::new("invalid_argument", "Invalid executionHost"));
         }
         let p = &v["params"];
+        if is_stream {
+            let rx = self
+                .dispatch
+                .subscribe(method, p.clone(), caller, connection_id, id)
+                .await?;
+            return Ok(DispatchOutcome::Stream {
+                id: id.to_owned(),
+                rx,
+            });
+        }
         let classes: &[usize] = match method {
             "agent.wait" => &[1],
             "orchestration.ask" => &[0, 2, 3],
@@ -270,8 +358,34 @@ impl<D: Dispatch> State<D> {
             .collect::<Result<Vec<_>, _>>()?;
         let call = self.dispatch.call(method, p.clone(), caller);
         tokio::pin!(call);
-        loop {
-            tokio::select! {r=&mut call=>return r,_=tokio::time::sleep(Duration::from_secs(10)),if !ws&&classes.first()==Some(&0)=>{if out.try_send(r#"{"_keepalive":true}"#.into()).is_err(){return Err(RpcError::new("runtime_busy","slow client"))}}}
-        }
+        let result = loop {
+            tokio::select! {
+                r = &mut call => break r,
+                _ = tokio::time::sleep(Duration::from_secs(10)), if !ws && classes.first() == Some(&0) => {
+                    if out.try_send(r#"{"_keepalive":true}"#.into()).is_err() {
+                        return Err(RpcError::new("runtime_busy", "slow client"));
+                    }
+                }
+            }
+        };
+        Ok(DispatchOutcome::Reply(self.finalize_reply(id, result)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_ladder_matches_ts_and_skips_6769() {
+        assert_eq!(ws_fallback_port_ladder(0), Vec::<u16>::new());
+        let ladder = ws_fallback_port_ladder(DEFAULT_WS_PORT);
+        assert!(!ladder.contains(&DEV_PINNED_WS_PORT));
+        assert_eq!(ladder.first(), Some(&6770));
+        assert_eq!(
+            ladder.last(),
+            Some(&(DEFAULT_WS_PORT + WS_FALLBACK_LADDER_SIZE))
+        );
+        assert_eq!(ladder.len(), (WS_FALLBACK_LADDER_SIZE - 1) as usize);
     }
 }
