@@ -859,6 +859,10 @@ name = "orca-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "libc",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
