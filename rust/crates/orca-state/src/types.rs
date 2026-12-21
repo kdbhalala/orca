@@ -35,6 +35,7 @@ pub mod domains {
     pub const WORKTREE_LINEAGE_BY_ID: &str = "worktreeLineageById";
     pub const WORKSPACE_LINEAGE_BY_CHILD_KEY: &str = "workspaceLineageByChildKey";
     pub const CROSS_STORE_LINEAGE_BY_CHILD_KEY: &str = "crossStoreLineageByChildKey";
+    pub const HOST_REPO_CATALOG_SNAPSHOTS: &str = "hostRepoCatalogSnapshots";
     pub const REMOTE_LAYOUT_SNAPSHOTS: &str = "remoteLayoutSnapshots";
     pub const SSH_TARGETS: &str = "sshTargets";
     pub const MOBILE_TAB_SELECTIONS: &str = "mobileClientTabSelectionsByDeviceId";

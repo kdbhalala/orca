@@ -4,7 +4,7 @@
 use crate::{
     error::Result,
     store::{ProfileStateStore, WriteResult},
-    types::{WorkspaceCatalogSnapshot, WorkspaceCatalogUpdate},
+    types::{DomainMutation, WorkspaceCatalogSnapshot, WorkspaceCatalogUpdate, domains},
 };
 use orca_core::models::workspace::FolderWorkspace;
 use serde_json::{Map, Value};
@@ -359,9 +359,18 @@ impl WorkspaceRegistry {
 
     /// Writes only the domains holding dirty or removed rows, in one revisioned transaction.
     pub async fn persist(&self, store: &ProfileStateStore) -> Result<Option<WriteResult>> {
+        self.persist_with(store, Vec::new()).await
+    }
+
+    /// Like [`persist`](Self::persist), with `extra` mutations (e.g. the session) in the same write.
+    pub async fn persist_with(
+        &self,
+        store: &ProfileStateStore,
+        extra: Vec<DomainMutation>,
+    ) -> Result<Option<WriteResult>> {
         let (update, expected, taken, removed) = {
             let mut inner = self.lock();
-            if inner.dirty.is_empty() && !inner.removed_any {
+            if inner.dirty.is_empty() && !inner.removed_any && extra.is_empty() {
                 return Ok(None);
             }
             let taken = std::mem::take(&mut inner.dirty);
@@ -398,7 +407,17 @@ impl WorkspaceRegistry {
             }
             (update, inner.revision, taken, removed)
         };
-        match store.write_workspace_catalog(expected, &update).await {
+        let write = async {
+            let mut mutations = extra;
+            if let Some(v) = &update.folder_workspaces {
+                mutations.push(DomainMutation::set_typed(domains::FOLDER_WORKSPACES, v)?);
+            }
+            if let Some(v) = &update.worktree_meta {
+                mutations.push(DomainMutation::set_typed(domains::WORKTREE_META, v)?);
+            }
+            store.write_domains(expected, mutations).await
+        };
+        match write.await {
             Ok(result) => {
                 self.lock().revision = result.revision;
                 Ok(Some(result))
@@ -438,5 +457,70 @@ pub fn set_meta_flag(raw: &mut RawWorkspace, key: &str, value: bool) {
                 f.extra.insert(key.to_owned(), Value::Bool(value));
             }
         },
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FlowRefusal {
+    AlreadyExists,
+    InvalidId,
+    NotFound,
+}
+
+impl WorkspaceRegistry {
+    /// Adds a folder workspace. Folder workspaces never need a git checkout.
+    pub fn create_folder_workspace(
+        &self,
+        folder: FolderWorkspace,
+    ) -> std::result::Result<Arc<Workspace>, FlowRefusal> {
+        if folder.id.is_empty() || folder.folder_path.is_empty() {
+            return Err(FlowRefusal::InvalidId);
+        }
+        let id = folder.id.clone();
+        if self.get(&id).is_some() {
+            return Err(FlowRefusal::AlreadyExists);
+        }
+        self.upsert(&id, RawWorkspace::Folder(Box::new(folder)));
+        self.get(&id).ok_or(FlowRefusal::NotFound)
+    }
+
+    /// Adds a git worktree (`<repoId>::<path>`) with its persisted meta object.
+    pub fn create_worktree(
+        &self,
+        id: &str,
+        meta: Value,
+        connection_id: Option<String>,
+    ) -> std::result::Result<Arc<Workspace>, FlowRefusal> {
+        if orca_core::ids::WorktreeId::split_raw(id).is_none() {
+            return Err(FlowRefusal::InvalidId);
+        }
+        if self.get(id).is_some() {
+            return Err(FlowRefusal::AlreadyExists);
+        }
+        self.upsert(
+            id,
+            RawWorkspace::Worktree {
+                meta,
+                connection_id,
+            },
+        );
+        self.get(id).ok_or(FlowRefusal::NotFound)
+    }
+
+    /// Archives or restores one workspace; when archiving, closes its tabs with tombstones.
+    pub fn set_archived(
+        &self,
+        id: &str,
+        archived: bool,
+        session: &mut crate::topology::PersistedWorkspaceSession,
+        now_ms: i64,
+    ) -> std::result::Result<FieldMask, FlowRefusal> {
+        let mask = self
+            .update(id, |r| set_meta_flag(r, "isArchived", archived))
+            .ok_or(FlowRefusal::NotFound)?;
+        if archived {
+            crate::session_ops::close_worktree_tabs(session, id, "archive", now_ms);
+        }
+        Ok(mask)
     }
 }

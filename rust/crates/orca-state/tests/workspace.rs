@@ -118,3 +118,75 @@ async fn failed_persist_keeps_rows_dirty_for_retry() {
     assert!(reg.persist(&store).await.is_err());
     assert!(reg.is_dirty());
 }
+
+#[tokio::test]
+async fn tab_mutations_archive_and_create_persist_atomically() {
+    use orca_state::{
+        PersistedWorkspaceSession, TerminalTabRecord,
+        session_ops::{TabRefusal, create_tab, reorder_tabs, set_active_tab},
+        workspace::FlowRefusal,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let (store, _) = seeded(tmp.path()).await;
+    let reg = WorkspaceRegistry::from_catalog(&store.read_workspace_catalog().await.unwrap());
+    let tab = |id: &str| TerminalTabRecord {
+        id: id.into(),
+        pty_id: None,
+        title: None,
+        startup_cwd: None,
+        shell_override: None,
+        extra: Default::default(),
+    };
+    let wt = "repo::/r/wt";
+    let mut session = PersistedWorkspaceSession {
+        active_worktree_id: Some(wt.into()),
+        ..Default::default()
+    };
+    create_tab(&mut session, wt, tab("a"), None, 1).unwrap();
+    create_tab(&mut session, wt, tab("b"), None, 1).unwrap();
+    assert_eq!(
+        create_tab(&mut session, wt, tab("a"), None, 1),
+        Err(TabRefusal::Duplicate)
+    );
+    assert!(reorder_tabs(&mut session, wt, &["b".into()]));
+    set_active_tab(&mut session, wt, "a").unwrap();
+    assert_eq!(session.active_tab_id.as_deref(), Some("a"));
+
+    // Folder workspace create has no git requirement; duplicates are refused.
+    reg.create_folder_workspace(folder("f3", None)).unwrap();
+    assert_eq!(
+        reg.create_folder_workspace(folder("f3", None)).unwrap_err(),
+        FlowRefusal::AlreadyExists
+    );
+    assert_eq!(
+        reg.create_worktree("bad", json!({}), None).unwrap_err(),
+        FlowRefusal::InvalidId
+    );
+
+    reg.set_archived(wt, true, &mut session, 5).unwrap();
+    assert!(session.tabs_by_worktree[wt].is_empty());
+    assert_eq!(session.active_tab_id, None);
+    assert_eq!(
+        create_tab(&mut session, wt, tab("a"), None, 6),
+        Err(TabRefusal::Tombstoned)
+    );
+
+    let rev = store.revision().await.unwrap();
+    let m = orca_state::DomainMutation::set_typed("workspaceSession", &session).unwrap();
+    let out = reg.persist_with(&store, vec![m]).await.unwrap().unwrap();
+    assert_eq!(
+        out.revision,
+        rev + 1,
+        "catalog and session land in one revision"
+    );
+    let cat = store.read_workspace_catalog().await.unwrap();
+    assert!(cat.folder_workspaces.iter().any(|f| f.id == "f3"));
+    assert_eq!(cat.worktree_meta[wt]["isArchived"], true);
+    let (_, saved) = store.read_workspace_session().await.unwrap();
+    assert!(
+        saved
+            .unwrap()
+            .extra
+            .contains_key("closedTerminalTabTombstonesByTabId")
+    );
+}
