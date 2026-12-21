@@ -3006,6 +3006,8 @@ dependencies = [
  "crypto_secretbox",
  "getrandom 0.4.4",
  "hkdf 0.12.4",
+ "hmac 0.12.1",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "subtle",
