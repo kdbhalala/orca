@@ -1,0 +1,21 @@
+[package]
+name = "orca-mobile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crypto_box = "0.9"
+crypto_secretbox = "0.1"
+aes-gcm = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+serde_json.workspace = true
+thiserror.workspace = true
+subtle = "2.6"
+getrandom = "0.4"
