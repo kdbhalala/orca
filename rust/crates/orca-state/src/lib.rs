@@ -11,6 +11,7 @@ pub mod automation_runs;
 pub mod backup;
 pub mod documents;
 pub mod error;
+pub mod import;
 pub mod loading;
 pub mod parts;
 pub mod paths;
@@ -19,6 +20,7 @@ pub mod schema;
 pub mod store;
 pub mod topology;
 pub mod types;
+pub mod wsl_move;
 
 pub use atomic::{
     AtomicSnapshotWriter, AtomicSnapshotWriterOptions, durable_write_temp_path,

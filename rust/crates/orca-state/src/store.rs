@@ -72,6 +72,7 @@ impl ProfileStateStore {
         let profile_id = profile_id.into();
         validate_profile_id(&profile_id)?;
         let db_path = profile_state_db_file(user_data_path, &profile_id);
+        crate::import::import_legacy_profile(user_data_path, &profile_id).await?;
         Self::open(db_path, profile_id).await
     }
 

@@ -67,7 +67,7 @@ pub struct WriteOutcome {
     pub changed_domains: Vec<String>,
 }
 
-fn now_epoch_ms() -> i64 {
+pub(crate) fn now_epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
