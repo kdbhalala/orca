@@ -20,6 +20,7 @@ pub mod schema;
 pub mod store;
 pub mod topology;
 pub mod types;
+pub mod workspace;
 pub mod wsl_move;
 
 pub use atomic::{
