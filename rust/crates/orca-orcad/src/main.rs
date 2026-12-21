@@ -1,5 +1,6 @@
 //! Headless Orca daemon: `orcad serve`.
 
+mod binary_terminal;
 mod dispatch;
 mod lock;
 mod mobile;
@@ -97,7 +98,10 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
 
     let runtime_id = uuid::Uuid::new_v4().to_string();
     let keys = Arc::new(mobile::load_or_create_keys(&root).map_err(|e| config(&e))?);
-    let store = Arc::new(PairingStore::default());
+    let store = Arc::new(
+        PairingStore::open(root.join(orca_mobile::store::DEVICE_REGISTRY_FILENAME))
+            .map_err(|e| config(&e))?,
+    );
     let dispatcher = dispatch::Orcad::new(runtime_id.clone(), VERSION, state)
         .await
         .with_pairing(store.clone())

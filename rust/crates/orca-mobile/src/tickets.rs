@@ -8,13 +8,27 @@ pub const MAX_PAIRING_TOKEN_LENGTH: usize = 512;
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct Device {
     pub device_id: String,
+    pub name: String,
+    pub scope: String,
     pub parent_device_id: Option<String>,
     pub ticket: bool,
     pub credential_kind: Option<String>,
+    pub device_public_key_b64: Option<String>,
+    pub forked_from: Option<String>,
+    pub ephemeral: bool,
     pub token_hash: Option<String>,
     pub exchange_token_hash: Option<String>,
     pub ticket_first_seen_at: Option<u64>,
     pub credential_revision: u64,
+    pub bearer_retired: bool,
+    pub paired_at: u64,
+    pub last_seen_at: u64,
+}
+
+pub(crate) fn random_token_hex() -> Option<String> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -136,4 +150,37 @@ pub fn promote_exchanged_ticket(row: &Device) -> Result<Device, ExchangeError> {
 
 pub fn is_exchange_sign_in(device: &Device, token: &str) -> bool {
     matches(&device.exchange_token_hash, token)
+}
+
+/// Retires a ticket row once a non-ephemeral device-key fork signs in with its key.
+pub fn plan_forked_ticket_retirement(
+    devices: &[Device],
+    signed_in_device_id: &str,
+    replacement_token_hash: &str,
+) -> Option<Vec<Device>> {
+    let fork = devices
+        .iter()
+        .find(|d| d.device_id == signed_in_device_id)?;
+    if fork.credential_kind.as_deref() != Some("device-key") || fork.ephemeral {
+        return None;
+    }
+    let anchor_id = fork.forked_from.as_deref()?;
+    let ticket = devices.iter().find(|d| d.device_id == anchor_id)?;
+    if !ticket.ticket
+        || ticket.token_hash.is_none()
+        || ticket.parent_device_id.is_some()
+        || ticket.exchange_token_hash.is_some()
+        || !is_within_ticket_window(ticket, fork.paired_at)
+    {
+        return None;
+    }
+    let mut next = devices.to_vec();
+    if let Some(row) = next.iter_mut().find(|d| d.device_id == anchor_id) {
+        row.token_hash = Some(replacement_token_hash.to_owned());
+        row.exchange_token_hash = None;
+        row.ticket = false;
+        row.bearer_retired = true;
+        row.credential_revision += 1;
+    }
+    Some(next)
 }

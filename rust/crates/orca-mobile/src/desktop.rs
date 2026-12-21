@@ -43,7 +43,33 @@ pub struct TokenAuth {
     pub device_token: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClassifiedAuth {
+    Token {
+        device_token: String,
+        client_capabilities: Vec<String>,
+    },
+    DeviceKey {
+        device_id: String,
+        device_proof_b64: String,
+        client_capabilities: Vec<String>,
+    },
+}
+
 const MAX_AUTH_TOKEN: usize = 512;
+const MAX_DEVICE_ID: usize = 128;
+
+fn parse_client_capabilities(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 impl Session {
     /// Direct transport only. Returns the plaintext `e2ee_ready` and the keyed session.
@@ -114,30 +140,73 @@ impl Session {
         self.tx.seal(PayloadKind::Binary, plaintext)
     }
 
-    /// Accepts exactly `{type, v:2, transcriptHashB64, deviceToken[, clientCapabilities]}`.
-    pub fn parse_auth(&self, plaintext: &str) -> Option<TokenAuth> {
+    /// Accepts token or device-key auth matching `classifyE2EEAuth` for direct v2 sockets.
+    pub fn classify_auth(&self, plaintext: &str) -> Option<ClassifiedAuth> {
         let auth: Value = serde_json::from_str(plaintext).ok()?;
         let o = auth.as_object()?;
-        let known = [
-            "type",
-            "v",
-            "transcriptHashB64",
-            "deviceToken",
-            "clientCapabilities",
-        ];
-        let required = ["type", "v", "transcriptHashB64", "deviceToken"];
-        if o.keys().any(|k| !known.contains(&k.as_str()))
-            || required.iter().any(|k| !o.contains_key(*k))
-            || auth["type"] != "e2ee_auth"
+        if auth["type"] != "e2ee_auth"
             || auth["v"] != 2
             || auth["transcriptHashB64"] != self.transcript_hash_b64.as_str()
         {
             return None;
         }
-        let token = auth["deviceToken"].as_str()?;
-        (!token.is_empty() && token.len() <= MAX_AUTH_TOKEN).then(|| TokenAuth {
-            device_token: token.to_owned(),
-        })
+        let client_capabilities = parse_client_capabilities(o.get("clientCapabilities"));
+        let has_token = o.contains_key("deviceToken");
+        let has_key = o.contains_key("deviceId") || o.contains_key("deviceProofB64");
+        if has_token && !has_key {
+            let known = [
+                "type",
+                "v",
+                "transcriptHashB64",
+                "deviceToken",
+                "clientCapabilities",
+            ];
+            if o.keys().any(|k| !known.contains(&k.as_str())) {
+                return None;
+            }
+            let token = auth["deviceToken"].as_str()?;
+            return (!token.is_empty() && token.len() <= MAX_AUTH_TOKEN).then(|| {
+                ClassifiedAuth::Token {
+                    device_token: token.to_owned(),
+                    client_capabilities,
+                }
+            });
+        }
+        if has_key && !has_token {
+            let known = [
+                "type",
+                "v",
+                "transcriptHashB64",
+                "deviceId",
+                "deviceProofB64",
+                "clientCapabilities",
+            ];
+            if o.keys().any(|k| !known.contains(&k.as_str())) {
+                return None;
+            }
+            let device_id = auth["deviceId"].as_str()?;
+            let proof = auth["deviceProofB64"].as_str()?;
+            if device_id.is_empty()
+                || device_id.len() > MAX_DEVICE_ID
+                || !crate::device_key::is_device_proof_b64(proof)
+            {
+                return None;
+            }
+            return Some(ClassifiedAuth::DeviceKey {
+                device_id: device_id.to_owned(),
+                device_proof_b64: proof.to_owned(),
+                client_capabilities,
+            });
+        }
+        None
+    }
+
+    /// Accepts exactly `{type, v:2, transcriptHashB64, deviceToken[, clientCapabilities]}`.
+    pub fn parse_auth(&self, plaintext: &str) -> Option<TokenAuth> {
+        match self.classify_auth(plaintext)? {
+            ClassifiedAuth::Token { device_token, .. } => Some(TokenAuth { device_token }),
+            ClassifiedAuth::DeviceKey { .. } => None,
+        }
     }
 
     pub fn authenticated_message(&self) -> String {

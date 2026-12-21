@@ -2,10 +2,16 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use orca_mobile::{
     desktop::{HostKeys, new_host_keys},
+    device_key::{
+        DeviceKeyLookup as MobileKeyLookup, ProofPurpose, is_device_proof_b64,
+        is_device_public_key_b64, verify_device_proof,
+    },
     pairing::{Offer, Scope, encode_offer},
     store::PairingStore,
 };
-use orca_rpc::{Device, DeviceRegistry, Scope as RpcScope};
+use orca_rpc::{
+    CallContext, Caller, Device, DeviceKeyLookup, DeviceRegistry, RpcError, Scope as RpcScope,
+};
 use serde_json::{Value, json};
 use std::{
     fs, io,
@@ -81,6 +87,122 @@ impl DeviceRegistry for Registry {
             scope: RpcScope::Mobile,
         })
     }
+
+    fn lookup_device_key(&self, device_id: &str) -> Option<DeviceKeyLookup> {
+        Some(match self.0.lookup_device_key(device_id) {
+            MobileKeyLookup::Found {
+                device,
+                device_public_key_b64,
+            } => DeviceKeyLookup::Found {
+                device: Device {
+                    id: device.device_id,
+                    scope: if device.scope == "runtime" {
+                        RpcScope::Runtime {
+                            desktop_control: false,
+                        }
+                    } else {
+                        RpcScope::Mobile
+                    },
+                },
+                device_public_key_b64,
+            },
+            MobileKeyLookup::Unknown => DeviceKeyLookup::Unknown,
+            MobileKeyLookup::NotKeyed => DeviceKeyLookup::NotKeyed,
+            MobileKeyLookup::Refused => DeviceKeyLookup::Refused,
+            MobileKeyLookup::Unavailable => DeviceKeyLookup::Unavailable,
+        })
+    }
+
+    fn on_device_key_authenticated(&self, device_id: &str) {
+        self.0.retire_forked_ticket(device_id, now_ms());
+    }
+}
+
+/// Handles `pairing.registerDeviceKey` matching `registerSocketDeviceKey`.
+pub fn register_device_key(
+    store: Option<&PairingStore>,
+    params: &Value,
+    caller: &Caller,
+    ctx: &CallContext,
+) -> Result<Value, RpcError> {
+    let (Some(store), Caller::Paired(device)) = (store, caller) else {
+        return Err(RpcError::new(
+            "runtime_error",
+            "device_key_registration_unavailable",
+        ));
+    };
+    let Some(transcript_hash) = ctx.transcript_hash_b64.as_deref() else {
+        return Err(RpcError::new(
+            "runtime_error",
+            "device_key_requires_e2ee_v2",
+        ));
+    };
+    let Some(obj) = params.as_object() else {
+        return Err(RpcError::new("invalid_argument", "Invalid params"));
+    };
+    let allowed = [
+        "devicePublicKeyB64",
+        "deviceProofB64",
+        "deviceLabel",
+        "ephemeral",
+    ];
+    if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return Err(RpcError::new("invalid_argument", "Unexpected parameter"));
+    }
+    let pk = obj
+        .get("devicePublicKeyB64")
+        .and_then(Value::as_str)
+        .filter(|k| is_device_public_key_b64(k))
+        .ok_or_else(|| RpcError::new("invalid_argument", "expected a 32-byte Ed25519 key"))?;
+    let proof = obj
+        .get("deviceProofB64")
+        .and_then(Value::as_str)
+        .filter(|s| is_device_proof_b64(s))
+        .ok_or_else(|| RpcError::new("invalid_argument", "expected a 64-byte signature"))?;
+    let label = match obj.get("deviceLabel") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.len() <= 256 => Some(s.as_str()),
+        _ => return Err(RpcError::new("invalid_argument", "Invalid deviceLabel")),
+    };
+    let ephemeral = match obj.get("ephemeral") {
+        None => false,
+        Some(Value::Bool(true)) => true,
+        _ => return Err(RpcError::new("invalid_argument", "Invalid ephemeral")),
+    };
+    if !verify_device_proof(pk, proof, ProofPurpose::Register, transcript_hash) {
+        return Err(RpcError::new("runtime_error", "bad_proof"));
+    }
+    let legacy = store
+        .get_device(&device.id)
+        .ok_or_else(|| RpcError::new("unauthorized", "unauthorized"))?;
+    let refresh = legacy.scope == "mobile"
+        && legacy.credential_kind.as_deref() == Some("device-key")
+        && legacy.parent_device_id.is_none()
+        && !legacy.ephemeral;
+    if refresh && legacy.device_public_key_b64.as_deref() != Some(pk) {
+        return Err(RpcError::new("runtime_error", "bad_proof"));
+    }
+    let entry = if refresh {
+        legacy
+    } else {
+        store
+            .fork_device_key(
+                &device.id,
+                uuid::Uuid::new_v4().to_string(),
+                pk,
+                label,
+                now_ms(),
+                ephemeral,
+            )
+            .map_err(|e| RpcError::new("runtime_error", e.code()))?
+    };
+    if entry.scope == "mobile" {
+        store.refresh_device_label(&entry.device_id, label);
+    }
+    Ok(json!({
+        "deviceId": entry.device_id,
+        "credentialRevision": entry.credential_revision,
+    }))
 }
 
 pub struct MintedOffer {
@@ -95,7 +217,7 @@ pub fn mint_offer(
     endpoint: &str,
 ) -> Result<MintedOffer, String> {
     let (device_id, token) = store
-        .mint_ticket(uuid::Uuid::new_v4().to_string())
+        .mint_ticket_at(uuid::Uuid::new_v4().to_string(), now_ms())
         .ok_or("random source unavailable")?;
     let offer = Offer {
         v: orca_mobile::pairing::OFFER_VERSION,

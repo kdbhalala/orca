@@ -72,6 +72,48 @@ impl RpcError {
         }
     }
 }
+#[derive(Clone, Debug, Default)]
+pub struct CallContext {
+    pub transcript_hash_b64: Option<String>,
+    pub is_token_auth: bool,
+    pub client_capabilities: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct BinarySink {
+    channel: u32,
+    tx: mpsc::Sender<Vec<u8>>,
+}
+
+impl BinarySink {
+    pub fn new(channel: u32, tx: mpsc::Sender<Vec<u8>>) -> Self {
+        Self { channel, tx }
+    }
+
+    pub fn channel(&self) -> u32 {
+        self.channel
+    }
+
+    /// Wraps `payload` in a `0x6d` Data channel frame and queues it for sealing.
+    pub fn send(&self, payload: &[u8]) -> bool {
+        let Some(frame) = orca_mobile::channels::wrap_outbound(self.channel, payload) else {
+            return false;
+        };
+        self.tx.try_send(frame).is_ok()
+    }
+}
+
+pub enum DeviceKeyLookup {
+    Found {
+        device: Device,
+        device_public_key_b64: String,
+    },
+    Unknown,
+    NotKeyed,
+    Refused,
+    Unavailable,
+}
+
 pub trait Dispatch: Send + Sync + 'static {
     fn call(
         &self,
@@ -79,6 +121,16 @@ pub trait Dispatch: Send + Sync + 'static {
         params: Value,
         caller: Caller,
     ) -> impl Future<Output = Result<Value, RpcError>> + Send;
+    /// Same as `call` with per-connection E2EE context (transcript hash, auth kind, capabilities).
+    fn call_with_context(
+        &self,
+        method: &str,
+        params: Value,
+        caller: Caller,
+        _ctx: CallContext,
+    ) -> impl Future<Output = Result<Value, RpcError>> + Send {
+        self.call(method, params, caller)
+    }
     /// Subscribe to a streaming RPC method over WebSocket.
     /// Closing the returned receiver signals cancellation/disconnect to the producer.
     fn subscribe(
@@ -97,7 +149,21 @@ pub trait Dispatch: Send + Sync + 'static {
             ))
         }
     }
-    /// Called when a WebSocket connection closes so handlers can release any owned subscriptions.
+    /// Subscribe with an optional binary channel sink when the request named `binaryChannel`.
+    fn subscribe_with_binary(
+        &self,
+        method: &str,
+        params: Value,
+        caller: Caller,
+        connection_id: &str,
+        request_id: &str,
+        _binary: Option<BinarySink>,
+    ) -> impl Future<Output = Result<mpsc::Receiver<Value>, RpcError>> + Send {
+        self.subscribe(method, params, caller, connection_id, request_id)
+    }
+    /// Called with an authenticated inbound binary payload routed to `connection_id`.
+    fn on_binary(&self, _connection_id: &str, _payload: &[u8]) {}
+    /// Called when a WebSocket connection or binary channel closes so handlers release subscriptions.
     fn on_connection_closed(&self, _connection_id: &str) {}
     /// T17 must authorize the target resource for each share rule.
     fn allow_share(&self, _device: &Device, _rule: &str, _method: &str, _params: &Value) -> bool {
@@ -107,6 +173,12 @@ pub trait Dispatch: Send + Sync + 'static {
 // TODO(T06): SQLite implementation preserving unreadable credentials.
 pub trait DeviceRegistry: Send + Sync {
     fn authenticate(&self, token: &str) -> Option<Device>;
+    /// Returns `None` when this host does not accept device-key authentication (`bad_auth`).
+    fn lookup_device_key(&self, _device_id: &str) -> Option<DeviceKeyLookup> {
+        None
+    }
+    /// Called after a valid device-key authentication succeeds (e.g. to retire a forked ticket).
+    fn on_device_key_authenticated(&self, _device_id: &str) {}
 }
 #[derive(Default)]
 pub struct MemoryRegistry(RwLock<HashMap<[u8; 32], Device>>);
@@ -230,6 +302,31 @@ impl<D: Dispatch> State<D> {
         connection_id: &str,
         e2ee: bool,
     ) -> DispatchOutcome {
+        self.request_ws_ext(
+            bytes,
+            binding,
+            None,
+            CallContext::default(),
+            None,
+            out,
+            connection_id,
+            e2ee,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn request_ws_ext(
+        &self,
+        bytes: &[u8],
+        binding: Option<&mut Option<String>>,
+        pre_auth: Option<&Device>,
+        call_ctx: CallContext,
+        binary_sink: Option<BinarySink>,
+        out: &mpsc::Sender<String>,
+        connection_id: &str,
+        e2ee: bool,
+    ) -> DispatchOutcome {
         let parsed = serde_json::from_slice::<Value>(bytes);
         let v = parsed.as_ref().unwrap_or(&Value::Null);
         let id = field(v, "id").unwrap_or("unknown");
@@ -239,17 +336,33 @@ impl<D: Dispatch> State<D> {
                 Err(RpcError::new("bad_request", "Invalid JSON request")),
             ));
         }
-        match self.admit(v, binding, out, connection_id, e2ee).await {
+        match self
+            .admit(
+                v,
+                binding,
+                pre_auth,
+                call_ctx,
+                binary_sink,
+                out,
+                connection_id,
+                e2ee,
+            )
+            .await
+        {
             Ok(DispatchOutcome::Stream { id, rx }) => DispatchOutcome::Stream { id, rx },
             Ok(DispatchOutcome::Reply(line)) => DispatchOutcome::Reply(line),
             Err(e) => DispatchOutcome::Reply(self.finalize_reply(id, Err(e))),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn admit(
         &self,
         v: &Value,
         binding: Option<&mut Option<String>>,
+        pre_auth: Option<&Device>,
+        call_ctx: CallContext,
+        binary_sink: Option<BinarySink>,
         out: &mpsc::Sender<String>,
         connection_id: &str,
         e2ee: bool,
@@ -259,7 +372,15 @@ impl<D: Dispatch> State<D> {
         let method =
             field(v, "method").ok_or_else(|| RpcError::new("bad_request", "Missing RPC method"))?;
         let ws = binding.is_some();
-        let caller = if let Some(bound) = binding {
+        let caller = if let Some(device) = pre_auth {
+            if let Some(bound) = binding {
+                if bound.as_ref().is_some_and(|b| b != &device.id) {
+                    return Err(RpcError::new("unauthorized", "Device token mismatch"));
+                }
+                *bound = Some(device.id.clone());
+            }
+            Caller::Paired(device.clone())
+        } else if let Some(bound) = binding {
             let t = field(v, "deviceToken")
                 .ok_or_else(|| RpcError::new("unauthorized", "Missing device token"))?;
             let device = self
@@ -285,6 +406,12 @@ impl<D: Dispatch> State<D> {
             }
             Caller::LocalCli
         };
+        if v.get(orca_mobile::channels::REQUEST_FIELD).is_some() && binary_sink.is_none() {
+            return Err(RpcError::new(
+                "bad_request",
+                "Binary channels are not available on this connection.",
+            ));
+        }
         let rule = RULES
             .binary_search_by_key(&method, |r| r.0)
             .ok()
@@ -326,7 +453,7 @@ impl<D: Dispatch> State<D> {
         if is_stream {
             let rx = self
                 .dispatch
-                .subscribe(method, p.clone(), caller, connection_id, id)
+                .subscribe_with_binary(method, p.clone(), caller, connection_id, id, binary_sink)
                 .await?;
             return Ok(DispatchOutcome::Stream {
                 id: id.to_owned(),
@@ -367,7 +494,9 @@ impl<D: Dispatch> State<D> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let call = self.dispatch.call(method, p.clone(), caller);
+        let call = self
+            .dispatch
+            .call_with_context(method, p.clone(), caller, call_ctx);
         tokio::pin!(call);
         let result = loop {
             tokio::select! {

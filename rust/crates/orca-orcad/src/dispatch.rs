@@ -5,9 +5,16 @@ use orca_core::models::{
 };
 use orca_daemon::{Error as DaemonError, Frame, Registry, SessionId};
 use orca_methods::{Deps, MethodRouter, WorkspaceCatalog};
-use orca_mobile::store::PairingStore;
+use orca_mobile::{
+    channels::CAPABILITY as BINARY_CHANNELS_CAPABILITY,
+    device_key::{
+        DEVICE_KEY_CAPABILITY, DEVICE_KEY_EPHEMERAL_CAPABILITY, DEVICE_LABEL_REFRESH_CAPABILITY,
+        E2EE_V2_AES256GCM_CAPABILITY, E2EE_V2_TOKEN_CAPABILITIES_CAPABILITY,
+    },
+    store::PairingStore,
+};
 use orca_pty::{PtyEnvOptions, PtyOptions, ShellRequest, StartupDelivery};
-use orca_rpc::{Caller, Dispatch, RpcError, STREAM_QUEUE_CAPACITY};
+use orca_rpc::{BinarySink, CallContext, Caller, Dispatch, RpcError, STREAM_QUEUE_CAPACITY};
 use orca_state::ProfileStateStore;
 use orca_terminal::OscEvent;
 use serde_json::{Value, json};
@@ -16,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -40,7 +47,9 @@ pub struct Orcad {
     wrapper_dir: Option<PathBuf>,
     modes: Arc<Mutex<HashMap<SessionId, String>>>,
     subscriptions: Arc<Mutex<HashMap<String, ActiveSubscription>>>,
+    binary_streams: Arc<Mutex<HashMap<String, (u32, SessionId)>>>,
     next_sub_seq: AtomicU64,
+    next_stream_id: AtomicU32,
     pairing: Option<Arc<PairingStore>>,
 }
 
@@ -70,7 +79,9 @@ impl Orcad {
             wrapper_dir: None,
             modes: Arc::default(),
             subscriptions: Arc::default(),
+            binary_streams: Arc::default(),
             next_sub_seq: AtomicU64::new(1),
+            next_stream_id: AtomicU32::new(1),
             pairing: None,
         }
     }
@@ -355,8 +366,10 @@ impl Orcad {
         p: &Value,
         connection_id: &str,
         request_id: &str,
+        binary: Option<BinarySink>,
     ) -> Result<mpsc::Receiver<Value>, RpcError> {
         let id = parse_handle(p)?;
+        let use_binary = p["capabilities"]["terminalBinaryStream"] == 1 && binary.is_some();
         let mut attachment = self
             .sessions
             .attach(id, Some(SCROLLBACK))
@@ -369,28 +382,53 @@ impl Orcad {
         let mut cancel_rx = self.track_subscription(sub_id.clone(), connection_id, request_id);
         let (tx, rx) = mpsc::channel(STREAM_QUEUE_CAPACITY);
         let mode = current_mode(&self.modes, id);
+        let subs = self.subscriptions.clone();
+        let modes = self.modes.clone();
+        let bin_streams = self.binary_streams.clone();
+        let owner_conn = connection_id.to_owned();
+        let owner_req = request_id.to_owned();
+        if use_binary && let Some(sink) = binary {
+            let stream_id = self.next_stream_id.fetch_add(1, Ordering::Relaxed);
+            if let Ok(mut map) = bin_streams.lock() {
+                map.insert(owner_conn.clone(), (stream_id, id));
+            }
+            crate::binary_terminal::spawn(crate::binary_terminal::BinaryStreamArgs {
+                attachment,
+                sink,
+                stream_id,
+                session_id: id,
+                initial_mode: mode,
+                modes,
+                bin_streams,
+                sub_id,
+                owner_conn,
+                owner_req,
+                cancel_rx,
+                tx,
+                release_sub: move |sid: &str, conn: &str, req: &str| {
+                    if let Ok(mut map) = subs.lock()
+                        && map
+                            .get(sid)
+                            .is_some_and(|e| e.connection_id == conn && e.request_id == req)
+                    {
+                        map.remove(sid);
+                    }
+                },
+            });
+            return Ok(rx);
+        }
         let lines: Vec<String> = attachment
             .snapshot
             .snapshot_ansi
             .lines()
             .map(str::to_owned)
             .collect();
-        let snapshot_frame = json!({
-            "type": "scrollback",
-            "lines": lines,
-            "truncated": false,
+        let _ = tx.try_send(json!({
+            "type": "scrollback", "lines": lines, "truncated": false,
             "serialized": attachment.snapshot.snapshot_ansi,
-            "cols": attachment.snapshot.cols,
-            "rows": attachment.snapshot.rows,
-            "displayMode": mode,
-            "seq": 0,
-        });
-        let _ = tx.try_send(snapshot_frame);
-
-        let subs = self.subscriptions.clone();
-        let modes = self.modes.clone();
-        let owner_conn = connection_id.to_owned();
-        let owner_req = request_id.to_owned();
+            "cols": attachment.snapshot.cols, "rows": attachment.snapshot.rows,
+            "displayMode": mode, "seq": 0,
+        }));
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -406,10 +444,7 @@ impl Orcad {
                         Ok(Some(Frame::Resized { cols, rows })) => {
                             let mode = current_mode(&modes, id);
                             if tx.try_send(json!({
-                                "type": "fit-override-changed",
-                                "mode": mode,
-                                "cols": cols,
-                                "rows": rows,
+                                "type": "fit-override-changed", "mode": mode, "cols": cols, "rows": rows,
                             })).is_err() {
                                 break;
                             }
@@ -577,6 +612,17 @@ fn not_found(method: &str) -> RpcError {
 
 impl Dispatch for Orcad {
     async fn call(&self, method: &str, params: Value, caller: Caller) -> Result<Value, RpcError> {
+        self.call_with_context(method, params, caller, CallContext::default())
+            .await
+    }
+
+    async fn call_with_context(
+        &self,
+        method: &str,
+        params: Value,
+        caller: Caller,
+        ctx: CallContext,
+    ) -> Result<Value, RpcError> {
         match method {
             "status.get" if params["probe"] == true => {
                 Ok(json!({"runtimeId": self.runtime_id, "graphStatus": "ready"}))
@@ -587,7 +633,15 @@ impl Dispatch for Orcad {
                 "graphStatus": "ready",
                 "appVersion": self.version,
                 "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": ["pairing.ticket-exchange.v1"]
+                "capabilities": [
+                    "pairing.ticket-exchange.v1",
+                    BINARY_CHANNELS_CAPABILITY,
+                    DEVICE_KEY_CAPABILITY,
+                    DEVICE_KEY_EPHEMERAL_CAPABILITY,
+                    DEVICE_LABEL_REFRESH_CAPABILITY,
+                    E2EE_V2_TOKEN_CAPABILITIES_CAPABILITY,
+                    E2EE_V2_AES256GCM_CAPABILITY,
+                ]
             })),
             "host.platform" => to_value(&HostPlatformResult {
                 platform: match std::env::consts::OS {
@@ -597,7 +651,15 @@ impl Dispatch for Orcad {
                 }
                 .into(),
             }),
-            "pairing.exchangeTicket" => self.exchange_ticket(&params, &caller),
+            "pairing.exchangeTicket" => {
+                if !ctx.is_token_auth {
+                    return Err(RpcError::new("unauthorized", "unauthorized"));
+                }
+                self.exchange_ticket(&params, &caller)
+            }
+            "pairing.registerDeviceKey" => {
+                crate::mobile::register_device_key(self.pairing.as_deref(), &params, &caller, &ctx)
+            }
             "runtime.clientEvents.unsubscribe" => {
                 Ok(json!({"unsubscribed": self.remove_subscription(&params)}))
             }
@@ -612,13 +674,26 @@ impl Dispatch for Orcad {
         &self,
         method: &str,
         params: Value,
-        _caller: Caller,
+        caller: Caller,
         connection_id: &str,
         request_id: &str,
     ) -> Result<mpsc::Receiver<Value>, RpcError> {
+        self.subscribe_with_binary(method, params, caller, connection_id, request_id, None)
+            .await
+    }
+
+    async fn subscribe_with_binary(
+        &self,
+        method: &str,
+        params: Value,
+        _caller: Caller,
+        connection_id: &str,
+        request_id: &str,
+        binary: Option<BinarySink>,
+    ) -> Result<mpsc::Receiver<Value>, RpcError> {
         match method {
             "terminal.subscribe" => {
-                self.subscribe_terminal(&params, connection_id, request_id)
+                self.subscribe_terminal(&params, connection_id, request_id, binary)
                     .await
             }
             "runtime.clientEvents.subscribe" => {
@@ -632,7 +707,19 @@ impl Dispatch for Orcad {
         }
     }
 
+    fn on_binary(&self, connection_id: &str, payload: &[u8]) {
+        crate::binary_terminal::handle_input(
+            &self.binary_streams,
+            &self.sessions,
+            connection_id,
+            payload,
+        );
+    }
+
     fn on_connection_closed(&self, connection_id: &str) {
+        if let Ok(mut map) = self.binary_streams.lock() {
+            map.remove(connection_id);
+        }
         if let Ok(mut subs) = self.subscriptions.lock() {
             let keys: Vec<String> = subs
                 .iter()

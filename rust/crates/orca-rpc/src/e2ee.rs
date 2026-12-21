@@ -1,10 +1,15 @@
-//! Direct-socket E2EE v2 transport: hello/ready, token auth, then sealed RPC text frames.
+//! Direct-socket E2EE v2 transport: hello/ready, token or device-key auth, sealed RPC and binary channels.
 use super::*;
 use futures_util::{
     SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
-use orca_mobile::desktop::{HostKeys, Session, error_message};
+use orca_mobile::{
+    channels::{self, BinaryChannels, OpenError, Routed},
+    desktop::{ClassifiedAuth, HostKeys, Session, error_message},
+    device_key::{ProofPurpose, verify_device_proof},
+};
+use std::sync::Mutex;
 use tokio::{
     net::TcpStream,
     task::JoinSet,
@@ -35,14 +40,24 @@ async fn send_sealed(sink: &mut Sink, session: &mut Session, plaintext: &str) ->
     }
 }
 
-/// Returns the authenticated device token, or `None` after closing the exchange.
+fn error_message_with_device(code: &str, device_id: &str) -> String {
+    json!({"type": "e2ee_error", "error": {"code": code, "deviceId": device_id}}).to_string()
+}
+
+struct AuthenticatedSession {
+    session: Session,
+    device: Device,
+    client_capabilities: Vec<String>,
+    is_token_auth: bool,
+}
+
 async fn handshake<D: Dispatch>(
     sink: &mut Sink,
     source: &mut Source,
     state: &State<D>,
     host: &HostKeys,
     hello: &str,
-) -> Option<(Session, String, String)> {
+) -> Option<AuthenticatedSession> {
     let hello: Value = serde_json::from_str(hello).ok()?;
     let (ready, mut session) = Session::accept_hello(&hello, host)?;
     if !send(sink, Message::text(ready.to_string())).await {
@@ -53,42 +68,189 @@ async fn handshake<D: Dispatch>(
     else {
         return None;
     };
-    let token = session
-        .open_text(frame.as_str())
-        .and_then(|plain| session.parse_auth(&plain))
-        .map(|a| a.device_token);
-    let Some(token) = token else {
+    let Some(plain) = session.open_text(frame.as_str()) else {
         send_sealed(sink, &mut session, &error_message("bad_auth")).await;
         return None;
     };
-    match state.devices.authenticate(&token) {
-        Some(device) if device.scope == Scope::Mobile => {
+    let Some(auth) = session.classify_auth(&plain) else {
+        send_sealed(sink, &mut session, &error_message("bad_auth")).await;
+        return None;
+    };
+    match auth {
+        ClassifiedAuth::Token {
+            device_token,
+            client_capabilities,
+        } => match state.devices.authenticate(&device_token) {
+            Some(device) if device.scope == Scope::Mobile => {
+                let reply = session.authenticated_message();
+                send_sealed(sink, &mut session, &reply)
+                    .await
+                    .then_some(())?;
+                Some(AuthenticatedSession {
+                    session,
+                    device,
+                    client_capabilities,
+                    is_token_auth: true,
+                })
+            }
+            _ => {
+                send_sealed(sink, &mut session, &error_message("unauthorized")).await;
+                None
+            }
+        },
+        ClassifiedAuth::DeviceKey {
+            device_id,
+            device_proof_b64,
+            client_capabilities,
+        } => {
+            let Some(lookup) = state.devices.lookup_device_key(&device_id) else {
+                send_sealed(sink, &mut session, &error_message("bad_auth")).await;
+                return None;
+            };
+            let (device, pk_b64) = match lookup {
+                DeviceKeyLookup::Found {
+                    device,
+                    device_public_key_b64,
+                } => (device, device_public_key_b64),
+                DeviceKeyLookup::Unknown => {
+                    send_sealed(
+                        sink,
+                        &mut session,
+                        &error_message_with_device("device_revoked", &device_id),
+                    )
+                    .await;
+                    return None;
+                }
+                DeviceKeyLookup::NotKeyed => {
+                    send_sealed(sink, &mut session, &error_message("bad_auth")).await;
+                    return None;
+                }
+                DeviceKeyLookup::Refused => {
+                    send_sealed(sink, &mut session, &error_message("unauthorized")).await;
+                    return None;
+                }
+                DeviceKeyLookup::Unavailable => {
+                    send_sealed(sink, &mut session, &error_message("registry_unavailable")).await;
+                    return None;
+                }
+            };
+            if device.scope != Scope::Mobile {
+                send_sealed(sink, &mut session, &error_message("unauthorized")).await;
+                return None;
+            }
+            if !verify_device_proof(
+                &pk_b64,
+                &device_proof_b64,
+                ProofPurpose::Auth,
+                &session.transcript_hash_b64,
+            ) {
+                send_sealed(sink, &mut session, &error_message("bad_proof")).await;
+                return None;
+            }
+            state.devices.on_device_key_authenticated(&device.id);
             let reply = session.authenticated_message();
             send_sealed(sink, &mut session, &reply)
                 .await
                 .then_some(())?;
-            Some((session, token, device.id))
-        }
-        _ => {
-            send_sealed(sink, &mut session, &error_message("unauthorized")).await;
-            None
+            Some(AuthenticatedSession {
+                session,
+                device,
+                client_capabilities,
+                is_token_auth: false,
+            })
         }
     }
 }
 
-fn with_token(text: &str, token: &str) -> Vec<u8> {
-    match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(mut map)) => {
-            if map
-                .get("deviceToken")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-            {
-                map.insert("deviceToken".into(), json!(token));
-            }
-            Value::Object(map).to_string().into_bytes()
+struct ChannelGuard<D: Dispatch> {
+    state: Arc<State<D>>,
+    channels: Arc<Mutex<BinaryChannels>>,
+    socket_conn_id: String,
+    channel: u32,
+}
+
+impl<D: Dispatch> Drop for ChannelGuard<D> {
+    fn drop(&mut self) {
+        let closed = self
+            .channels
+            .lock()
+            .ok()
+            .and_then(|mut c| c.close(&self.socket_conn_id, self.channel));
+        if let Some(ch_conn_id) = closed {
+            self.state.dispatch.on_connection_closed(&ch_conn_id);
         }
-        _ => text.as_bytes().to_vec(),
+    }
+}
+
+enum ChannelRequest<D: Dispatch> {
+    None,
+    Opened {
+        conn_id: String,
+        sink: BinarySink,
+        guard: Option<ChannelGuard<D>>,
+    },
+    Error(String, String),
+}
+
+fn prepare_channel<D: Dispatch>(
+    plain: &str,
+    client_capabilities: &[String],
+    state: &Arc<State<D>>,
+    channels: &Arc<Mutex<BinaryChannels>>,
+    socket_conn_id: &str,
+    bin_tx: &mpsc::Sender<Vec<u8>>,
+) -> ChannelRequest<D> {
+    let Ok(v) = serde_json::from_str::<Value>(plain) else {
+        return ChannelRequest::None;
+    };
+    let Some(raw) = v.get(channels::REQUEST_FIELD) else {
+        return ChannelRequest::None;
+    };
+    let id = field(&v, "id").unwrap_or("unknown").to_owned();
+    if !client_capabilities
+        .iter()
+        .any(|c| c == channels::CAPABILITY)
+    {
+        return ChannelRequest::Error(
+            id,
+            "Binary channels are not available on this connection.".into(),
+        );
+    }
+    let Some(ch) = raw
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n > 0)
+    else {
+        return ChannelRequest::Error(
+            id,
+            "Binary channel must be an integer from 1 to 2^32-1.".into(),
+        );
+    };
+    let opened = {
+        let Ok(mut map) = channels.lock() else {
+            return ChannelRequest::Error(id, "Binary channels unavailable.".into());
+        };
+        map.open(socket_conn_id, ch)
+    };
+    match opened {
+        Ok(opened) => ChannelRequest::Opened {
+            conn_id: opened.connection_id,
+            sink: BinarySink::new(ch, bin_tx.clone()),
+            guard: opened.opener.then(|| ChannelGuard {
+                state: state.clone(),
+                channels: channels.clone(),
+                socket_conn_id: socket_conn_id.to_owned(),
+                channel: ch,
+            }),
+        },
+        Err(OpenError::TooMany) => ChannelRequest::Error(
+            id,
+            "Too many binary channels are open on this connection.".into(),
+        ),
+        Err(OpenError::InvalidChannel) => ChannelRequest::Error(
+            id,
+            "Binary channel must be an integer from 1 to 2^32-1.".into(),
+        ),
     }
 }
 
@@ -100,13 +262,20 @@ pub(crate) async fn run<D: Dispatch>(
     hello: String,
     conn_id: String,
 ) {
-    let Some((mut session, token, device_id)) =
-        handshake(&mut sink, &mut source, &state, &host, &hello).await
-    else {
+    let Some(auth) = handshake(&mut sink, &mut source, &state, &host, &hello).await else {
         return;
     };
-    let mut bound = Some(device_id);
+    let AuthenticatedSession {
+        mut session,
+        device,
+        client_capabilities,
+        is_token_auth,
+    } = auth;
+    let transcript_hash_b64 = session.transcript_hash_b64.clone();
+    let mut bound = Some(device.id.clone());
+    let channels = Arc::new(Mutex::new(BinaryChannels::default()));
     let (tx, mut rx) = mpsc::channel::<String>(STREAM_QUEUE_CAPACITY);
+    let (bin_tx, mut bin_rx) = mpsc::channel::<Vec<u8>>(STREAM_QUEUE_CAPACITY);
     let mut streams = JoinSet::new();
     let mut last = Instant::now();
     let tick = Duration::from_secs(15);
@@ -122,26 +291,91 @@ pub(crate) async fn run<D: Dispatch>(
                 Some(frame) => Message::text(frame),
                 None => break,
             },
+            Some(payload) = bin_rx.recv() => match session.seal_binary(&payload) {
+                Some(frame) => Message::Binary(frame.into()),
+                None => break,
+            },
             frame = source.next() => {
                 last = Instant::now();
                 match frame {
                     Some(Ok(Message::Text(text))) => {
                         let Some(plain) = session.open_text(text.as_str()) else { break };
                         while streams.try_join_next().is_some() {}
-                        let request = with_token(&plain, &token);
-                        match state.request_ws(&request, Some(&mut bound), &tx, &conn_id, true).await {
+                        let (req_conn_id, binary_sink, guard) = match prepare_channel(
+                            &plain,
+                            &client_capabilities,
+                            &state,
+                            &channels,
+                            &conn_id,
+                            &bin_tx,
+                        ) {
+                            ChannelRequest::None => (conn_id.clone(), None, None),
+                            ChannelRequest::Opened { conn_id, sink, guard } => {
+                                (conn_id, Some(sink), guard)
+                            }
+                            ChannelRequest::Error(req_id, message) => {
+                                let reply = error(&req_id, &state.id, RpcError::new("bad_request", message)).to_string();
+                                if tx.try_send(reply).is_err() { break; }
+                                continue;
+                            }
+                        };
+                        let ctx = CallContext {
+                            transcript_hash_b64: Some(transcript_hash_b64.clone()),
+                            is_token_auth,
+                            client_capabilities: client_capabilities.clone(),
+                        };
+                        match state
+                            .request_ws_ext(
+                                plain.as_bytes(),
+                                Some(&mut bound),
+                                Some(&device),
+                                ctx,
+                                binary_sink,
+                                &tx,
+                                &req_conn_id,
+                                true,
+                            )
+                            .await
+                        {
                             DispatchOutcome::Reply(reply) => {
+                                drop(guard);
                                 if tx.try_send(reply).is_err() { break; }
                             }
                             DispatchOutcome::Stream { id, rx: stream_rx } => {
-                                streams.spawn(ws::pump_stream(id, state.id.clone(), stream_rx, tx.clone()));
+                                let runtime_id = state.id.clone();
+                                let tx = tx.clone();
+                                streams.spawn(async move {
+                                    let _guard = guard;
+                                    ws::pump_stream(id, runtime_id, stream_rx, tx).await;
+                                });
                             }
                         }
                         continue;
                     }
-                    // ponytail: no binary stream producer in orcad yet; frames must still authenticate.
                     Some(Ok(Message::Binary(bytes))) => {
-                        if session.open_binary(&bytes).is_none() { break; }
+                        let Some(plain) = session.open_binary(&bytes) else { break };
+                        let closed = {
+                            let Ok(mut map) = channels.lock() else { break };
+                            match map.route(&conn_id, &plain) {
+                                Routed::NotChannel => {
+                                    drop(map);
+                                    state.dispatch.on_binary(&conn_id, &plain);
+                                    None
+                                }
+                                Routed::Deliver { connection_id, payload } => {
+                                    let owned_id = connection_id.to_owned();
+                                    let owned_payload = payload.to_vec();
+                                    drop(map);
+                                    state.dispatch.on_binary(&owned_id, &owned_payload);
+                                    None
+                                }
+                                Routed::Closed { connection_id } => Some(connection_id),
+                                Routed::Dropped => None,
+                            }
+                        };
+                        if let Some(ch_conn_id) = closed {
+                            state.dispatch.on_connection_closed(&ch_conn_id);
+                        }
                         continue;
                     }
                     Some(Ok(Message::Ping(b))) => Message::Pong(b),
@@ -155,5 +389,12 @@ pub(crate) async fn run<D: Dispatch>(
         }
     }
     streams.abort_all();
+    let closed_channels = channels
+        .lock()
+        .map(|mut map| map.close_socket(&conn_id))
+        .unwrap_or_default();
+    for ch_conn_id in closed_channels {
+        state.dispatch.on_connection_closed(&ch_conn_id);
+    }
     state.dispatch.on_connection_closed(&conn_id);
 }
