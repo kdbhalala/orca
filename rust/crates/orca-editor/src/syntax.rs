@@ -94,6 +94,9 @@ pub fn parse(ext: &str, source: impl Into<Rope>, mut old: Option<Syntax>) -> Opt
 impl Syntax {
     /// Moves the tree onto `source`, so old colors stay in place until the next parse.
     pub fn shift(&mut self, source: Rope) {
+        if self.source.is_instance(&source) {
+            return;
+        }
         let a = &self.source;
         let start = common(a, &source, false);
         let limit = a.len_bytes().min(source.len_bytes()) - start;
@@ -166,6 +169,12 @@ impl Syntax {
         }
     }
 
+    /// One palette index per UTF-8 byte for a zero-based, half-open range of lines.
+    pub fn line_colors(&self, lines: Range<usize>) -> Vec<u8> {
+        let at = |line: usize| self.source.line_to_byte(line.min(self.source.len_lines()));
+        self.colors(at(lines.start)..at(lines.end))
+    }
+
     /// Capture styles indexed by document byte, clipped to the requested lines.
     pub fn colors(&self, range: Range<usize>) -> Vec<u8> {
         let mut out = vec![0; range.len()];
@@ -227,6 +236,23 @@ impl Syntax {
         }
         out
     }
+}
+
+pub fn palette(theme: &orca_ui::OrcaTheme) -> [gpui::Hsla; 8] {
+    let colors = if theme.is_dark() {
+        [
+            0x6a9955, 0xce9178, 0x569cd6, 0xb5cea8, 0x4ec9b0, 0xdcdcaa, 0x9cdcfe,
+        ]
+    } else {
+        [
+            0x008000, 0xa31515, 0x0000ff, 0x098658, 0x267f99, 0x795e26, 0x001080,
+        ]
+    };
+    let mut palette = [theme.foreground(); 8];
+    for (slot, color) in palette[1..].iter_mut().zip(colors) {
+        *slot = gpui::rgb(color).into();
+    }
+    palette
 }
 
 struct Grammar {
@@ -359,7 +385,13 @@ fn grammar(ext: &str, source: &Rope) -> Option<&'static Grammar> {
         ),
         "dockerfile" => cached!(
             tree_sitter_dockerfile_updated::language(),
-            r#"(comment) @comment (image_name) @string ["FROM" "RUN" "COPY" "CMD" "WORKDIR" "ENV" "ARG" "EXPOSE"] @keyword"#
+            // The Dockerfile crate ships its query without a Rust constant.
+            r#"(comment) @comment
+            [(double_quoted_string) (single_quoted_string) (json_string) (heredoc_line)] @string
+            [(heredoc_marker) (heredoc_end) "FROM" "AS" "RUN" "CMD" "LABEL" "EXPOSE"
+             "ENV" "ADD" "COPY" "ENTRYPOINT" "VOLUME" "USER" "WORKDIR" "ARG" "ONBUILD"
+             "STOPSIGNAL" "HEALTHCHECK" "SHELL" "MAINTAINER" "CROSS_BUILD"] @keyword
+            ((variable) @constant (#match? @constant "^[A-Z][A-Z_0-9]*$"))"#
         ),
         "gitignore" => None,
         _ => {
@@ -390,6 +422,10 @@ fn language_colors() {
     let mut bad = Vec::new();
     for (ext, text, expected) in [
         ("rs", "fn f() {}", 3),
+        ("rs", "let n = 12;", 4),
+        ("rs", "fn test() {}", 6),
+        ("md", "**bold**", 2),
+        ("html", "<style>/* sample */</style>", 1),
         ("js", "const x=1", 3),
         ("ts", "const x:number=1", 3),
         ("tsx", "const x=<a/>", 3),
@@ -417,7 +453,7 @@ fn language_colors() {
         ("md", "~~~rust\nfn f(){}\n~~~\n", 6),
     ] {
         let colors = parse(ext, Rope::from_str(text), None)
-            .map(|s| s.colors(0..text.len()))
+            .map(|s| s.line_colors(0..s.source.len_lines()))
             .unwrap_or_default();
         if !colors.contains(&expected) {
             bad.push((ext, colors));

@@ -78,19 +78,7 @@ impl Editor {
         if bytes.is_empty() {
             return Vec::new();
         }
-        let colors = if theme.is_dark() {
-            [
-                0x6a9955, 0xce9178, 0x569cd6, 0xb5cea8, 0x4ec9b0, 0xdcdcaa, 0x9cdcfe,
-            ]
-        } else {
-            [
-                0x008000, 0xa31515, 0x0000ff, 0x098658, 0x267f99, 0x795e26, 0x001080,
-            ]
-        };
-        let mut palette = [theme.foreground(); 8];
-        for (slot, color) in palette[1..].iter_mut().zip(colors) {
-            *slot = gpui::rgb(color).into();
-        }
+        let palette = syntax::palette(theme);
         let mut style = self
             .syntax
             .as_ref()
