@@ -880,6 +880,40 @@ async fn tab_bar_new_and_agent(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result
     .await?;
     gate.wait_term_contains("GOLDEN_STUB_AGENT_READY", WAIT_TIMEOUT, cx)
         .await?;
+
+    // Close the active Claude tab (confirm Stop since agent is running) and prove neighbour
+    // terminal stays live (not frozen hidden) by running a fresh command in it.
+    gate.click("pill-close-Claude", cx).await?;
+    gate.wait_for(
+        "close confirmation shown for running agent tab",
+        |_| orca_workbench::gate_bounds::get("confirm-accept").is_some(),
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.click("confirm-accept", cx).await?;
+    gate.wait_for(
+        "Claude tab closed leaving 2 shell tabs",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .tab_groups
+                        .read(cx)
+                        .layout
+                        .groups
+                        .get(&1)
+                        .is_some_and(|g| g.tabs.len() == 2)
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.run_shell_command("echo neighbour-live-ok", cx).await?;
+    gate.wait_term_count("neighbour-live-ok", 2, WAIT_TIMEOUT, cx)
+        .await?;
     Ok(())
 }
 
