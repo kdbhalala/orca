@@ -12,17 +12,7 @@ use tokio::sync::mpsc;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-pub fn aliases() -> Vec<String> {
-    std::fs::read_to_string(orca_ssh::config::home_dir().join(".ssh/config"))
-        .map(|s| parse_ssh_config(&s).into_iter().map(|h| h.host).collect())
-        .unwrap_or_default()
-}
-fn options() -> SshClientOptions {
-    SshClientOptions {
-        strict_host_key_checking: Some("yes".into()),
-        ..Default::default()
-    }
-}
+pub use orca_ssh::preflight::{aliases, connect};
 static SESSIONS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<SshClient>>>,
 > = std::sync::LazyLock::new(Default::default);
@@ -37,23 +27,6 @@ pub(crate) async fn editor_client(alias: &str) -> Result<Arc<SshClient>, String>
         return Ok(client);
     }
     connect(alias).await.map(Arc::new)
-}
-pub(crate) async fn connect(alias: &str) -> Result<SshClient, String> {
-    if !aliases().iter().any(|h| h == alias) {
-        return Err("Unknown SSH alias".into());
-    }
-    let mut target = SshTarget::new(alias, 22, "");
-    target.config_host = Some(alias.into());
-    target.source = SshTargetSource::SshConfig;
-    SshClient::connect(
-        &target,
-        &options(),
-        Arc::new(NoopHostKeyStore),
-        Arc::new(RejectUnknownPrompter),
-        Arc::new(NoopCredentialPrompter),
-    )
-    .await
-    .map_err(err)
 }
 pub(crate) async fn run(client: &SshClient, cmd: &str) -> Result<Vec<u8>, String> {
     let out = client

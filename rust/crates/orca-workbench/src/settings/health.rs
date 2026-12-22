@@ -22,10 +22,34 @@ fn terminal_access() -> Option<String> {
         .ok()?;
     status.as_str().map(String::from)
 }
-fn inspect() -> Vec<(String, String)> {
+fn snapshot(target: Option<crate::data_source::WorkspaceRecord>) -> Option<Value> {
+    use crate::data_source::HostKind;
+    if let Some(ws) = target {
+        match ws.host_kind {
+            HostKind::Ssh => {
+                let alias = orca_core::HostId::parse(&ws.host_id)
+                    .ok()?
+                    .ssh_target_id()?;
+                return crate::catalog::runtime().ok()?.block_on(async {
+                    let client = tokio::time::timeout(
+                        Duration::from_secs(15),
+                        crate::remote::editor_client(&alias),
+                    )
+                    .await
+                    .ok()?
+                    .ok()?;
+                    orca_health::remote::ssh(&client).await
+                });
+            }
+            HostKind::Wsl => return orca_health::remote::wsl(ws.host_id.strip_prefix("wsl:")?),
+            HostKind::Local => {}
+        }
+    }
+    Some(orca_health::Host::local().ok()?.snapshot())
+}
+fn inspect(target: Option<crate::data_source::WorkspaceRecord>) -> Vec<(String, String)> {
     let mut rows = vec![];
-    if let Ok(host) = orca_health::Host::local() {
-        let check = host.check();
+    if let Some(check) = snapshot(target) {
         for (label, key) in [("Git", "git"), ("GitHub CLI", "gh"), ("GitLab CLI", "glab")] {
             let v = &check[key];
             let state = if v["installed"] != true {
@@ -44,10 +68,14 @@ fn inspect() -> Vec<(String, String)> {
                 .map_or_else(|| state.into(), |version| format!("{version} · {state}"));
             rows.push((label.into(), text));
         }
-        let names = host
-            .agents()
+        let names = orca_health::agents::KNOWN_AGENTS
             .iter()
-            .map(|a| a.spec.display_name)
+            .filter(|a| {
+                check["agents"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id == a.id))
+            })
+            .map(|a| a.display_name)
             .collect::<Vec<_>>()
             .join(", ");
         rows.push((
@@ -96,8 +124,12 @@ impl WorkbenchShell {
         if page.health.task.is_some() || (!refresh && page.health.result.is_some()) {
             return;
         }
+        let target = self.sidebar_model.read(cx).active_workspace_record(cx);
         page.health.task = Some(cx.spawn(async move |this, cx| {
-            let rows = cx.background_executor().spawn(async { inspect() }).await;
+            let rows = cx
+                .background_executor()
+                .spawn(async move { inspect(target) })
+                .await;
             let _ = this.update(cx, |shell, cx| {
                 if let Some(page) = shell.settings.page.as_mut() {
                     page.health.result = Some(rows);
@@ -159,14 +191,15 @@ impl State {
             .gap(px(24.))
             .child(tools.build(theme));
         if cfg!(target_os = "macos") && self.result.is_some() {
-            let button = action("health-open", "Open System Settings")
-                .on_click(cx.listener(|_, _, _, cx| {
-                if cfg!(target_os = "macos") && DesktopPermit::acquire().is_some() {
-                    cx.open_url(
+            let button = action("health-open", "Open System Settings").on_click(cx.listener(
+                |_, _, _, cx| {
+                    if cfg!(target_os = "macos") && DesktopPermit::acquire().is_some() {
+                        cx.open_url(
                         "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
                     )
-                }
-            }));
+                    }
+                },
+            ));
             permissions = permissions.row(SettingsRow::new(
                 if denied {
                     "Allow access to protected files"

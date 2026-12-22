@@ -29,6 +29,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    Preflight,
     Serve(ServeArgs),
 }
 
@@ -164,6 +165,13 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    if matches!(cli.command, Some(Command::Preflight)) {
+        let Ok(host) = orca_health::Host::local() else {
+            return ExitCode::FAILURE;
+        };
+        println!("{}", host.snapshot());
+        return ExitCode::SUCCESS;
+    }
     let Some(Command::Serve(args)) = cli.command else {
         println!("orcad {VERSION}");
         return ExitCode::SUCCESS;

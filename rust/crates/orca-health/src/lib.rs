@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod doctor;
+pub mod remote;
 use orca_os::process::{ProcessOutput, ProcessSpec, run_bounded_blocking};
 use serde::Serialize;
 use std::{
@@ -93,6 +94,12 @@ impl Host {
             tool.authenticated = Some(signed_in(name, &o));
         }
         tool
+    }
+    pub fn snapshot(&self) -> serde_json::Value {
+        let mut result = self.check();
+        result["agents"] =
+            serde_json::json!(self.agents().iter().map(|a| a.spec.id).collect::<Vec<_>>());
+        result
     }
     pub fn check(&self) -> serde_json::Value {
         std::thread::scope(|s| {

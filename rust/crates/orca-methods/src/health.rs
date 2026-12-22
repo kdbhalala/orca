@@ -3,7 +3,7 @@ use crate::{
     error::{invalid_argument, runtime_error},
     settings::read_settings,
 };
-use orca_core::HostId;
+
 use orca_health::Host;
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
@@ -17,6 +17,7 @@ fn register_using(router: &mut MethodRouter, deps: &Deps, create: fn() -> std::i
         "preflight.check",
         "preflight.installedAgents",
         "preflight.detectAgents",
+        "preflight.detectRemoteAgents",
         "preflight.refreshAgents",
     ] {
         let profile = deps.profile.clone();
@@ -44,32 +45,81 @@ fn register_using(router: &mut MethodRouter, deps: &Deps, create: fn() -> std::i
                 let repo = params["repoId"]
                     .as_str()
                     .and_then(|id| catalog.find_repo(id));
-                if params["worktreeHostId"]
-                    .as_str()
-                    .is_some_and(|h| h != "local")
-                    || workspace.is_some_and(|w| w.host_id != HostId::local())
-                    || repo.is_some_and(|r| r.connection_id.is_some())
-                    || params.get("connectionId").is_some()
-                {
-                    return Err(invalid_argument("Request preflight on the execution host."));
-                }
+                let target = if method == "preflight.detectRemoteAgents" {
+                    Some(
+                        params["connectionId"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| invalid_argument("Missing connectionId"))?
+                            .to_owned(),
+                    )
+                } else if let Some(w) = workspace {
+                    if params["worktreeHostId"]
+                        .as_str()
+                        .is_some_and(|id| id != w.host_id.as_str())
+                    {
+                        return Err(invalid_argument("Workspace host mismatch"));
+                    }
+                    if w.host_id.is_local() {
+                        None
+                    } else {
+                        Some(w.host_id.ssh_target_id().ok_or_else(|| {
+                            invalid_argument("Request preflight on the execution host.")
+                        })?)
+                    }
+                } else {
+                    if params["worktreeHostId"]
+                        .as_str()
+                        .is_some_and(|h| h != "local")
+                        || params.get("connectionId").is_some()
+                    {
+                        return Err(invalid_argument("Unknown execution host."));
+                    }
+                    repo.and_then(|r| r.connection_id)
+                };
                 let settings = if method == "preflight.installedAgents" {
                     let s = read_settings(profile.store(), &fallback).await?;
                     json!({"defaultTuiAgent":s.default_tui_agent,"disabledTuiAgents":s.disabled_tui_agents.unwrap_or_default()})
                 } else {
                     Value::Null
                 };
-                tokio::task::spawn_blocking(move||{
- let host=create().map_err(|_|runtime_error("Cannot create a temporary check directory."))?;
- if let Some(path)=path{return Ok(json!(host.doctor(Path::new(&path))))}
- if method=="preflight.check"{return Ok(host.check())}
- let agents:Vec<_>=host.agents().iter().map(|a|a.spec.id).collect();
- Ok(match method{
- "preflight.installedAgents"=>json!({"agents":agents,"settings":settings}),
- "preflight.refreshAgents"=>json!({"agents":agents,"addedPathSegments":[],"shellHydrationOk":false,"pathSource":"sync_seed_only","pathFailureReason":null}),
- _=>json!(agents)
- })
- }).await.map_err(|_|runtime_error("Health check stopped."))?
+                let result = if let Some(target) = target {
+                    let data = if let Some(distro) = target.strip_prefix("wsl:") {
+                        let distro = distro.to_owned();
+                        tokio::task::spawn_blocking(move || orca_health::remote::wsl(&distro))
+                            .await
+                            .ok()
+                            .flatten()
+                    } else {
+                        orca_health::remote::alias(&target).await
+                    };
+                    data.ok_or_else(|| runtime_error("Remote preflight unavailable."))?
+                } else {
+                    tokio::task::spawn_blocking(move || {
+                        let host = create().map_err(|_| {
+                            runtime_error("Cannot create a temporary check directory.")
+                        })?;
+                        if let Some(path) = path {
+                            return Ok(json!(host.doctor(Path::new(&path))));
+                        }
+                        if method == "preflight.check" {
+                            return Ok(host.check());
+                        }
+                        let agents: Vec<_> = host.agents().iter().map(|a| a.spec.id).collect();
+                        Ok::<_, orca_rpc::RpcError>(json!({"agents":agents}))
+                    })
+                    .await
+                    .map_err(|_| runtime_error("Health check stopped."))??
+                };
+                let agents = &result["agents"];
+                Ok(match method {
+                    "preflight.installedAgents" => json!({"agents":agents,"settings":settings}),
+                    "preflight.refreshAgents" => {
+                        json!({"agents":agents,"addedPathSegments":[],"shellHydrationOk":false,"pathSource":"sync_seed_only","pathFailureReason":null})
+                    }
+                    "preflight.detectAgents" | "preflight.detectRemoteAgents" => agents.clone(),
+                    _ => result,
+                })
             })
         });
         router.insert(method, handler);

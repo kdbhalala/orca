@@ -45,3 +45,5 @@ pub use types::{
     ExecOptions, ExecOutput, ExitStatus, HostKeyPolicy, LocalForwardSpec, PtyRequest,
     SshClientOptions, SshTarget, SshTargetOwner, SshTargetSource,
 };
+
+pub mod preflight;

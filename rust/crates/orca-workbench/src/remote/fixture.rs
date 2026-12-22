@@ -166,7 +166,7 @@ async fn only_pinned_server_can_open_remote_workspace() {
         known_hosts_files: Some(vec![known.clone()]),
         include_agent: false,
         include_private_keys: false,
-        ..options()
+        ..orca_ssh::preflight::options()
     };
     let login = || {
         SshClient::connect(
