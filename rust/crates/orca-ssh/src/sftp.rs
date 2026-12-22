@@ -13,6 +13,8 @@ use crate::error::SshError;
 /// Matches Orca's directory upload concurrency cap (`active.size >= 4` in `sftp-upload.ts`).
 const MAX_PARALLEL_DIR_UPLOADS: usize = 4;
 
+const MAX_WORKSPACE_FILE_BYTES: u64 = 10_000_000;
+
 #[derive(Debug, Clone)]
 pub struct RemoteDirEntry {
     pub name: String,
@@ -405,6 +407,35 @@ impl SftpClient {
         Ok(dest)
     }
 
+    /// Reads the canonical file inside `root`, refusing files over 10 MB before opening them.
+    pub async fn read_workspace_file(&self, root: &str, path: &str) -> Result<Vec<u8>, SshError> {
+        let dest = self.workspace_file(root, path).await?;
+        self.read_capped(&dest).await
+    }
+
+    async fn read_capped(&self, dest: &str) -> Result<Vec<u8>, SshError> {
+        let refused = || SshError::Sftp("Expected a regular workspace file under 10 MB".into());
+        let meta = self.metadata(dest).await?;
+        if !meta.is_regular() || meta.size.is_none_or(|n| n > MAX_WORKSPACE_FILE_BYTES) {
+            return Err(refused());
+        }
+        let file = self
+            .session
+            .open(dest)
+            .await
+            .map_err(|e| SshError::Sftp(format!("open {dest}: {e}")))?;
+        let mut buf = Vec::new();
+        // The file can grow after the size check.
+        file.take(MAX_WORKSPACE_FILE_BYTES + 1)
+            .read_to_end(&mut buf)
+            .await
+            .map_err(|e| SshError::Sftp(format!("read {dest}: {e}")))?;
+        if buf.len() as u64 > MAX_WORKSPACE_FILE_BYTES {
+            return Err(refused());
+        }
+        Ok(buf)
+    }
+
     pub async fn replace_if_unchanged(
         &self,
         path: &str,
@@ -413,6 +444,9 @@ impl SftpClient {
         data: &[u8],
     ) -> Result<bool, SshError> {
         let dest = self.workspace_file(root, path).await?;
+        if self.read_capped(&dest).await? != expected {
+            return Ok(false);
+        }
         let mode = self
             .metadata(&dest)
             .await?
@@ -444,7 +478,7 @@ impl SftpClient {
                 .set_metadata(tmp.as_str(), attrs)
                 .await
                 .map_err(err)?;
-            if self.read_file(&dest).await? != expected
+            if self.read_capped(&dest).await? != expected
                 || self.workspace_file(root, path).await? != dest
                 || self.canonicalize(&dest).await? != dest
             {

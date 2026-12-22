@@ -39,12 +39,11 @@ impl Target {
     }
     fn snapshot(&self, path: &str) -> Result<Vec<u8>, String> {
         let file = self.file(path);
-        if let Some(host) = &self.host {
+        if self.host.is_some() {
             catalog::runtime()?.block_on(self.ssh(&format!(
                 "test -f {0} && test ! -L {0}",
                 quote(&format!("./{path}"))
             )))?;
-            return file.snapshot(host);
         } else {
             let meta = file.path.symlink_metadata().map_err(err)?;
             if !meta.is_file()

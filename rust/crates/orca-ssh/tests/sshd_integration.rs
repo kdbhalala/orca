@@ -501,6 +501,72 @@ async fn exec_streaming_wrapped_pty_forward_and_sftp_roundtrip() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn workspace_files_stay_inside_the_resolved_root() {
+    use std::os::unix::fs::symlink;
+    let Some(sshd) = TempSshd::start() else {
+        return;
+    };
+    let options = sshd.base_options(sshd.known_hosts_match.clone());
+    let client = SshClient::connect(
+        &sshd.target(),
+        &options,
+        Arc::new(MemoryHostKeyStore::default()),
+        Arc::new(RecordingPrompter {
+            response: HostKeyPromptResponse::Reject,
+            calls: Mutex::new(Vec::new()),
+        }),
+        Arc::new(NoopCredentialPrompter),
+    )
+    .await
+    .expect("connect");
+    let sftp = client.sftp().await.expect("sftp");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (root, sibling) = (dir.path().join("work"), dir.path().join("work2"));
+    for folder in [root.join("real"), sibling.clone()] {
+        std::fs::create_dir_all(&folder).expect("mkdir");
+        std::fs::write(folder.join("doc"), "original").expect("write");
+    }
+    symlink(root.join("real"), root.join("inside")).expect("symlink");
+    symlink(&sibling, root.join("outside")).expect("symlink");
+    let text = |p: PathBuf| p.to_str().expect("utf8").to_owned();
+    let root_path = text(root.clone());
+
+    let escapes = [root.join("outside/doc"), sibling.join("doc")];
+    for path in escapes.map(text) {
+        assert!(sftp.read_workspace_file(&root_path, &path).await.is_err());
+        let saved = sftp
+            .replace_if_unchanged(&path, &root_path, b"original", b"changed")
+            .await;
+        assert!(saved.is_err());
+    }
+    assert_eq!(std::fs::read(sibling.join("doc")).unwrap(), b"original");
+    assert_eq!(std::fs::read_dir(&sibling).unwrap().count(), 1);
+
+    let inside = text(root.join("inside/doc"));
+    let read = sftp.read_workspace_file(&root_path, &inside).await;
+    assert_eq!(read.expect("inside read"), b"original");
+    for (expected, saved) in [(&b"stale"[..], false), (b"original", true)] {
+        let result = sftp
+            .replace_if_unchanged(&inside, &root_path, expected, b"changed")
+            .await;
+        assert_eq!(result.expect("inside save"), saved);
+    }
+    assert_eq!(std::fs::read(root.join("real/doc")).unwrap(), b"changed");
+    assert_eq!(std::fs::read_dir(root.join("real")).unwrap().count(), 1);
+
+    let large = std::fs::File::create(root.join("large")).expect("create");
+    let large_path = text(root.join("large"));
+    large.set_len(10_000_000).expect("size");
+    let read = sftp.read_workspace_file(&root_path, &large_path).await;
+    assert_eq!(read.expect("limit").len(), 10_000_000);
+    large.set_len(10_000_001).expect("size");
+    let read = sftp.read_workspace_file(&root_path, &large_path).await;
+    assert!(read.is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn managed_slot_survives_disconnect_and_rejected_handover() {
     use orca_ssh::managed_server::{Activation, Artifact, Platform, Policy, Update};
     use sha2::{Digest, Sha256};
