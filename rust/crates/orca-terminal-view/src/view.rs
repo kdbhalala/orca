@@ -60,6 +60,7 @@ pub struct TerminalView {
     remote: Option<Arc<dyn RemoteHost>>,
     uploads: usize,
     paste_error: Option<SharedString>,
+    visible: bool,
     _pty_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -85,6 +86,9 @@ impl TerminalView {
                     notify_pending.store(false, std::sync::atomic::Ordering::Release);
                     let ok = this
                         .update(cx, |view, cx| {
+                            if !view.visible {
+                                return;
+                            }
                             if view.search.open && !view.search.query.is_empty() {
                                 let guard = view.session.term();
                                 let term = guard.lock();
@@ -128,8 +132,26 @@ impl TerminalView {
             remote: None,
             uploads: 0,
             paste_error: None,
+            visible: true,
             _pty_task: pty_task,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Marks whether this view is mounted. Hidden terminals keep feeding their grid
+    /// but skip search refreshes and repaint notifications.
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if visible {
+            if self.search.open && !self.search.query.is_empty() {
+                let guard = self.session.term();
+                let term = guard.lock();
+                self.search.refresh(&term);
+            }
+            cx.notify();
         }
     }
 

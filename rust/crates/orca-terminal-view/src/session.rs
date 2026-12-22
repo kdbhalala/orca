@@ -244,6 +244,54 @@ impl TerminalSession {
         }
     }
 
+    /// Spawns a local shell in `cwd` inheriting the current process environment.
+    pub fn spawn_shell_in_dir(
+        cwd: &std::path::Path,
+        cols: usize,
+        rows: usize,
+        scrollback: usize,
+    ) -> Result<Self, TerminalSessionError> {
+        let req = ShellRequest {
+            cwd: Some(cwd.to_path_buf()),
+            ..Default::default()
+        };
+        let env_opts = PtyEnvOptions {
+            inherited: std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                .collect(),
+            ..Default::default()
+        };
+        Self::spawn_shell(&req, &env_opts, cols, rows, scrollback)
+    }
+
+    /// Spawns a resolved executable directly in `cwd` without a shell string.
+    pub fn spawn_program_in_dir(
+        program: &std::path::Path,
+        args: &[String],
+        cwd: &std::path::Path,
+        cols: usize,
+        rows: usize,
+        scrollback: usize,
+    ) -> Result<Self, TerminalSessionError> {
+        let size = GridSize::clamped(cols, rows);
+        let env_opts = PtyEnvOptions {
+            inherited: std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                .collect(),
+            ..Default::default()
+        };
+        let env = orca_pty::build_pty_env(&env_opts);
+        let opts = PtyOptions {
+            shell_path: program.to_string_lossy().into_owned(),
+            shell_args: args.to_vec(),
+            cwd: cwd.to_path_buf(),
+            env,
+            cols: size.cols as u16,
+            rows: size.rows as u16,
+        };
+        Self::spawn_pty(opts, scrollback)
+    }
+
     /// Spawns a local shell via `orca-pty` using `ShellRequest`.
     pub fn spawn_shell(
         req: &ShellRequest,
@@ -596,13 +644,27 @@ impl TerminalSession {
     pub fn has_pty(&self) -> bool {
         self.pty.is_some() || self.write_tx.is_some()
     }
+
+    #[must_use]
+    pub fn pid(&self) -> Option<u32> {
+        self.pty.as_ref().and_then(|p| p.pid())
+    }
+
+    /// Ends the PTY process tree immediately (safe to call more than once).
+    pub fn terminate(&self) {
+        if let Some(pty) = &self.pty {
+            if let Some(pid) = pty.pid() {
+                orca_os::process::kill_process_tree(pid);
+            }
+            let _ = pty.kill();
+        }
+    }
 }
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
-        if let Some(pty) = self.pty.take() {
-            let _ = pty.kill();
-        }
+        self.terminate();
+        self.pty.take();
     }
 }
 

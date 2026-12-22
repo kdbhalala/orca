@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-pub use tree::KillVerdict;
+pub use tree::{KillVerdict, kill_process_tree};
 
 pub const DEFAULT_OUTPUT_CAP: usize = 16 * 1024 * 1024;
 const KILL_REAP_WAIT: Duration = Duration::from_secs(2);
