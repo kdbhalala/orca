@@ -212,6 +212,11 @@ impl Gate {
             }
             "agents" => self.agents(cx)?,
             "loaded" => self.load(cx).await?,
+            "edit-perf" => {
+                self.edit_perf(cx).await?;
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
             "ws-idle-20" => {
                 self.ws_idle_20(cx).await?;
                 cx.update(|cx| cx.quit());
@@ -532,6 +537,79 @@ impl Gate {
         Ok(())
     }
 
+    /// Key-to-paint and CPU of the editor, with and without Find open (`bench/editor_keys.py`).
+    async fn edit_perf(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        let path = PathBuf::from(std::env::var("GATE_FILE")?);
+        let mut editor = None;
+        let slot = &mut editor;
+        let build = move |cx: &mut App| {
+            let e = cx.new(|cx| Editor::open(Arc::new(Disk(path)), "rs".into(), cx));
+            *slot = Some(e.clone());
+            e.into()
+        };
+        self.tab("perf.rs".into(), WorkbenchTabKind::Editor, build, cx)
+            .await?;
+        let editor = editor.ok_or_else(|| anyhow::anyhow!("No editor"))?;
+        self.click_center(cx)?;
+        self.frame(cx)?;
+        let (keys, cpu) = self.type_keys(cx).await?;
+        println!("typing {keys:?}\ntyping_cpu {cpu}");
+        cx.update(|cx| editor.update(cx, |e, cx| e.find_text("value".into(), cx)));
+        self.frame(cx)?;
+        let (keys, cpu) = self.type_keys(cx).await?;
+        println!("find {keys:?}\nfind_cpu {cpu}");
+        self.pause(Duration::from_secs(2), cx).await;
+        let before = cpu_seconds()?;
+        self.pause(Duration::from_secs(10), cx).await;
+        println!("idle_cpu {}", cpu_seconds()? - before);
+        Ok(())
+    }
+
+    async fn type_keys(&self, cx: &mut AsyncApp) -> anyhow::Result<(Vec<f64>, f64)> {
+        let key = Keystroke::parse("x")?;
+        let key = Keystroke {
+            key_char: Some("x".into()),
+            ..key
+        };
+        let before = cpu_seconds()?;
+        let mut times = vec![];
+        for _ in 0..200 {
+            self.pause(Duration::from_millis(30), cx).await;
+            let start = Instant::now();
+            AnyWindowHandle::from(self.window)
+                .update(cx, |_, w, cx| w.dispatch_keystroke(key.clone(), cx))?;
+            self.frame(cx)?;
+            times.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        self.pause(Duration::from_millis(500), cx).await;
+        Ok((times, cpu_seconds()? - before))
+    }
+
+    fn click_center(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        AnyWindowHandle::from(self.window).update(cx, |_, w, cx| {
+            let size = w.viewport_size();
+            let position = gpui::point(size.width / 2., size.height / 2.);
+            for event in [
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position,
+                    ..Default::default()
+                }),
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            ] {
+                let _ = w.dispatch_event(event, cx);
+            }
+        })
+    }
+
     async fn load(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         for i in 2..=4 {
             let build = |cx: &mut App| {
@@ -570,6 +648,17 @@ impl Gate {
         self.tab("Changes".into(), WorkbenchTabKind::Editor, build, cx)
             .await
     }
+}
+
+/// Total CPU time of this process, from `ps` (10 ms resolution).
+fn cpu_seconds() -> anyhow::Result<f64> {
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-o", "cputime=", "-p", &std::process::id().to_string()])
+        .output()?;
+    let text = String::from_utf8(out.stdout)?;
+    text.trim().split(':').try_fold(0.0, |total, part| {
+        Ok(total * 60.0 + part.parse::<f64>()?)
+    })
 }
 
 fn prompt_visible(s: &TerminalSession) -> bool {
