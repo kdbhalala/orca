@@ -10,7 +10,7 @@ const MAX_MARKED_ROW: usize = 16 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OscEvent {
     Title(String),
-    /// Decoded POSIX path from an OSC 7 `file://` URI.
+    /// Decoded path from a local OSC 7 `file://` URI; other hosts' folders are dropped here.
     Cwd(String),
     /// Raw body after `9999;` (parsed by the agent-status layer).
     AgentStatus(Vec<u8>),
@@ -210,8 +210,9 @@ fn parse_file_uri(raw: &[u8]) -> Option<String> {
         .get(..7)
         .filter(|p| p.eq_ignore_ascii_case("file://"))
         .map(|_| &s[7..])?;
-    let path = &rest[rest.find('/')?..];
-    if path.contains('\0') {
+    let (host, path) = rest.split_at(rest.find('/')?);
+    // Terminal output is untrusted: a remote host must not choose where a local shell starts.
+    if !is_local_host(host, own_hostname()) {
         return None;
     }
     let mut out = percent_decode(path)?;
@@ -220,7 +221,51 @@ fn parse_file_uri(raw: &[u8]) -> Option<String> {
     if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
         out.remove(0);
     }
-    Some(out)
+    is_plain_local_path(&out).then_some(out)
+}
+
+/// False for UNC, device (`\\?\`, `\\.\`) and NUL paths: opening one can leak Windows credentials.
+#[must_use]
+pub fn is_plain_local_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    !(b.len() >= 2 && matches!(b[0], b'/' | b'\\') && matches!(b[1], b'/' | b'\\'))
+        && !b.contains(&0)
+}
+
+/// `own` must be lowercase.
+fn is_local_host(host: &str, own: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    if matches!(host.as_str(), "" | "localhost" | "127.0.0.1" | "[::1]") {
+        return true;
+    }
+    let short = own.split('.').next().unwrap_or(own);
+    !own.is_empty()
+        && (host == own
+            || host == short
+            || host
+                .strip_suffix(".local")
+                .is_some_and(|h| h == short || h == own))
+}
+
+fn own_hostname() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| read_hostname().to_ascii_lowercase())
+}
+
+#[cfg(unix)]
+fn read_hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into buf.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return String::new();
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
+#[cfg(not(unix))]
+fn read_hostname() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_default()
 }
 
 fn percent_decode(s: &str) -> Option<String> {
@@ -266,7 +311,7 @@ mod tests {
     fn extracts_title_cwd_status_across_split_chunks() {
         let ev = scan_all(&[
             b"x\x1b]0;my ti",
-            b"tle\x07\x1b]7;file://host/Users/a%20b",
+            b"tle\x07\x1b]7;file://localhost/Users/a%20b",
             b"/c\x1b\\\x1b]9999;{\"s\":1}\x07\x1b]7501;state=working\x07\x1b]133;A\x07\x1b",
             b"]2;t2\x1b\\",
         ]);
@@ -281,6 +326,32 @@ mod tests {
                 OscEvent::Title("t2".into()),
             ]
         );
+    }
+
+    #[test]
+    fn cwd_is_accepted_only_from_this_machine_and_a_plain_path() {
+        let cwd = |uri: String| scan_all(&[format!("\x1b]7;{uri}\x07").as_bytes()]);
+        let own = own_hostname();
+        for host in ["", "localhost", "LOCALHOST", own, &own.to_ascii_uppercase()] {
+            assert_eq!(
+                cwd(format!("file://{host}/tmp/a")),
+                [OscEvent::Cwd("/tmp/a".into())],
+                "{host}"
+            );
+        }
+        assert!(is_local_host("box", "box.corp.example"));
+        assert!(is_local_host("Box.local", "box"));
+        assert!(!is_local_host("box.evil.example", "box"));
+        for uri in [
+            "file://remote.invalid/tmp/a",
+            "file:////server/share",
+            "file:///%2F%2Fserver/share",
+            "file:///%5Cserver/share",
+            "file://localhost/%5C%3F%5CC:/x",
+            "file:///tmp/a%00b",
+        ] {
+            assert_eq!(cwd(uri.into()), [], "{uri}");
+        }
     }
 
     #[test]

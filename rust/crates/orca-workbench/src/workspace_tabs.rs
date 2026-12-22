@@ -124,7 +124,14 @@ impl TabGroupTreeView {
             return;
         }
 
-        if ws.host_kind == HostKind::Local && self.restore_tabs(ws.id.clone(), window, cx) {
+        if ws.host_kind == HostKind::Local
+            && self.restore_tabs(
+                ws.id.clone(),
+                ws.path.as_deref().map(std::path::Path::new),
+                window,
+                cx,
+            )
+        {
             return;
         }
         let initial_tab = WorkbenchTab {
@@ -154,7 +161,14 @@ impl TabGroupTreeView {
         self.active_workspace_record = Some(ws.clone());
         self.active_workspace_is_folder = ws.kind.is_folder();
         self.active_workspace_path = ws.path.as_ref().map(|p| PathBuf::from(p.as_ref()));
-        if ws.host_kind == HostKind::Local && self.restore_tabs(ws.id.clone(), window, cx) {
+        if ws.host_kind == HostKind::Local
+            && self.restore_tabs(
+                ws.id.clone(),
+                ws.path.as_deref().map(std::path::Path::new),
+                window,
+                cx,
+            )
+        {
             return;
         }
         let tab_id = self
