@@ -171,7 +171,7 @@ fn main() -> anyhow::Result<()> {
         return run_headless(cfg);
     }
 
-    run_desktop(cfg)
+    run_desktop(cfg).inspect_err(|error| orca_os::startup::show_fatal(&error.to_string()))
 }
 
 /// `ORCA_APP_INSTANCE_DIR` isolates a profile. Otherwise background launches claim nothing, so

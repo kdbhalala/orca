@@ -79,7 +79,7 @@ secret-service = { version = "5.1", features = ["rt-async-io-crypto-rust"] }
 security-framework = "3.7"
 # Already linked into the app by GPUI's macOS backend.
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSAlert", "NSButton", "NSWindow", "NSDockTile", "NSResponder"] }
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-user-notifications = "0.3"

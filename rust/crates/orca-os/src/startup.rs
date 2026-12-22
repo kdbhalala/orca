@@ -108,3 +108,60 @@ fn platform() -> Option<(String, Option<&'static str>)> {
 fn platform() -> Option<(String, Option<&'static str>)> {
     None
 }
+
+pub fn show_fatal(message: &str) {
+    if crate::desktop::DesktopPermit::acquire().is_none() {
+        return;
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    dialog(message);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = message;
+}
+
+#[cfg(target_os = "macos")]
+fn dialog(message: &str) {
+    use objc2_app_kit::{NSAlert, NSApplication};
+    use objc2_foundation::NSString;
+    let Some(main) = objc2::MainThreadMarker::new() else {
+        return;
+    };
+    let _app = NSApplication::sharedApplication(main);
+    let alert = NSAlert::new(main);
+    alert.setMessageText(&NSString::from_str("Orca cannot start"));
+    alert.setInformativeText(&NSString::from_str(message));
+    let _ = alert.addButtonWithTitle(&NSString::from_str("Quit"));
+    alert.runModal();
+}
+
+#[cfg(windows)]
+fn dialog(message: &str) {
+    use std::ptr::null_mut;
+    use windows_sys::{
+        Win32::{System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*},
+        core::w,
+    };
+    unsafe extern "system" fn label(code: i32, wparam: usize, lparam: isize) -> isize {
+        // SAFETY: HCBT_ACTIVATE supplies the current thread's dialog handle.
+        unsafe {
+            if code == HCBT_ACTIVATE as i32 {
+                SetDlgItemTextW(wparam as _, IDOK, w!("Quit"));
+            }
+            CallNextHookEx(null_mut(), code, wparam, lparam)
+        }
+    }
+    let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
+    // SAFETY: The hook is thread-local and removed before the terminated text buffer drops.
+    unsafe {
+        let hook = SetWindowsHookExW(WH_CBT, Some(label), null_mut(), GetCurrentThreadId());
+        MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            w!("Orca cannot start"),
+            MB_OK | MB_ICONERROR,
+        );
+        if !hook.is_null() {
+            UnhookWindowsHookEx(hook);
+        }
+    }
+}
