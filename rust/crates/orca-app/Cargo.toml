@@ -21,6 +21,8 @@ mimalloc = ["dep:mimalloc"]
 
 [dependencies]
 orca-ui = { path = "../orca-ui" }
+orca-terminal-view = { path = "../orca-terminal-view" }
+orca-pty = { path = "../orca-pty" }
 orca-theme = { path = "../orca-theme" }
 # Pinned to the exact Zed commit cached in CARGO_HOME (taffy 0.16 + MetalHeadlessRenderer/WgpuHeadlessRenderer).
 gpui = { git = "https://github.com/zed-industries/zed", rev = "6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610", default-features = false, features = ["font-kit"] }
