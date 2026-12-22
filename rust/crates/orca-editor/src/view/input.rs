@@ -1,9 +1,6 @@
 use super::*;
 impl Editor {
     fn insert(&mut self, range: Option<Range<usize>>, s: &str, mark: bool, cx: &mut Context<Self>) {
-        if self.reading {
-            return;
-        }
         if let Some(rep) = self.find {
             if rep {
                 self.replacement.push_str(s)
@@ -47,9 +44,6 @@ impl Editor {
         } else {
             m.control
         };
-        if self.reading {
-            return;
-        }
         let Some(b) = &mut self.buffer else { return };
         match (cmd, key) {
             (true, "f") => self.find = Some(false),

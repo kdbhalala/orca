@@ -14,7 +14,6 @@ pub struct Editor {
     buffer: Option<Buffer>,
     watcher: Option<Task<()>>,
     busy: bool,
-    reading: bool,
     matches: Vec<Range<usize>>,
     error: String,
     conflict: Option<Vec<u8>>,
@@ -68,7 +67,6 @@ impl Editor {
             buffer: None,
             watcher: None,
             busy: false,
-            reading: false,
             matches: vec![],
             error: String::new(),
             conflict: None,
@@ -91,7 +89,8 @@ impl Editor {
         }
     }
     fn read(&mut self, cx: &mut Context<Self>) {
-        self.reading = true;
+        let before = self.buffer.as_ref().map(|b| b.state.revision);
+
         self.busy = true;
         let storage = self.storage.clone();
         let task = cx
@@ -101,8 +100,11 @@ impl Editor {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                this.reading = false;
                 match result {
+                    Ok(b) if before != this.buffer.as_ref().map(|buf| buf.state.revision) => {
+                        this.conflict = Some(b.bytes());
+                        this.error = "Reload cancelled because you edited the file.".into();
+                    }
                     Ok(b) => {
                         this.buffer = Some(b);
                         this.parse_task = None;
@@ -151,7 +153,6 @@ impl Editor {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                this.reading = false;
                 this.error.clear();
                 match result {
                     Ok(None) => {
@@ -206,7 +207,7 @@ impl Editor {
     }
     fn search(&mut self, replace: bool, cx: &mut Context<Self>) {
         let Some(b) = &mut self.buffer else { return };
-        if self.query.is_empty() || self.reading {
+        if self.query.is_empty() {
             return;
         }
         let pat = if self.regex {
@@ -472,6 +473,15 @@ impl Render for Editor {
                         },
                     )
                     .build(&theme),
+                    "Regex" | "Case" | "Previous" | "Replace all" => {
+                        orca_ui::primitives::Button::new(format!("find-{label}"), label)
+                            .size(orca_ui::primitives::ButtonSize::Xs)
+                            .variant(orca_ui::primitives::ButtonVariant::Ghost)
+                            .selected(
+                                (label == "Regex" && self.regex) || (label == "Case" && self.case),
+                            )
+                            .build(&theme)
+                    }
                     _ => div().child(label).into_any_element(),
                 })
                 .on_click(cx.listener(move |this, _, w, cx| {
@@ -495,6 +505,10 @@ impl Render for Editor {
                                 {
                                     let start = b.text().byte_to_char(r.start);
                                     let end = b.text().byte_to_char(r.end);
+                                    if this.wrap {
+                                        this.wrapped
+                                            .scroll_to_reveal_item(b.text().char_to_line(start));
+                                    }
                                     this.scroll.scroll_to_item(
                                         b.text().char_to_line(start),
                                         ScrollStrategy::Nearest,
@@ -534,9 +548,7 @@ impl Render for Editor {
                 .child(count)
                 .child(button("Previous"))
                 .child(button("Regex"))
-                .child(if self.regex { "✓" } else { "" })
                 .child(button("Case"))
-                .child(if self.case { "✓" } else { "" })
                 .child(button("Next"))
                 .child(button("Replace all"))
                 .child(button("Close"))

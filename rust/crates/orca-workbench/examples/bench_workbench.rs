@@ -189,20 +189,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         start.elapsed(),
         100. * (cpu_time_secs() - before) / start.elapsed().as_secs_f64()
     );
-    for hz in [1, 4] {
+    let mut spinner_cpu = 0.;
+    for period in [1000, 666, 250] {
         let before = cpu_time_secs();
         let start = Instant::now();
-        for tick in 1..=10 * hz {
+        for tick in 1..=10000 / period {
             cx.update_window(window.into(), |_, window, cx| {
                 model.update(cx, |m, cx| assert_eq!(m.tick_active_spinners(cx), 20));
                 window.draw(cx).clear(cx);
             })?;
             std::thread::sleep(
-                Duration::from_millis(tick * 1000 / hz).saturating_sub(start.elapsed()),
+                Duration::from_millis(tick * period).saturating_sub(start.elapsed()),
             );
         }
+        if period == 666 {
+            spinner_cpu = 100. * (cpu_time_secs() - before) / start.elapsed().as_secs_f64();
+        }
         eprintln!(
-            "20 animated at {hz} Hz elapsed {:?} CPU {:.3}%",
+            "20 animated every {period} ms elapsed {:?} CPU {:.3}%",
             start.elapsed(),
             100. * (cpu_time_secs() - before) / start.elapsed().as_secs_f64()
         );
@@ -235,7 +239,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "{{\
 \"workspaces\":{workspaces},\
-\"active_agents\":20,\
+\"spinner_cpu_pct\":{spinner_cpu:.3},\"active_agents\":20,\
 \"flattened_rows\":{row_count},\
 \"single_tick_sidebar_notifies\":{single_tick_sidebar_notifies},\
 \"single_tick_active_row_notifies\":{single_tick_active_notifies},\
