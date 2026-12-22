@@ -1,0 +1,116 @@
+use super::*;
+impl Review {
+    pub(super) fn note(&self, i: usize, n: usize) -> Option<usize> {
+        let doc = &self.docs[i];
+        self.comments.iter().position(|c| {
+            c["filePath"] == doc.path
+                && c["source"] != "markdown"
+                && c["lineNumber"] == n
+                && (c["scope"].is_null()
+                    || c["scope"] == if doc.staged { "staged" } else { "unstaged" })
+        })
+    }
+    pub(super) fn open_comment(
+        &mut self,
+        i: usize,
+        n: usize,
+        initial: String,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let field = cx.new(|cx| {
+            TextField::new("Comment", cx)
+                .with_value(initial)
+                .density(orca_ui::primitives::InputDensity::Compact)
+        });
+        if let Some(w) = window {
+            self.draft_return_focus = w.focused(cx);
+            self.draft_window = Some(w.window_handle());
+            orca_ui::text_field::focus_field(&field, w, cx);
+        }
+        let weak_win = self.draft_window;
+        let sub = cx.subscribe(
+            &field,
+            move |v, _, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Submit => v.save_comment(false, cx),
+                TextFieldEvent::Cancel => {
+                    v.close_comment(weak_win, cx);
+                }
+                TextFieldEvent::Changed(_) | TextFieldEvent::Focused => {}
+            },
+        );
+        self.draft = Some((i, n, field, sub));
+        self.pending = None;
+    }
+
+    pub(super) fn close_comment(
+        &mut self,
+        window: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        self.draft = None;
+        let ret = self
+            .draft_return_focus
+            .take()
+            .unwrap_or_else(|| self.focus.clone());
+        if let Some(handle) = window {
+            let _ = cx.update_window(handle, |_, w, cx| {
+                w.focus(&ret, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_comment(&mut self, delete: bool, cx: &mut Context<Self>) {
+        let Some((i, n, field, _)) = &self.draft else {
+            return;
+        };
+        let (i, n, body) = (*i, *n, field.read(cx).value());
+        if self.busy || (!delete && body.trim().is_empty()) {
+            return;
+        }
+        let mut next = self.comments.clone();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        if let Some(k) = self.note(i, n) {
+            if delete {
+                next.remove(k);
+            } else {
+                next[k]["body"] = json!(body);
+                next[k]["updatedAt"] = json!(now);
+                if let Some(m) = next[k].as_object_mut() {
+                    m.remove("sentAt");
+                }
+            }
+        } else if !delete {
+            let d = &self.docs[i];
+            next.push(json!({"id":format!("review-{now}-{i}-{n}"),"worktreeId":self.target.workspace,"filePath":d.path,"source":"diff","scope":if d.staged{"staged"}else{"unstaged"},"side":"modified","lineNumber":n,"body":body,"createdAt":now}))
+        }
+        let target = self.target.clone();
+        let old = self.comments.clone();
+        self.busy = true;
+        let task = cx.background_spawn(async move { target.comments(Some((old, next))) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |v, cx| {
+                v.busy = false;
+                match result {
+                    Ok(new) => {
+                        v.comments = new;
+                        v.message.clear();
+                        let win = v.draft_window.take();
+                        v.close_comment(win, cx);
+                    }
+                    Err(e) => v.message = e,
+                }
+                if std::mem::take(&mut v.dirty) {
+                    v.reload(None, cx)
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+}

@@ -186,7 +186,7 @@ impl Document {
             }),
         )
     }
-    pub fn styled(&self, l: &Line, t: &OrcaTheme) -> StyledText {
+    pub fn styled(&self, l: &Line, t: &OrcaTheme, selection: Option<Range<usize>>) -> StyledText {
         let mut styles = vec![];
         let base =
             l.n.checked_sub(1)
@@ -227,6 +227,14 @@ impl Document {
                     end = end.min(m.end)
                 } else {
                     end = end.min(m.start)
+                }
+            }
+            if let Some(range) = &selection {
+                if i < range.start {
+                    end = end.min(range.start)
+                } else if i < range.end {
+                    style.background_color = Some(t.selection_bg());
+                    end = end.min(range.end)
                 }
             }
             end = l.text.ceil_char_boundary(end);
