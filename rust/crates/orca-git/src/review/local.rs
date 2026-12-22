@@ -99,10 +99,26 @@ pub async fn read_branch(runner: &GitRunner, root: &Path) -> Result<Branch, Loca
     )
     .await?;
     // A tracked name counts only on the head remote: a branch cut from `upstream/main` is not `main`.
+    // Nor is one that tracks the default branch: it was cut from there.
+    let default = git(
+        runner,
+        root,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            &format!("refs/remotes/{head_remote}/HEAD"),
+        ],
+    )
+    .await?
+    .and_then(|r| {
+        r.strip_prefix(&format!("refs/remotes/{head_remote}/"))
+            .map(str::to_owned)
+    });
     let head = tracked
         .as_deref()
         .filter(|_| tracked_remote.as_deref() == Some(*head_remote))
         .and_then(|r| r.strip_prefix("refs/heads/"))
+        .filter(|r| Some(*r) != default.as_deref() && !matches!(*r, "main" | "master"))
         .unwrap_or(&name)
         .to_owned();
     let tracking = format!("refs/remotes/{head_remote}/{head}");

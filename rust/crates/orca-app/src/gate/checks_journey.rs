@@ -84,6 +84,15 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
             && calls.contains("--match-head-commit="),
         "{calls}"
     );
+    // Leaves running checks, shown or hidden, for an idle CPU measurement at the final pause.
+    if let Ok(idle) = std::env::var("GATE_CHECKS_IDLE") {
+        std::fs::remove_file(state.join("merged"))?;
+        std::fs::remove_file(state.join("rerun"))?;
+        show(gate, &state, "mixed", "check Pending", cx).await?;
+        if idle == "hidden" {
+            gate.click("rsb-tab-Files", cx).await?;
+        }
+    }
     Ok(())
 }
 
