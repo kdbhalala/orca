@@ -10,10 +10,12 @@ use orca_keymap::{
     MacOptionAsAltSetting, Platform, apply_app_menus, gpui_keymap, read_keybinding_file,
     user_keybindings_path,
 };
+use orca_os::badge::Badge;
 use orca_os::desktop::DesktopPermit;
 use orca_os::instance::{self, Claim, Primary};
 use orca_os::links::DeepLink;
 use orca_os::notifications::Notifier;
+use orca_os::tray::{Tray, TrayAction};
 use orca_pty::{PtyEnvOptions, ShellRequest};
 use orca_terminal_view::{DEFAULT_SCROLLBACK, TerminalSession, TerminalView};
 #[cfg(feature = "headless-render")]
@@ -465,6 +467,7 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
             if let Ok(window) = &_window {
                 route_notification_clicks(*window, cx);
                 route_launches(*window, launches, cx);
+                show_desktop_status(*window, cx);
                 if let Some(primary) = primary {
                     // Held until exit.
                     cx.on_app_quit(move |_| {
@@ -504,6 +507,57 @@ fn route_notification_clicks(
         }
     })
     .detach();
+}
+
+/// Tray and dock badge, following the sidebar. Background launches create neither.
+fn show_desktop_status(window: gpui::WindowHandle<orca_workbench::WorkbenchShell>, cx: &mut App) {
+    let Some(permit) = DesktopPermit::acquire() else {
+        return;
+    };
+    let Ok((model, hwnd)) = window.update(cx, |shell, window, _| {
+        (shell.sidebar_model.clone(), win32_window(window))
+    }) else {
+        return;
+    };
+    let (actions, mut clicked) = mpsc::unbounded_channel();
+    let mut tray = Tray::new(permit, actions);
+    let mut badge = Badge::new(permit);
+    let mut update = move |model: gpui::Entity<orca_workbench::SidebarModel>, cx: &mut App| {
+        let model = model.read(cx);
+        let unread = model
+            .row_states
+            .values()
+            .filter(|row| row.read(cx).record.unread_count > 0)
+            .count();
+        badge.set(u32::try_from(unread).unwrap_or(u32::MAX), hwnd);
+        if let Some(tray) = &mut tray {
+            tray.set_active_agents(model.running_agent_count());
+        }
+    };
+    update(model.clone(), cx);
+    cx.observe(&model, update).detach();
+    cx.spawn(async move |cx| {
+        while let Some(action) = clicked.recv().await {
+            match action {
+                TrayAction::Open => {
+                    let _ = window.update(cx, |_, window, cx| {
+                        cx.activate(true);
+                        window.activate_window();
+                    });
+                }
+                TrayAction::Quit => cx.update(|cx| cx.quit()),
+            }
+        }
+    })
+    .detach();
+}
+
+fn win32_window(window: &gpui::Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
+    }
 }
 
 fn load_startup_keybindings(platform: Platform) -> KeybindingFileSnapshot {
