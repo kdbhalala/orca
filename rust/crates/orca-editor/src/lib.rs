@@ -34,6 +34,7 @@ mod tests {
     fn edits_during_save() {
         use std::sync::Mutex;
         struct Slow(Mutex<Vec<u8>>, std::sync::Barrier);
+        impl markdown::Resources for Slow {}
         impl Storage for Slow {
             fn read(&self) -> Result<Vec<u8>, String> {
                 Ok(self.0.lock().unwrap().clone())
@@ -85,3 +86,5 @@ pub mod syntax;
 pub use language::file_key;
 mod view;
 pub use view::{Editor, Storage};
+pub mod markdown;
+mod picture;

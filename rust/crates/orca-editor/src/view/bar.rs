@@ -1,6 +1,7 @@
 //! The toolbar and its find, replace and go-to-line fields.
 
 use super::*;
+use gpui::prelude::FluentBuilder;
 use orca_ui::{TextField, TextFieldEvent, primitives::InputDensity};
 
 fn field(placeholder: &'static str, value: String, cx: &mut Context<Editor>) -> Entity<TextField> {
@@ -68,7 +69,7 @@ impl Editor {
         cx.notify();
     }
 
-    fn button(&self, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn button(&self, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = OrcaTheme::from_app(cx);
         let content = match label {
             "Previous" | "Next" | "Close" => orca_ui::primitives::Button::icon(
@@ -99,6 +100,12 @@ impl Editor {
             .on_click(cx.listener(move |this, _, w, cx| {
                 w.focus(&this.focus, cx);
                 match label {
+                    "Source" => this.set_rendered(false, w, cx),
+                    "Preview" => this.set_rendered(true, w, cx),
+                    "Fit" => this.zoom(0.),
+                    "100%" => this.actual_size(),
+                    "−" => this.zoom(0.8),
+                    "+" => this.zoom(1.25),
                     "Keep mine" => this.save(true, cx),
                     "Reload" => this.read(cx),
                     "Discard" => this.discard = true,
@@ -151,6 +158,19 @@ impl Editor {
                 .child("File changed on disk")
                 .child(self.button("Keep mine", cx))
                 .child(self.button("Reload", cx));
+        }
+        let modes = self.preview.is_some() || self.ext == "svg";
+        let bar = bar.when(modes, |bar| {
+            let theme = OrcaTheme::from_app(cx);
+            let mode = |label, on: bool, this: &Self, cx: &mut Context<Self>| {
+                this.button(label, cx)
+                    .when(!on, |b| b.bg(theme.background()))
+            };
+            bar.child(mode("Source", !self.rendered, self, cx))
+                .child(mode("Preview", self.rendered, self, cx))
+        });
+        if self.rendered {
+            return bar.child(self.button("Save", cx));
         }
         if let Some(input) = &self.goto_field {
             return bar

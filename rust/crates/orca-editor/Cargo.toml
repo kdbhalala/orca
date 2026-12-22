@@ -39,5 +39,11 @@ tree-sitter-diff = "0.1"
 tree-sitter-scss = "1"
 tree-sitter-dockerfile-updated = "0.2"
 
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp", "ico"] }
+resvg = { version = "0.49", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+orca-os = { path = "../orca-os" }
+percent-encoding = "2"
+
 [lints]
 workspace = true
