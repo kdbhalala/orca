@@ -80,6 +80,8 @@ mod tests {
         assert_eq!(p.metadata().unwrap().permissions().mode() & 0o777, 0o750);
     }
 }
+mod language;
 pub mod syntax;
+pub use language::file_key;
 mod view;
 pub use view::{Editor, Storage};

@@ -1,6 +1,7 @@
 //! Keys (Monaco's defaults) and the platform text input.
 
 use super::*;
+use crate::language;
 use orca_ui::buffer::Indent;
 
 /// Marks a clipboard entry made from whole lines.
@@ -19,10 +20,12 @@ enum Motion {
 
 fn comment_tokens(ext: &str) -> Option<(&'static str, &'static str)> {
     Some(match ext {
-        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "json" | "jsonc" | "c" | "h"
-        | "cc" | "cpp" | "hpp" | "java" | "go" | "swift" | "kt" | "scss" | "less" | "dart"
-        | "proto" | "php" => ("//", ""),
-        "py" | "sh" | "bash" | "zsh" | "toml" | "yaml" | "yml" | "rb" => ("#", ""),
+        "rs" | "zig" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "json" | "jsonc" | "c"
+        | "h" | "cc" | "cpp" | "hpp" | "java" | "go" | "swift" | "kt" | "scss" | "less"
+        | "dart" | "proto" | "php" => ("//", ""),
+        "py" | "make" | "dockerfile" | "sh" | "bash" | "zsh" | "toml" | "yaml" | "yml" | "rb" => {
+            ("#", "")
+        }
         "sql" | "lua" => ("--", ""),
         "css" => ("/*", "*/"),
         "html" | "htm" | "md" | "xml" | "svg" | "vue" => ("<!--", "-->"),
@@ -348,7 +351,10 @@ impl Editor {
             (false, "tab") if m.shift => self.edit(cx, |b| b.outdent_lines(indent)),
             (false, "tab") => self.edit(cx, |b| b.tab(indent)),
             (false, "enter") => {
-                let python = self.ext == "py";
+                let python = self
+                    .buffer
+                    .as_ref()
+                    .is_some_and(|b| language::detect(&self.ext, b.text()) == "py");
                 self.edit(cx, |b| b.newline_code(indent, python))
             }
             (true, "v") => self.paste(cx),
@@ -371,7 +377,11 @@ impl Editor {
             (true, "d") if !m.shift && !m.alt => self.add_next_occurrence(cx),
             (true, "k") if m.shift => self.edit(cx, Buffer::delete_lines),
             (true, "/") => {
-                if let Some((open, close)) = comment_tokens(&self.ext) {
+                if let Some((open, close)) = self
+                    .buffer
+                    .as_ref()
+                    .and_then(|b| comment_tokens(language::detect(&self.ext, b.text())))
+                {
                     self.edit(cx, |b| b.toggle_comment(open, close));
                 }
             }
@@ -490,7 +500,7 @@ impl EntityInputHandler for Editor {
             if !select_utf16(b, r) {
                 return;
             }
-            b.type_code(s);
+            language::type_text(b, &self.ext, self.syntax.as_ref(), s);
         }
         self.marked = None;
         self.edited(cx);

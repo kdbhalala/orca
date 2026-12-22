@@ -295,13 +295,14 @@ impl Buffer {
 
     pub fn type_code(&mut self, s: &str) {
         let close = match s {
+            "<" => ">",
             "(" => ")",
             "[" => "]",
             "{" => "}",
             "\"" | "'" | "`" => s,
             _ => "",
         };
-        if close.is_empty() && !matches!(s, ")" | "]" | "}") {
+        if close.is_empty() && !matches!(s, ")" | "]" | "}" | ">") {
             return self.type_text(s);
         }
         let mut edits = Vec::new();

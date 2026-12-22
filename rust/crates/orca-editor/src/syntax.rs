@@ -1,5 +1,6 @@
 use ropey::Rope;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tree_sitter::{
     InputEdit, Language, ParseOptions, Parser, Point, Query, QueryCursor, StreamingIterator, Tree,
@@ -11,7 +12,7 @@ pub struct Syntax {
     pub tree: Tree,
     grammar: &'static Grammar,
     inline: bool,
-    embedded: Vec<(usize, Syntax)>,
+    embedded: Vec<(usize, Arc<Syntax>)>,
 }
 
 fn point(s: &Rope, byte: usize) -> Point {
@@ -56,17 +57,33 @@ fn common(a: &Rope, b: &Rope, back: bool) -> usize {
     n
 }
 
-pub fn parse(ext: &str, source: impl Into<Rope>, mut old: Option<Syntax>) -> Option<Syntax> {
+pub fn parse(ext: &str, source: impl Into<Rope>, old: Option<Syntax>) -> Option<Syntax> {
     let source = source.into();
-    let grammar = grammar(ext, &source)?;
+    parse_until(
+        ext,
+        grammar(crate::language::detect(ext, &source))?,
+        source,
+        old,
+        Instant::now() + Duration::from_secs(2),
+    )
+}
+fn parse_until(
+    ext: &str,
+    grammar: &'static Grammar,
+    source: Rope,
+    mut old: Option<Syntax>,
+    deadline: Instant,
+) -> Option<Syntax> {
+    if Instant::now() >= deadline {
+        return None;
+    }
     old = old.filter(|s| std::ptr::eq(s.grammar, grammar));
     let mut parser = Parser::new();
     parser.set_language(&grammar.lang).ok()?;
     if let Some(prev) = old.as_mut() {
         prev.shift(source.clone());
     }
-    let now = Instant::now();
-    let mut stop = |_: &tree_sitter::ParseState| now.elapsed() > Duration::from_secs(2);
+    let mut stop = |_: &tree_sitter::ParseState| Instant::now() >= deadline;
     let tree = parser.parse_with_options(
         &mut |i, _| {
             if i >= source.len_bytes() {
@@ -86,7 +103,7 @@ pub fn parse(ext: &str, source: impl Into<Rope>, mut old: Option<Syntax>) -> Opt
         embedded: vec![],
     };
     if matches!(ext, "md" | "markdown" | "html" | "htm") {
-        syntax.embed(now);
+        syntax.embed(deadline, old.as_ref());
     }
     Some(syntax)
 }
@@ -114,11 +131,29 @@ impl Syntax {
             old_end_position: point(a, end),
             new_end_position: point(&source, new),
         });
+        self.embedded.retain_mut(|(offset, inner)| {
+            let stop = *offset + inner.source.len_bytes();
+            if stop <= start {
+                return true;
+            }
+            if *offset >= end {
+                *offset = *offset - end + new;
+                return true;
+            }
+            if start < *offset || end > stop {
+                return false;
+            }
+            let Some(slice) = source.get_byte_slice(*offset..stop - end + new) else {
+                return false;
+            };
+            Arc::make_mut(inner).shift(slice.into());
+            true
+        });
         self.source = source;
-        self.embedded.clear();
     }
 
-    fn embed(&mut self, now: Instant) {
+    fn embed(&mut self, deadline: Instant, old: Option<&Syntax>) {
+        let mut previous = old.into_iter().flat_map(|s| s.embedded.iter()).peekable();
         let mut cursor = self.tree.walk();
         loop {
             let node = cursor.node();
@@ -147,16 +182,37 @@ impl Syntax {
                         .unwrap_or("")
                 }
                 _ => "",
-            }
-            .to_owned();
+            };
             if !lang.is_empty()
-                && !matches!(lang.as_str(), "md" | "markdown")
+                && !matches!(lang, "md" | "markdown")
                 && let Some(slice) = self.source.get_byte_slice(node.byte_range())
-                && let Some(inner) = parse(&lang, Rope::from(slice), None)
             {
-                self.embedded.push((node.start_byte(), inner));
+                let start = node.start_byte();
+                while previous.peek().is_some_and(|(offset, _)| *offset < start) {
+                    previous.next();
+                }
+                let prior = previous
+                    .next_if(|(offset, _)| *offset == start)
+                    .map(|(_, s)| s);
+                if let Some(g) = grammar(lang) {
+                    if let Some(inner) = prior
+                        && std::ptr::eq(g, inner.grammar)
+                        && !inner.tree.root_node().has_changes()
+                        && inner.source.slice(..) == slice
+                    {
+                        self.embedded.push((start, Arc::clone(inner)));
+                    } else if let Some(inner) = parse_until(
+                        lang,
+                        g,
+                        Rope::from(slice),
+                        prior.map(|s| (**s).clone()),
+                        deadline,
+                    ) {
+                        self.embedded.push((start, Arc::new(inner)));
+                    }
+                }
             }
-            if now.elapsed() > Duration::from_secs(2) {
+            if Instant::now() >= deadline {
                 break;
             }
             if !cursor.goto_first_child() {
@@ -167,6 +223,34 @@ impl Syntax {
                 }
             }
         }
+    }
+
+    pub(crate) fn in_literal(&self, byte: usize) -> bool {
+        if byte == 0 {
+            return false;
+        }
+        let i = self.embedded.partition_point(|(offset, _)| *offset < byte);
+        if let Some((offset, inner)) = i.checked_sub(1).and_then(|j| self.embedded.get(j))
+            && byte <= offset + inner.source.len_bytes()
+        {
+            return inner.in_literal(byte - offset);
+        }
+        let mut node = self
+            .tree
+            .root_node()
+            .descendant_for_byte_range(byte - 1, byte);
+        while let Some(n) = node {
+            let k = n.kind();
+            if k.contains("comment")
+                || k.contains("string")
+                || k == "char_literal"
+                || k == "template_chars"
+            {
+                return true;
+            }
+            node = n.parent();
+        }
+        false
     }
 
     /// One palette index per UTF-8 byte for a zero-based, half-open range of lines.
@@ -259,7 +343,7 @@ struct Grammar {
     lang: Language,
     query: Query,
 }
-fn grammar(ext: &str, source: &Rope) -> Option<&'static Grammar> {
+fn grammar(ext: &str) -> Option<&'static Grammar> {
     macro_rules! cached {
         ($lang:expr,$query:expr) => {{
             static CELL: std::sync::OnceLock<Option<Grammar>> = std::sync::OnceLock::new();
@@ -393,27 +477,7 @@ fn grammar(ext: &str, source: &Rope) -> Option<&'static Grammar> {
              "STOPSIGNAL" "HEALTHCHECK" "SHELL" "MAINTAINER" "CROSS_BUILD"] @keyword
             ((variable) @constant (#match? @constant "^[A-Z][A-Z_0-9]*$"))"#
         ),
-        "gitignore" => None,
-        _ => {
-            let head = source.slice(..source.len_chars().min(256)).to_string();
-            let line = head.strip_prefix("#!")?.lines().next()?;
-            let cmd = line
-                .split_whitespace()
-                .find(|w| !w.ends_with("env") && !w.starts_with('-'))?
-                .rsplit('/')
-                .next()?;
-            grammar(
-                match cmd {
-                    "node" | "deno" => "js",
-                    "bash" | "sh" | "zsh" => "sh",
-                    "ruby" => "rb",
-                    "lua" => "lua",
-                    x if x.starts_with("python") => "py",
-                    _ => return None,
-                },
-                source,
-            )
-        }
+        _ => None,
     }
 }
 
@@ -460,4 +524,20 @@ fn language_colors() {
         }
     }
     assert!(bad.is_empty(), "{bad:?}");
+}
+
+#[test]
+fn shift_preserves_and_reuses_later_fence() {
+    let text = "**first**\n\n~~~rust\nfn answer() { let n = 42; }\n~~~\n";
+    let mut syntax = parse("md", Rope::from_str(text), None).unwrap();
+    let colors = syntax.line_colors(3..4);
+    assert!(colors.contains(&6));
+    let fence = syntax.embedded.last().unwrap().1.clone();
+    let mut changed = syntax.source.clone();
+    changed.insert(3, "雪");
+    syntax.shift(changed.clone());
+    assert_eq!(syntax.line_colors(3..4), colors);
+    let parsed = parse("md", changed, Some(syntax)).unwrap();
+    assert!(Arc::ptr_eq(&fence, &parsed.embedded.last().unwrap().1));
+    assert_eq!(parsed.line_colors(3..4), colors);
 }
