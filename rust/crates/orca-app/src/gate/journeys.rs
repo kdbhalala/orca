@@ -336,6 +336,52 @@ async fn fresh_profile_terminal(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Resul
     gate.type_text(marker, cx).await?;
     gate.wait_term_contains(marker, WAIT_TIMEOUT, cx).await?;
     gate.press_spec("ctrl-u", cx)?;
+    // Confirm focus returns to the terminal after opening and closing overlays.
+    for (name, open_key, close_key) in [
+        (
+            "palette",
+            if cfg!(target_os = "macos") {
+                "cmd-j"
+            } else {
+                "ctrl-shift-j"
+            },
+            "escape",
+        ),
+        (
+            "terminal-search",
+            if cfg!(target_os = "macos") {
+                "cmd-f"
+            } else {
+                "ctrl-shift-f"
+            },
+            "escape",
+        ),
+        ("settings", "cmd-,", "escape"),
+    ] {
+        gate.press_spec(open_key, cx)?;
+        gate.frame(cx)?;
+        gate.press_spec(close_key, cx)?;
+        gate.frame(cx)?;
+        let token = format!("focus-{name}-ok");
+        gate.run_shell_command(&format!("echo {token}"), cx).await?;
+        gate.wait_term_contains(&token, WAIT_TIMEOUT, cx).await?;
+    }
+    // Workspace dialog via click + Cancel/Escape.
+    gate.click("add-workspace", cx).await?;
+    gate.press_spec("escape", cx)?;
+    gate.frame(cx)?;
+    gate.run_shell_command("echo focus-dialog-ok", cx).await?;
+    gate.wait_term_contains("focus-dialog-ok", WAIT_TIMEOUT, cx)
+        .await?;
+    // Verify an app shortcut still fires after closing overlays.
+    gate.press_spec("cmd-,", cx)?;
+    gate.frame(cx)?;
+    let opened = gate
+        .window
+        .update(cx, |shell, _, _| shell.is_settings_open())?;
+    anyhow::ensure!(opened, "App shortcut Cmd-, failed after focus return");
+    gate.press_spec("escape", cx)?;
+    gate.frame(cx)?;
     Ok(())
 }
 

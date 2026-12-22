@@ -46,9 +46,8 @@ impl Editor {
             }
             (true, "s") => self.save(false, cx),
             (_, "escape") => {
-                self.close_find(cx);
+                self.close_find(Some(w), cx);
                 self.closing = false;
-                w.focus(&self.focus, cx);
             }
             (true, "v") => {
                 if let Some(s) = cx.read_from_clipboard().and_then(|i| i.text()) {

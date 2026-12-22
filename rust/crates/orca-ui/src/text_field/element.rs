@@ -6,9 +6,10 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, Entity, FocusHandle, Font, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, Pixels, Point, SharedString, Style, TextAlign, TextRun,
-    UnderlineStyle, Window, WrappedLine, fill, point, px, size,
+    App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity, FocusHandle, Font,
+    GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine,
+    fill, point, px, size,
 };
 
 use super::{TextField, register_input_handler};
@@ -54,6 +55,104 @@ impl FieldLayout {
             y += h;
         }
         0
+    }
+
+    /// Returns `(start_byte, end_byte)` of the visual wrapped row containing `byte_idx`.
+    pub fn visual_row_bounds_for_byte(&self, byte_idx: usize) -> Option<(usize, usize)> {
+        let lines = self.wrapped.as_ref()?;
+        if lines.is_empty() {
+            return None;
+        }
+        for (i, line) in lines.iter().enumerate() {
+            let line_start = self.line_byte_starts[i];
+            let line_len = line.len();
+            let line_end = line_start + line_len;
+            let is_last = i + 1 == lines.len();
+            if byte_idx <= line_end || is_last {
+                let local = byte_idx.saturating_sub(line_start).min(line_len);
+                let mut row_start = 0usize;
+                for wb in &line.wrap_boundaries {
+                    let run = &line.unwrapped_layout.runs[wb.run_ix];
+                    let row_end = run.glyphs[wb.glyph_ix].index;
+                    if local < row_end {
+                        return Some((line_start + row_start, line_start + row_end));
+                    }
+                    row_start = row_end;
+                }
+                return Some((line_start + row_start, line_end));
+            }
+        }
+        None
+    }
+
+    /// Moves one visual wrapped row up or down while keeping `preferred_x`.
+    pub fn visual_move_vertical(
+        &self,
+        byte_idx: usize,
+        down: bool,
+        preferred_x: Option<Pixels>,
+    ) -> Option<(usize, Pixels)> {
+        let lines = self.wrapped.as_ref()?;
+        if lines.is_empty() {
+            return None;
+        }
+        // Build flat list of (line_idx, row_idx_in_line, row_start_byte, row_end_byte, row_y).
+        let mut rows: Vec<(usize, usize, usize, usize, Pixels)> = Vec::new();
+        let mut cur_row = 0usize;
+        let mut y = px(0.0);
+        for (i, line) in lines.iter().enumerate() {
+            let line_start = self.line_byte_starts[i];
+            let line_len = line.len();
+            let mut row_start = 0usize;
+            for (r, wb) in line.wrap_boundaries.iter().enumerate() {
+                let run = &line.unwrapped_layout.runs[wb.run_ix];
+                let row_end = run.glyphs[wb.glyph_ix].index;
+                if byte_idx >= line_start + row_start && byte_idx < line_start + row_end {
+                    cur_row = rows.len();
+                }
+                rows.push((i, r, row_start, row_end, y));
+                row_start = row_end;
+                y += self.line_height;
+            }
+            let r = line.wrap_boundaries.len();
+            if byte_idx >= line_start + row_start
+                && (byte_idx <= line_start + line_len || i + 1 == lines.len())
+            {
+                cur_row = rows.len();
+            }
+            rows.push((i, r, row_start, line_len, y));
+            y += self.line_height;
+        }
+        let target_x = preferred_x.unwrap_or_else(|| {
+            let (li, _, _, _, row_y) = rows[cur_row];
+            let pos = self.point_for_byte(byte_idx);
+            let _ = (li, row_y);
+            pos.x - self.origin.x
+        });
+        let next_row = if down {
+            (cur_row + 1).min(rows.len() - 1)
+        } else {
+            cur_row.saturating_sub(1)
+        };
+        if next_row == cur_row {
+            return Some((
+                if down {
+                    let (li, _, _, end, _) = rows[cur_row];
+                    self.line_byte_starts[li] + end
+                } else {
+                    0
+                },
+                target_x,
+            ));
+        }
+        let (li, ri, rstart, rend, _) = rows[next_row];
+        let line = &lines[li];
+        let rel = point(target_x.max(px(0.0)), self.line_height * (ri as f32 + 0.5));
+        let local = line
+            .closest_index_for_position(rel, self.line_height)
+            .unwrap_or_else(|n| n)
+            .clamp(rstart, rend);
+        Some((self.line_byte_starts[li] + local, target_x))
     }
 
     /// Computes screen bounds for a byte range in `display_text()` (for IME candidate window).
@@ -112,6 +211,8 @@ pub(crate) struct TextFieldElement {
     pub disabled: bool,
     pub multiline: bool,
     pub max_lines: usize,
+    pub cached_wrapped_rows: Option<usize>,
+    pub selecting: bool,
     pub selection: Range<usize>,
     pub caret: usize,
     pub marked: Option<Range<usize>>,
@@ -125,6 +226,8 @@ pub(crate) struct PrepaintState {
     layout: FieldLayout,
     selection_rects: Vec<Bounds<Pixels>>,
     caret_rect: Option<Bounds<Pixels>>,
+    total_rows: usize,
+    requested_rows: usize,
 }
 
 impl Element for TextFieldElement {
@@ -156,7 +259,9 @@ impl Element for TextFieldElement {
             let content_lines = if self.placeholder {
                 2
             } else {
-                self.text.split('\n').count().clamp(2, self.max_lines)
+                self.cached_wrapped_rows
+                    .unwrap_or_else(|| self.text.split('\n').count())
+                    .clamp(2, self.max_lines)
             };
             style.size.height = (self.line_height * content_lines as f32).min(max_h).into();
         } else {
@@ -275,11 +380,20 @@ impl Element for TextFieldElement {
             None
         };
 
+        let requested_rows = if self.placeholder {
+            2
+        } else {
+            self.cached_wrapped_rows
+                .unwrap_or_else(|| self.text.split('\n').count())
+                .clamp(2, self.max_lines)
+        };
         *self.layout_slot.borrow_mut() = Some(layout.clone());
         PrepaintState {
             layout,
             selection_rects,
             caret_rect,
+            total_rows: total_rows.max(1),
+            requested_rows,
         }
     }
 
@@ -303,12 +417,50 @@ impl Element for TextFieldElement {
         );
         let new_sx = bounds.origin.x - prepaint.layout.origin.x;
         let new_sy = bounds.origin.y - prepaint.layout.origin.y;
-        if new_sx != self.scroll_x || new_sy != self.scroll_y {
+        let new_rows = self.multiline.then_some(prepaint.total_rows);
+        let rows_changed = self.multiline
+            && !self.placeholder
+            && (self.cached_wrapped_rows != new_rows
+                || prepaint.total_rows.clamp(2, self.max_lines) != prepaint.requested_rows);
+        if new_sx != self.scroll_x || new_sy != self.scroll_y || rows_changed {
             let entity = self.entity.clone();
+            let notify_resize = rows_changed
+                && prepaint.total_rows.clamp(2, self.max_lines) != prepaint.requested_rows;
             window.defer(cx, move |_, cx| {
-                entity.update(cx, |field, _| {
+                entity.update(cx, |field, cx| {
                     field.scroll_x = new_sx;
                     field.scroll_y = new_sy;
+                    if let Some(r) = new_rows {
+                        field.cached_wrapped_rows = Some(r);
+                    }
+                    if notify_resize {
+                        cx.notify();
+                    }
+                });
+            });
+        }
+        // Track active drag at window level so selection continues outside the field and stops on release.
+        if self.selecting {
+            let entity_move = self.entity.clone();
+            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                entity_move.update(cx, |field, cx| {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        field.drag_to(ev.position, cx);
+                    } else if field.selecting {
+                        field.selecting = false;
+                    }
+                });
+            });
+            let entity_up = self.entity.clone();
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                entity_up.update(cx, |field, _| {
+                    field.selecting = false;
                 });
             });
         }

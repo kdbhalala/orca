@@ -115,33 +115,14 @@ impl Buffer {
         self.grouping = false;
     }
 
-    /// Drops text and undo/redo history, overwriting owned string/chunk storage on best effort.
-    pub fn zeroize_and_clear(&mut self) {
-        fn clear_state(state: &mut BufferState) {
-            let n = state.text.len_bytes();
-            if n > 0 {
-                let blanks = "\0".repeat(n.min(4096));
-                let mut left = state.text.len_chars();
-                state.text.remove(0..left);
-                while left > 0 {
-                    let chunk = left.min(blanks.len());
-                    state.text.insert(0, &blanks[..chunk]);
-                    left -= chunk;
-                }
-                state.text.remove(0..state.text.len_chars());
-            }
-            state.selections.clear();
-            state.selections.push(0..0);
-            state.revision = 0;
-        }
-        clear_state(&mut self.state);
-        clear_state(&mut self.saved);
-        for s in &mut self.undo {
-            clear_state(s);
-        }
-        for s in &mut self.redo {
-            clear_state(s);
-        }
+    /// Drops text and undo/redo history.
+    pub fn clear(&mut self) {
+        self.state = BufferState {
+            text: Rope::new(),
+            selections: std::iter::once(0..0).collect(),
+            revision: 0,
+        };
+        self.saved = self.state.clone();
         self.undo.clear();
         self.redo.clear();
         self.grouping = false;
@@ -166,7 +147,7 @@ impl Buffer {
                 out.push(r);
             }
         }
-        if !out.is_empty() {
+        if !out.is_empty() && out != self.state.selections {
             self.grouping = false;
             self.state.selections = out;
         }
@@ -513,11 +494,11 @@ mod tests {
     }
 
     #[test]
-    fn zeroize_clears_text_and_history() {
+    fn clear_drops_text_and_history() {
         let mut b = Buffer::new("secret");
         b.select_one(6..6);
         b.insert("-more", false);
-        b.zeroize_and_clear();
+        b.clear();
         assert_eq!(b.text().to_string(), "");
         assert!(!b.undo());
         assert!(!b.redo());

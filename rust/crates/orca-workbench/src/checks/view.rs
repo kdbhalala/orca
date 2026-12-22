@@ -20,7 +20,7 @@ fn action(
     variant: ButtonVariant,
     theme: &OrcaTheme,
     cx: &mut Context<ChecksPanel>,
-    run: impl Fn(&mut ChecksPanel, &mut Context<ChecksPanel>) + 'static,
+    run: impl Fn(&mut ChecksPanel, &mut Window, &mut Context<ChecksPanel>) + 'static,
 ) -> AnyElement {
     let el = div()
         .id(id)
@@ -33,9 +33,9 @@ fn action(
                 .size(ButtonSize::Xs)
                 .build(theme),
         )
-        .on_click(cx.listener(move |panel, _, _, cx| {
+        .on_click(cx.listener(move |panel, _, window, cx| {
             if panel.busy.is_none() {
-                run(panel, cx);
+                run(panel, window, cx);
             }
         }));
     #[cfg(feature = "gate")]
@@ -180,7 +180,7 @@ impl ChecksPanel {
                 ButtonVariant::Outline,
                 theme,
                 cx,
-                move |panel, cx| panel.write(Write::Push(push.clone()), cx),
+                move |panel, _, cx| panel.write(Write::Push(push.clone()), cx),
             ))
             .into_any_element()
     }
@@ -209,7 +209,7 @@ impl ChecksPanel {
                 ButtonVariant::Default,
                 theme,
                 cx,
-                |panel, cx| panel.open_form(cx),
+                |panel, window, cx| panel.open_form(window, cx),
             ));
         }
         let mut out = vec![card.into_any_element()];
@@ -290,7 +290,7 @@ impl ChecksPanel {
                     ButtonVariant::Outline,
                     theme,
                     cx,
-                    |panel, cx| {
+                    |panel, _, cx| {
                         if let Some(form) = &mut panel.form {
                             form.review.draft = !form.review.draft;
                             cx.notify();
@@ -303,9 +303,8 @@ impl ChecksPanel {
                     ButtonVariant::Ghost,
                     theme,
                     cx,
-                    |panel, cx| {
-                        panel.form = None;
-                        cx.notify();
+                    |panel, window, cx| {
+                        panel.close_form(Some(window), cx);
                     },
                 ))
                 .child(action(
@@ -314,7 +313,7 @@ impl ChecksPanel {
                     ButtonVariant::Default,
                     theme,
                     cx,
-                    move |panel, cx| {
+                    move |panel, _, cx| {
                         panel.write(Write::Create(create_branch.clone(), new.clone()), cx);
                     },
                 ))
@@ -376,7 +375,7 @@ impl ChecksPanel {
                 ButtonVariant::Outline,
                 theme,
                 cx,
-                move |_, cx| {
+                move |_, _, cx| {
                     if let Some(permit) = DesktopPermit::acquire() {
                         orca_ui::desktop::open_external(cx, permit, &url);
                     }
@@ -391,7 +390,7 @@ impl ChecksPanel {
                 ButtonVariant::Outline,
                 theme,
                 cx,
-                move |panel, cx| panel.write(Write::Ready(ready.clone()), cx),
+                move |panel, _, cx| panel.write(Write::Ready(ready.clone()), cx),
             ));
         }
         if review.state == ReviewState::Open && review.has_rerunnable_checks() {
@@ -402,7 +401,7 @@ impl ChecksPanel {
                 ButtonVariant::Outline,
                 theme,
                 cx,
-                move |panel, cx| panel.write(Write::Rerun(rerun.clone()), cx),
+                move |panel, _, cx| panel.write(Write::Rerun(rerun.clone()), cx),
             ));
         }
         let header = div()
@@ -533,7 +532,7 @@ impl ChecksPanel {
                 variant,
                 theme,
                 cx,
-                move |panel, cx| {
+                move |panel, _, cx| {
                     if let Some(confirm) = panel.on_merge.clone() {
                         confirm(merged.clone(), method, warnings.clone(), cx);
                     }
@@ -550,9 +549,8 @@ impl ChecksPanel {
         let key = &event.keystroke;
         match key.key.as_str() {
             "escape" => {
-                self.form = None;
+                self.close_form(Some(window), cx);
                 cx.stop_propagation();
-                cx.notify();
             }
             "tab" => {
                 form.field = if key.modifiers.shift {
@@ -587,7 +585,7 @@ impl Render for ChecksPanel {
             ButtonVariant::Ghost,
             &theme,
             cx,
-            |panel, cx| panel.refresh(cx),
+            |panel, _, cx| panel.refresh(cx),
         );
         let header = div()
             .flex()

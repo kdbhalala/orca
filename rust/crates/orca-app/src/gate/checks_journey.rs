@@ -57,6 +57,14 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     show(gate, &state, "none", "no review", cx).await?;
     gate.click("checks-new", cx).await?;
     gate.frame(cx)?;
+    // Escape closes the PR form and returns focus to the terminal.
+    gate.press_spec("escape", cx)?;
+    gate.frame(cx)?;
+    gate.run_shell_command("echo focus-pr-form-ok", cx).await?;
+    gate.wait_term_contains("focus-pr-form-ok", WAIT_TIMEOUT, cx)
+        .await?;
+    gate.click("checks-new", cx).await?;
+    gate.frame(cx)?;
     gate.shot("checks-create", cx)?;
     gate.click("checks-body", cx).await?;
     gate.window.update(cx, |shell, window, cx| {

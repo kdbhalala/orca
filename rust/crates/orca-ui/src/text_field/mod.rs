@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -33,6 +34,8 @@ pub const DEFAULT_MAX_LINES: usize = 6;
 const LINE_HEIGHT_RATIO: f32 = 1.4;
 /// Bullet character rendered in password mode.
 const PASSWORD_DOT: char = '\u{2022}';
+/// Typing pause that starts a new undo group.
+pub(crate) const UNDO_GROUP_PAUSE: Duration = Duration::from_millis(800);
 
 /// Events emitted by [`TextField`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +71,9 @@ pub struct TextField {
     scroll_y: Pixels,
     scroll_to_caret: bool,
     selecting: bool,
+    preferred_x: Option<Pixels>,
+    cached_wrapped_rows: Option<usize>,
+    last_edit_at: Option<Instant>,
     last_layout: Rc<RefCell<Option<FieldLayout>>>,
 }
 
@@ -93,7 +99,7 @@ impl fmt::Debug for TextField {
 impl Drop for TextField {
     fn drop(&mut self) {
         if self.password {
-            self.buffer.zeroize_and_clear();
+            self.buffer.clear();
             self.preedit_before = None;
             self.marked = None;
         }
@@ -129,6 +135,9 @@ impl TextField {
             scroll_y: px(0.0),
             scroll_to_caret: false,
             selecting: false,
+            preferred_x: None,
+            cached_wrapped_rows: None,
+            last_edit_at: None,
             last_layout: Rc::new(RefCell::new(None)),
         }
     }
@@ -214,7 +223,7 @@ impl TextField {
     pub fn set_password(&mut self, password: bool, cx: &mut Context<Self>) {
         if self.password != password {
             if self.password {
-                self.buffer.zeroize_and_clear();
+                self.buffer.clear();
                 self.preedit_before = None;
                 self.marked = None;
             }
@@ -267,25 +276,31 @@ impl TextField {
     pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
         let cleaned = self.clean(value);
         if self.password {
-            self.buffer.zeroize_and_clear();
+            self.buffer.clear();
         }
         self.buffer.reset_text(&cleaned);
         self.anchor = None;
         self.marked = None;
         self.preedit_before = None;
+        self.preferred_x = None;
+        self.last_edit_at = None;
+        self.cached_wrapped_rows = None;
         self.scroll_to_caret = true;
         cx.notify();
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         if self.password {
-            self.buffer.zeroize_and_clear();
+            self.buffer.clear();
         } else {
             self.buffer.reset_text("");
         }
         self.anchor = None;
         self.marked = None;
         self.preedit_before = None;
+        self.preferred_x = None;
+        self.last_edit_at = None;
+        self.cached_wrapped_rows = None;
         self.scroll_x = px(0.0);
         self.scroll_y = px(0.0);
         cx.emit(TextFieldEvent::Changed(String::new()));
@@ -522,12 +537,14 @@ impl Render for TextField {
             } else {
                 theme.foreground()
             },
-            selection_color: theme.ring().opacity(0.28),
+            selection_color: theme.selection_bg(),
             caret_color: theme.foreground(),
             focused,
             disabled: self.disabled,
             multiline: self.multiline,
             max_lines: self.max_lines,
+            cached_wrapped_rows: self.cached_wrapped_rows,
+            selecting: self.selecting,
             selection: sel_bytes,
             caret: caret_byte,
             marked: marked_bytes,

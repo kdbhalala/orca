@@ -232,7 +232,10 @@ impl TerminalView {
                     .w(px(22.0))
                     .h(px(22.0))
                     .rounded(px(theme.radii().sm))
-                    .on_click(cx.listener(|this, _, _, cx| this.close_search(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_search(cx);
+                        window.focus(&this.focus_handle, cx);
+                    }))
                     .child(icon(LucideIcon::X, px(12.0), theme.muted_foreground())),
             )
             .into_any_element()

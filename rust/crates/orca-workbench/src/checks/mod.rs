@@ -49,6 +49,8 @@ pub(crate) struct Form {
     pub field: Field,
     pub fields: [Entity<TextField>; 3],
     _subs: Vec<Subscription>,
+    pub return_focus: Option<FocusHandle>,
+    pub window: Option<gpui::AnyWindowHandle>,
 }
 
 impl Field {
@@ -84,6 +86,7 @@ impl Write {
 
 /// The last argument holds the confirmation's warning lines.
 pub type OnMerge = Rc<dyn Fn(Review, MergeMethod, Vec<String>, &mut App)>;
+pub type OnCloseForm = Rc<dyn Fn(Option<FocusHandle>, &mut gpui::Window, &mut App)>;
 
 pub struct ChecksPanel {
     pub(crate) target: Target,
@@ -95,6 +98,7 @@ pub struct ChecksPanel {
     /// A passing failure while an older review stays on screen.
     pub(crate) stale: Option<String>,
     pub(crate) on_merge: Option<OnMerge>,
+    pub(crate) on_close_form: Option<OnCloseForm>,
     pub(crate) focus: Option<FocusHandle>,
     schedule: Schedule,
     seen: HashMap<PathBuf, (Duration, Loaded)>,
@@ -118,6 +122,7 @@ impl Default for ChecksPanel {
             notice: None,
             stale: None,
             on_merge: None,
+            on_close_form: None,
             focus: None,
             schedule: Schedule::default(),
             seen: HashMap::new(),
@@ -325,7 +330,7 @@ impl ChecksPanel {
                 panel.schedule.invalidate();
                 if panel.target == Target::Local(root) {
                     match result {
-                        Ok(()) if creating => panel.form = None,
+                        Ok(()) if creating => panel.close_form(None, cx),
                         Ok(()) => {}
                         Err(error) => panel.notice = Some(error),
                     }
@@ -379,7 +384,31 @@ impl ChecksPanel {
             .map(|form| form.fields[form.field.index()].clone())
     }
 
-    pub(crate) fn open_form(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_form(&mut self, window: Option<&mut gpui::Window>, cx: &mut Context<Self>) {
+        let Some(form) = self.form.take() else {
+            return;
+        };
+        let target = form.return_focus.filter(|h| self.focus.as_ref() != Some(h));
+        let on_close = self.on_close_form.clone();
+        let fallback = self.focus.clone();
+        let apply = move |w: &mut gpui::Window, cx: &mut App| {
+            if let Some(cb) = &on_close {
+                cb(target, w, cx);
+            } else if let Some(h) = target.or(fallback) {
+                w.focus(&h, cx);
+            }
+        };
+        if let Some(w) = window {
+            apply(w, cx);
+        } else if let Some(handle) = form.window {
+            let _ = cx.update_window(handle, |_, w, cx| {
+                apply(w, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_form(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         if let Some(Loaded::Review(branch, data)) = &self.loaded {
             let review = NewReview {
                 title: branch.subject.clone(),
@@ -387,11 +416,14 @@ impl ChecksPanel {
                 base: data.default_branch.clone(),
                 draft: false,
             };
+            let return_focus = window.focused(cx);
+            let form_window = Some(window.window_handle());
             let title_field = cx.new(|cx| {
                 TextField::new("Title", cx)
                     .with_value(&review.title)
                     .density(InputDensity::Compact)
             });
+            orca_ui::text_field::focus_field(&title_field, window, cx);
             let body_field = cx.new(|cx| {
                 TextField::new("Description", cx)
                     .with_value(&review.body)
@@ -437,6 +469,8 @@ impl ChecksPanel {
                 field: Field::Title,
                 fields: [title_field, body_field, base_field],
                 _subs: subs,
+                return_focus,
+                window: form_window,
             });
             cx.notify();
         }

@@ -176,9 +176,7 @@ impl WorkbenchShell {
         self.checks
             .update(cx, |panel, cx| panel.set_covered(false, cx));
         self.send_settings();
-        if let Some(focus) = page.return_focus {
-            window.focus(&focus, cx);
-        }
+        self.restore_focus(page.return_focus, window, cx);
         self.agent_status.set_covered(false);
         self.set_active_rail_item(page.return_rail, cx);
         self.acknowledge_on_screen_attention(cx);

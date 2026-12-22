@@ -1,6 +1,7 @@
 //! Keyboard, mouse, scroll, and IME (`EntityInputHandler`) handling for `TextField`.
 
 use std::ops::Range;
+use std::time::Instant;
 
 use gpui::{
     Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -8,10 +9,16 @@ use gpui::{
     UTF16Selection, Window, px,
 };
 
-use super::{TextField, TextFieldEvent};
+use super::{TextField, TextFieldEvent, UNDO_GROUP_PAUSE};
 
 impl TextField {
-    fn move_caret(&mut self, target: usize, extend: bool, cx: &mut Context<Self>) {
+    pub(super) fn move_caret(&mut self, target: usize, extend: bool, cx: &mut Context<Self>) {
+        self.preferred_x = None;
+        self.move_caret_keep_col(target, extend, cx);
+    }
+
+    fn move_caret_keep_col(&mut self, target: usize, extend: bool, cx: &mut Context<Self>) {
+        self.last_edit_at = None;
         let len = self.buffer.text().len_chars();
         let target = target.min(len);
         if extend {
@@ -26,6 +33,36 @@ impl TextField {
             self.anchor = None;
             self.buffer.select_one(target..target);
         }
+        self.scroll_to_caret = true;
+        cx.notify();
+    }
+
+    fn visual_line_target(&self, end: bool) -> Option<usize> {
+        if !self.multiline {
+            return None;
+        }
+        let layout = self.last_layout.borrow();
+        let layout = layout.as_ref()?;
+        let byte = self.display_byte_for_char(self.caret_char());
+        let (start_b, end_b) = layout.visual_row_bounds_for_byte(byte)?;
+        let target_b = if end { end_b } else { start_b };
+        Some(self.char_for_display_byte(target_b))
+    }
+
+    pub(super) fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.selecting || self.disabled {
+            return;
+        }
+        let Some(layout) = self.last_layout.borrow().clone() else {
+            return;
+        };
+        let char_idx = self.char_for_display_byte(layout.byte_index_for_point(position));
+        let anchor = self.anchor.unwrap_or(self.buffer.state.selections[0].start);
+        self.anchor = Some(anchor);
+        self.preferred_x = None;
+        self.last_edit_at = None;
+        self.buffer
+            .select_one(anchor.min(char_idx)..anchor.max(char_idx));
         self.scroll_to_caret = true;
         cx.notify();
     }
@@ -108,8 +145,12 @@ impl TextField {
                 let right = key == "right";
                 let sel = self.buffer.state.selections[0].clone();
                 let target = if line_mod {
-                    let (start, end) = self.buffer.line_bounds_at(self.caret_char());
-                    if right { end } else { start }
+                    if let Some(v) = self.visual_line_target(right) {
+                        v
+                    } else {
+                        let (start, end) = self.buffer.line_bounds_at(self.caret_char());
+                        if right { end } else { start }
+                    }
                 } else if word_mod {
                     self.buffer.step_word(self.caret_char(), right)
                 } else if !sel.is_empty() && !m.shift {
@@ -129,6 +170,8 @@ impl TextField {
                     } else {
                         0
                     }
+                } else if let Some(v) = self.visual_line_target(end) {
+                    v
                 } else {
                     let (start, line_end) = self.buffer.line_bounds_at(self.caret_char());
                     if end { line_end } else { start }
@@ -147,26 +190,43 @@ impl TextField {
                     self.move_caret(target, m.shift, cx);
                     cx.stop_propagation();
                 } else if self.multiline {
-                    let caret = self.caret_char();
-                    let rope = self.buffer.text();
-                    let line = rope.char_to_line(caret);
-                    let col = caret - rope.line_to_char(line);
-                    let next_line = if down {
-                        (line + 1).min(rope.len_lines().saturating_sub(1))
-                    } else {
-                        line.saturating_sub(1)
+                    let visual = {
+                        let layout = self.last_layout.borrow();
+                        layout.as_ref().and_then(|l| {
+                            let b = self.display_byte_for_char(self.caret_char());
+                            l.visual_move_vertical(b, down, self.preferred_x)
+                                .map(|(nb, x)| (self.char_for_display_byte(nb), x))
+                        })
                     };
-                    let (start, end) = self.buffer.line_bounds_at(rope.line_to_char(next_line));
-                    let target = (start + col).min(end);
-                    self.move_caret(target, m.shift, cx);
+                    if let Some((target, x)) = visual {
+                        self.preferred_x = Some(x);
+                        self.move_caret_keep_col(target, m.shift, cx);
+                    } else {
+                        let caret = self.caret_char();
+                        let rope = self.buffer.text();
+                        let line = rope.char_to_line(caret);
+                        let col = caret - rope.line_to_char(line);
+                        let next_line = if down {
+                            (line + 1).min(rope.len_lines().saturating_sub(1))
+                        } else {
+                            line.saturating_sub(1)
+                        };
+                        let (start, end) = self.buffer.line_bounds_at(rope.line_to_char(next_line));
+                        let target = (start + col).min(end);
+                        self.move_caret_keep_col(target, m.shift, cx);
+                    }
                     cx.stop_propagation();
                 }
             }
             "backspace" | "delete" => {
                 let right = key == "delete";
                 let target = if line_mod {
-                    let (start, end) = self.buffer.line_bounds_at(self.caret_char());
-                    if right { end } else { start }
+                    if let Some(v) = self.visual_line_target(right) {
+                        v
+                    } else {
+                        let (start, end) = self.buffer.line_bounds_at(self.caret_char());
+                        if right { end } else { start }
+                    }
                 } else if word_mod {
                     self.buffer.step_word(self.caret_char(), right)
                 } else {
@@ -258,7 +318,12 @@ impl TextField {
                 self.anchor = None;
             }
         } else {
-            let group = !cleaned.contains('\n') && cleaned.chars().count() == 1;
+            let now = Instant::now();
+            let breaks_group = cleaned.chars().any(char::is_whitespace);
+            let pause_expired = self
+                .last_edit_at
+                .is_some_and(|t| now.saturating_duration_since(t) > UNDO_GROUP_PAUSE);
+            let group = !breaks_group && !pause_expired && cleaned.chars().count() == 1;
             if let Some((before, orig_range)) = self.preedit_before.take() {
                 self.buffer.state = before;
                 let r = self.buffer.text();
@@ -271,9 +336,16 @@ impl TextField {
                 self.buffer.insert(&cleaned, false);
                 self.buffer.break_undo_group();
             } else {
-                self.buffer.select_one(start_char..end_char);
+                if !group {
+                    self.buffer.break_undo_group();
+                }
+                if (start_char..end_char) != self.buffer.state.selections[0] {
+                    self.buffer.select_one(start_char..end_char);
+                }
                 self.buffer.insert(&cleaned, group);
             }
+            self.last_edit_at = (!breaks_group).then_some(now);
+            self.preferred_x = None;
             self.marked = None;
             self.anchor = None;
         }
@@ -334,17 +406,8 @@ impl TextField {
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) || self.disabled {
             return;
         }
-        let Some(layout) = self.last_layout.borrow().clone() else {
-            return;
-        };
-        let char_idx = self.char_for_display_byte(layout.byte_index_for_point(event.position));
-        let anchor = self.anchor.unwrap_or(self.buffer.state.selections[0].start);
-        self.anchor = Some(anchor);
-        self.buffer
-            .select_one(anchor.min(char_idx)..anchor.max(char_idx));
-        self.scroll_to_caret = true;
+        self.drag_to(event.position, cx);
         cx.stop_propagation();
-        cx.notify();
     }
 
     pub(super) fn handle_mouse_up(

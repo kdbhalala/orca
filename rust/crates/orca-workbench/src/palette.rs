@@ -90,6 +90,7 @@ pub struct Dialog {
     fields: Option<[Entity<TextField>; 3]>,
     _subs: Vec<Subscription>,
     focus_pending: Option<usize>,
+    return_focus: Option<gpui::FocusHandle>,
 }
 #[cfg(feature = "headless-render")]
 impl Dialog {
@@ -173,9 +174,16 @@ impl WorkbenchShell {
                 vec![]
             },
             focus_pending: Some(0),
+            return_focus: None,
             ..Default::default()
         });
         self.ensure_dialog_fields(cx);
+        cx.notify();
+    }
+
+    fn close_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let return_focus = self.dialog.take().and_then(|d| d.return_focus);
+        self.restore_focus(return_focus, w, cx);
         cx.notify();
     }
     pub(crate) fn key(
@@ -192,8 +200,12 @@ impl WorkbenchShell {
                 k.modifiers.control && k.modifiers.shift
             }
         {
+            let prev = w.focused(cx);
             self.close_settings(w, cx);
             self.open_dialog(false, cx);
+            if let Some(d) = self.dialog.as_mut() {
+                d.return_focus = prev;
+            }
             cx.stop_propagation();
             return;
         }
@@ -234,9 +246,8 @@ impl WorkbenchShell {
                 cx.notify();
             }
             "escape" => {
-                self.dialog = None;
+                self.close_dialog(w, cx);
                 cx.stop_propagation();
-                cx.notify();
             }
             "down" if !d.create => {
                 let tree = &self.sidebar_model.read(cx).tree;
@@ -351,8 +362,7 @@ impl WorkbenchShell {
             items[i].id.clone()
         };
         (self.select)(id, w, cx);
-        self.dialog = None;
-        cx.notify();
+        self.close_dialog(w, cx);
     }
     pub(crate) fn overlay(
         &mut self,
@@ -363,10 +373,13 @@ impl WorkbenchShell {
         self.dialog.as_ref()?;
         self.ensure_dialog_fields(cx);
         let d = self.dialog.as_mut()?;
-        if let Some(idx) = d.focus_pending.take()
-            && let Some(fields) = &d.fields
-        {
-            orca_ui::text_field::focus_field(&fields[idx], window, cx);
+        if let Some(idx) = d.focus_pending.take() {
+            if d.return_focus.is_none() {
+                d.return_focus = window.focused(cx);
+            }
+            if let Some(fields) = &d.fields {
+                orca_ui::text_field::focus_field(&fields[idx], window, cx);
+            }
         }
         if let Some(fields) = &d.fields {
             for (i, field) in fields.iter().enumerate() {
@@ -389,10 +402,9 @@ impl WorkbenchShell {
                     .variant(ButtonVariant::Ghost)
                     .build(t),
             )
-            .on_click(cx.listener(|s, _, _, cx| {
+            .on_click(cx.listener(|s, _, w, cx| {
                 if !s.dialog.as_ref().is_some_and(|d| d.busy) {
-                    s.dialog = None;
-                    cx.notify()
+                    s.close_dialog(w, cx);
                 }
             }));
         let mut footer = div()

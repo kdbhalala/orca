@@ -492,7 +492,7 @@ impl Gate {
                     .multiline(true)
                     .max_lines(4)
                     .with_value(
-                        "Exports widgets and handles IME composition.\n\n- Single shared TextField entity\n- Grapheme and word navigation\n- Wraps cleanly when a single line is wider than the field viewport width",
+                        "Exports widgets and handles IME composition in one long wrapping paragraph that naturally wraps across multiple visual rows without needing explicit line breaks, growing up to four rows before scrolling.",
                     )
             });
             let disabled = cx.new(|cx| {

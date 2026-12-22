@@ -157,6 +157,62 @@ fn password_mode_disables_copy_cut_redacts_debug_and_zeroizes_on_drop() {
 }
 
 #[test]
+fn typing_through_input_handler_groups_word_and_breaks_on_move_paste_or_pause() {
+    with_field(
+        |cx| TextField::new("Input", cx),
+        |cx, field| {
+            cx.update_window(cx.window_handle(), |_, window, cx| {
+                field.update(cx, |f, cx| {
+                    for ch in ["h", "e", "l", "l", "o"] {
+                        f.replace_text_in_range(None, ch, window, cx);
+                    }
+                    assert_eq!(f.value(), "hello");
+                    f.undo(cx);
+                    assert_eq!(f.value(), "");
+                    f.redo(cx);
+                    assert_eq!(f.value(), "hello");
+
+                    // Moving the caret starts a new undo group.
+                    f.move_caret(0, false, cx);
+                    for ch in ["A", "B"] {
+                        f.replace_text_in_range(None, ch, window, cx);
+                    }
+                    assert_eq!(f.value(), "ABhello");
+                    f.undo(cx);
+                    assert_eq!(f.value(), "hello");
+
+                    // Paste starts its own undo step.
+                    f.move_caret(5, false, cx);
+                    f.replace_text_in_range(None, "x", window, cx);
+                    f.replace_text_in_range(None, "y", window, cx);
+                    f.paste_text("!", cx);
+                    f.replace_text_in_range(None, "z", window, cx);
+                    assert_eq!(f.value(), "helloxy!z");
+                    f.undo(cx);
+                    assert_eq!(f.value(), "helloxy!");
+                    f.undo(cx);
+                    assert_eq!(f.value(), "helloxy");
+                    f.undo(cx);
+                    assert_eq!(f.value(), "hello");
+
+                    // A typing pause starts a new undo group.
+                    f.replace_text_in_range(None, "1", window, cx);
+                    f.last_edit_at =
+                        Some(Instant::now() - UNDO_GROUP_PAUSE - Duration::from_millis(10));
+                    f.replace_text_in_range(None, "2", window, cx);
+                    assert_eq!(f.value(), "hello12");
+                    f.undo(cx);
+                    assert_eq!(f.value(), "hello1");
+                    f.undo(cx);
+                    assert_eq!(f.value(), "hello");
+                });
+            })
+            .unwrap();
+        },
+    );
+}
+
+#[test]
 fn debug_never_exposes_plain_field_contents() {
     with_field(
         |cx| TextField::new("Token", cx).with_value("super-private-value"),

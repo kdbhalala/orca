@@ -99,7 +99,7 @@ impl Editor {
                     cx.notify();
                 }
                 orca_ui::TextFieldEvent::Cancel => {
-                    this.close_find(cx);
+                    this.close_find(None, cx);
                 }
             },
         );
@@ -119,7 +119,7 @@ impl Editor {
                     cx.notify();
                 }
                 orca_ui::TextFieldEvent::Cancel => {
-                    this.close_find(cx);
+                    this.close_find(None, cx);
                 }
             },
         );
@@ -127,11 +127,14 @@ impl Editor {
         self.replace_field = Some(replace_field);
         self._find_subs = vec![sub_f, sub_r];
     }
-    fn close_find(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_find(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.find = None;
         self.find_field = None;
         self.replace_field = None;
         self._find_subs.clear();
+        if let Some(w) = window {
+            w.focus(&self.focus, cx);
+        }
         cx.notify();
     }
     fn empty(storage: Arc<dyn Storage>, ext: String, cx: &mut Context<Self>) -> Self {
@@ -615,7 +618,7 @@ impl Render for Editor {
                         "Case" => this.case = !this.case,
                         "Wrap" => this.wrap = !this.wrap,
                         "Save" => this.save(false, cx),
-                        _ => this.close_find(cx),
+                        _ => this.close_find(Some(w), cx),
                     }
                     cx.notify()
                 }))

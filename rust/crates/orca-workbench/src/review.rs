@@ -20,6 +20,8 @@ pub struct Review {
     busy: bool,
     comments: Vec<Value>,
     draft: Option<(usize, usize, Entity<TextField>, Subscription)>,
+    draft_return_focus: Option<FocusHandle>,
+    draft_window: Option<AnyWindowHandle>,
     focus: FocusHandle,
     pub scroll: UniformListScrollHandle,
 }
@@ -93,6 +95,8 @@ impl Review {
             busy: false,
             comments: vec![],
             draft: None,
+            draft_return_focus: None,
+            draft_window: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
         }
@@ -175,18 +179,37 @@ impl Review {
                 .density(orca_ui::primitives::InputDensity::Compact)
         });
         if let Some(w) = window {
+            self.draft_return_focus = w.focused(cx);
+            self.draft_window = Some(w.window_handle());
             orca_ui::text_field::focus_field(&field, w, cx);
         }
-        let sub = cx.subscribe(&field, |v, _, event: &TextFieldEvent, cx| match event {
-            TextFieldEvent::Submit => v.save_comment(false, cx),
-            TextFieldEvent::Cancel => {
-                v.draft = None;
-                cx.notify();
-            }
-            TextFieldEvent::Changed(_) | TextFieldEvent::Focused => {}
-        });
+        let weak_win = self.draft_window;
+        let sub = cx.subscribe(
+            &field,
+            move |v, _, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Submit => v.save_comment(false, cx),
+                TextFieldEvent::Cancel => {
+                    v.close_comment(weak_win, cx);
+                }
+                TextFieldEvent::Changed(_) | TextFieldEvent::Focused => {}
+            },
+        );
         self.draft = Some((i, n, field, sub));
         self.pending = None;
+    }
+
+    fn close_comment(&mut self, window: Option<AnyWindowHandle>, cx: &mut Context<Self>) {
+        self.draft = None;
+        let ret = self
+            .draft_return_focus
+            .take()
+            .unwrap_or_else(|| self.focus.clone());
+        if let Some(handle) = window {
+            let _ = cx.update_window(handle, |_, w, cx| {
+                w.focus(&ret, cx);
+            });
+        }
+        cx.notify();
     }
 
     fn save_comment(&mut self, delete: bool, cx: &mut Context<Self>) {
@@ -227,8 +250,9 @@ impl Review {
                 match result {
                     Ok(new) => {
                         v.comments = new;
-                        v.draft = None;
-                        v.message.clear()
+                        v.message.clear();
+                        let win = v.draft_window.take();
+                        v.close_comment(win, cx);
                     }
                     Err(e) => v.message = e,
                 }
@@ -383,8 +407,13 @@ impl Review {
                                 button("Save")
                                     .on_click(cx.listener(|v, _, _, cx| v.save_comment(false, cx))),
                             )
-                            .child(button("Cancel").on_click(cx.listener(|v, _, _, cx| {
+                            .child(button("Cancel").on_click(cx.listener(|v, _, w, cx| {
                                 v.draft = None;
+                                let ret = v
+                                    .draft_return_focus
+                                    .take()
+                                    .unwrap_or_else(|| v.focus.clone());
+                                w.focus(&ret, cx);
                                 cx.notify()
                             })));
                         if !text.is_empty() {

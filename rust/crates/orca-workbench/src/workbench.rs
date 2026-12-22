@@ -67,6 +67,14 @@ impl WorkbenchShell {
                 });
             }));
         });
+        let shell_for_focus = cx.entity().downgrade();
+        checks.update(cx, |panel, _| {
+            panel.on_close_form = Some(Rc::new(move |target, window, cx| {
+                let _ = shell_for_focus.update(cx, |shell, cx| {
+                    shell.restore_focus(target, window, cx);
+                });
+            }));
+        });
         let right = cx.new(|_| {
             let mut view = RightSidebarView::new(true);
             view.checks = Some(checks.clone());
@@ -419,6 +427,27 @@ impl WorkbenchShell {
         self.acknowledge_on_screen_attention(cx);
         cx.notify();
         true
+    }
+
+    /// Restores `target` if it is a leaf view (not the shell root), otherwise focuses the active terminal.
+    pub(crate) fn restore_focus(
+        &self,
+        target: Option<gpui::FocusHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(handle) = target
+            && handle != self.keyboard
+        {
+            window.focus(&handle, cx);
+            return;
+        }
+        if let Some(term) = self.tab_groups.read(cx).active_terminal_view(cx) {
+            let handle = gpui::Focusable::focus_handle(term.read(cx), cx);
+            window.focus(&handle, cx);
+        } else {
+            window.focus(&self.keyboard, cx);
+        }
     }
 
     pub fn set_sidebar_open(&mut self, open: bool, cx: &mut Context<Self>) {
