@@ -57,14 +57,27 @@ impl Gate {
             }
         } else {
             let mut frames = vec![];
+            let mut draws = vec![];
+            let mut presents = vec![];
             for i in 0..100 {
                 view.update(cx, |v, cx| {
                     v.scroll
                         .scroll_to_item_strict(i * rows / 100, gpui::ScrollStrategy::Top);
                     cx.notify()
                 });
-                frames.push(self.frame(cx)?);
+                // A clean window with needs_present set takes GPUI's present-only callback.
+                let draw = self.window.update(cx, |_, window, cx| {
+                    let start = Instant::now();
+                    window.draw(cx).clear(cx);
+                    start.elapsed().as_secs_f64() * 1000.
+                })?;
+                let present = self.frame(cx)?;
+                draws.push(draw);
+                presents.push(present);
+                frames.push(draw + present);
             }
+            draws.sort_by(f64::total_cmp);
+            presents.sort_by(f64::total_cmp);
             frames.sort_by(f64::total_cmp);
             self.pause(Duration::from_millis(500), cx).await;
             let cpu = cpu_seconds()?;
@@ -74,11 +87,14 @@ impl Gate {
                 .args(["-o", "rss=", "-p", &std::process::id().to_string()])
                 .output()?;
             println!(
-                "diff {} {loaded} {} {} {idle} {}",
+                "diff {} {loaded} {} {} {idle} {} {} {} {}",
                 first.unwrap_or_default(),
                 frames[98],
                 frames.iter().filter(|f| **f > 8.333).count(),
-                String::from_utf8_lossy(&rss.stdout).trim()
+                String::from_utf8_lossy(&rss.stdout).trim(),
+                draws[98],
+                presents[98],
+                draws.iter().filter(|d| **d > 8.333).count()
             );
         }
         Ok(())
