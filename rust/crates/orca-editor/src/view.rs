@@ -14,6 +14,7 @@ pub struct Editor {
     buffer: Option<Buffer>,
     watcher: Option<Task<()>>,
     busy: bool,
+    matches: Vec<Range<usize>>,
     error: String,
     conflict: Option<Vec<u8>>,
     focus: FocusHandle,
@@ -35,12 +36,38 @@ pub struct Editor {
 }
 impl Editor {
     pub fn open(storage: Arc<dyn Storage>, ext: String, cx: &mut Context<Self>) -> Self {
-        let mut this = Self {
+        let mut this = Self::empty(storage, ext, cx);
+        if orca_fs::ops::has_binary_file_extension(&format!("file.{}", this.ext)) {
+            this.error = "Cannot edit binary files".into()
+        } else {
+            this.read(cx);
+        }
+        this
+    }
+    pub fn from_buffer(
+        storage: Arc<dyn Storage>,
+        ext: String,
+        b: Buffer,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::empty(storage, ext, cx);
+        this.syntax = syntax::parse(&this.ext, b.text().to_string(), None);
+        this.buffer = Some(b);
+        this
+    }
+    pub fn find_text(&mut self, query: String, cx: &mut Context<Self>) {
+        self.find = Some(false);
+        self.query = query;
+        cx.notify();
+    }
+    fn empty(storage: Arc<dyn Storage>, ext: String, cx: &mut Context<Self>) -> Self {
+        Self {
             storage,
             ext,
             buffer: None,
             watcher: None,
             busy: false,
+            matches: vec![],
             error: String::new(),
             conflict: None,
             focus: cx.focus_handle(),
@@ -59,15 +86,11 @@ impl Editor {
             wrap: false,
             closing: false,
             discard: false,
-        };
-        if orca_fs::ops::has_binary_file_extension(&format!("file.{}", this.ext)) {
-            this.error = "Cannot edit binary files".into()
-        } else {
-            this.read(cx);
         }
-        this
     }
     fn read(&mut self, cx: &mut Context<Self>) {
+        let before = self.buffer.as_ref().map(|b| b.state.revision);
+
         self.busy = true;
         let storage = self.storage.clone();
         let task = cx
@@ -78,6 +101,10 @@ impl Editor {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
+                    Ok(b) if before != this.buffer.as_ref().map(|buf| buf.state.revision) => {
+                        this.conflict = Some(b.bytes());
+                        this.error = "Reload cancelled because you edited the file.".into();
+                    }
                     Ok(b) => {
                         this.buffer = Some(b);
                         this.parse_task = None;
@@ -110,7 +137,8 @@ impl Editor {
         } else {
             b.original()
         };
-        let bytes = b.bytes();
+        let snapshot = b.begin_save();
+        let bytes = b.encode(&snapshot);
         let storage = self.storage.clone();
         let task = cx.background_executor().spawn(async move {
             if storage.save(&expected, &bytes)? {
@@ -129,7 +157,7 @@ impl Editor {
                 match result {
                     Ok(None) => {
                         if let Some(b) = &mut this.buffer {
-                            b.mark_saved()
+                            b.saved = snapshot;
                         }
                     }
                     Ok(disk) => this.conflict = disk,
@@ -157,7 +185,10 @@ impl Editor {
             return;
         }
         let rope = b.text().clone();
-        let old = self.syntax.take();
+        if let Some(s) = &mut self.syntax {
+            s.shift(rope.to_string());
+        }
+        let old = self.syntax.clone();
         let ext = self.ext.clone();
         self.parsed = Some(rev);
         self.parse_task = Some(cx.spawn(async move |this, cx| {
@@ -176,7 +207,7 @@ impl Editor {
     }
     fn search(&mut self, replace: bool, cx: &mut Context<Self>) {
         let Some(b) = &mut self.buffer else { return };
-        if self.query.is_empty() || self.busy {
+        if self.query.is_empty() {
             return;
         }
         let pat = if self.regex {
@@ -216,7 +247,7 @@ impl Editor {
             }
             let end = b.text().byte_to_char(m.end());
             self.scroll
-                .scroll_to_item(b.text().char_to_line(start), ScrollStrategy::Center);
+                .scroll_to_item(b.text().char_to_line(start), ScrollStrategy::Nearest);
             b.select(std::iter::once(start..end).collect());
         } else {
             self.error = "No matches".into()
@@ -239,6 +270,10 @@ impl Editor {
         while i <= len {
             let mut end = i + s[i..].chars().next().map_or(1, char::len_utf8);
             let mut style = HighlightStyle::default();
+            let offset = byte + i;
+            let hit = self
+                .matches
+                .get(self.matches.partition_point(|r| r.end <= offset));
             if let Some(r) = b
                 .state
                 .selections
@@ -250,6 +285,8 @@ impl Editor {
                 } else {
                     theme.accent()
                 });
+            } else if hit.is_some_and(|r| r.contains(&offset)) {
+                style.background_color = Some(theme.accent());
             } else if let Some(syntax) = &self.syntax
                 && i < len
                 && let Some(n) = syntax
@@ -269,6 +306,9 @@ impl Editor {
                 };
                 if n.child_count() == 0 {
                     end = n.end_byte().saturating_sub(byte).min(len).max(end);
+                    if let Some(m) = hit {
+                        end = end.min(m.start - byte);
+                    }
                     for r in &b.state.selections {
                         if r.start > pos {
                             end = end.min(rope.char_to_byte(r.start) - byte)
@@ -276,6 +316,7 @@ impl Editor {
                     }
                 }
             }
+            end = s.ceil_char_boundary(end);
             if style.color.is_some() || style.background_color.is_some() {
                 colors.push((i..end, style))
             }
@@ -352,6 +393,28 @@ impl Editor {
 }
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.matches.clear();
+        let mut count = String::new();
+        if self.find.is_some()
+            && !self.query.is_empty()
+            && let Some(b) = &self.buffer
+            && let Ok(re) = regex::RegexBuilder::new(&if self.regex {
+                self.query.clone()
+            } else {
+                regex::escape(&self.query)
+            })
+            .case_insensitive(!self.case)
+            .build()
+        {
+            self.matches
+                .extend(re.find_iter(&b.text().to_string()).map(|m| m.range()));
+            let cursor = b.text().char_to_byte(b.state.selections[0].end);
+            count = format!(
+                "{}/{}",
+                self.matches.partition_point(|r| r.end <= cursor),
+                self.matches.len()
+            );
+        }
         let theme = OrcaTheme::from_app(cx);
         let entity = cx.entity();
         let focus = self.focus.clone();
@@ -384,7 +447,43 @@ impl Render for Editor {
                 .rounded(px(theme.radii().md))
                 .bg(theme.muted())
                 .cursor_pointer()
-                .child(label)
+                .child(match label {
+                    "Find" | "Replace" if self.find.is_some() => {
+                        let rep = label == "Replace";
+                        div()
+                            .w(px(130.))
+                            .child(
+                                orca_ui::primitives::Input::new(label)
+                                    .focused(self.find == Some(rep))
+                                    .value(if rep {
+                                        self.replacement.clone()
+                                    } else {
+                                        self.query.clone()
+                                    })
+                                    .build(&theme),
+                            )
+                            .into_any_element()
+                    }
+                    "Next" | "Close" => orca_ui::primitives::Button::icon(
+                        format!("find-{label}"),
+                        if label == "Next" {
+                            orca_ui::LucideIcon::ChevronDown
+                        } else {
+                            orca_ui::LucideIcon::X
+                        },
+                    )
+                    .build(&theme),
+                    "Regex" | "Case" | "Previous" | "Replace all" => {
+                        orca_ui::primitives::Button::new(format!("find-{label}"), label)
+                            .size(orca_ui::primitives::ButtonSize::Xs)
+                            .variant(orca_ui::primitives::ButtonVariant::Ghost)
+                            .selected(
+                                (label == "Regex" && self.regex) || (label == "Case" && self.case),
+                            )
+                            .build(&theme)
+                    }
+                    _ => div().child(label).into_any_element(),
+                })
                 .on_click(cx.listener(move |this, _, w, cx| {
                     w.focus(&this.focus, cx);
                     match label {
@@ -394,6 +493,30 @@ impl Render for Editor {
                         "Cancel" => this.closing = false,
                         "Find" => this.find = Some(false),
                         "Replace" => this.find = Some(true),
+                        "Previous" => {
+                            if let Some(b) = &mut this.buffer {
+                                let at = b.text().char_to_byte(b.state.selections[0].start);
+                                if let Some(r) = this
+                                    .matches
+                                    .iter()
+                                    .rev()
+                                    .find(|r| r.start < at)
+                                    .or_else(|| this.matches.last())
+                                {
+                                    let start = b.text().byte_to_char(r.start);
+                                    let end = b.text().byte_to_char(r.end);
+                                    if this.wrap {
+                                        this.wrapped
+                                            .scroll_to_reveal_item(b.text().char_to_line(start));
+                                    }
+                                    this.scroll.scroll_to_item(
+                                        b.text().char_to_line(start),
+                                        ScrollStrategy::Nearest,
+                                    );
+                                    b.select(std::iter::once(start..end).collect());
+                                }
+                            }
+                        }
                         "Next" => this.search(false, cx),
                         "Replace all" => this.search(true, cx),
                         "Regex" => this.regex = !this.regex,
@@ -418,20 +541,14 @@ impl Render for Editor {
                 .child("File changed on disk")
                 .child(button("Keep mine"))
                 .child(button("Reload"))
-        } else if let Some(rep) = self.find {
+        } else if self.find.is_some() {
             bar = bar
                 .child(button("Find"))
-                .child(format!("{}{}", self.query, if rep { "" } else { "│" }))
                 .child(button("Replace"))
-                .child(format!(
-                    "{}{}",
-                    self.replacement,
-                    if rep { "│" } else { "" }
-                ))
+                .child(count)
+                .child(button("Previous"))
                 .child(button("Regex"))
-                .child(if self.regex { "✓" } else { "" })
                 .child(button("Case"))
-                .child(if self.case { "✓" } else { "" })
                 .child(button("Next"))
                 .child(button("Replace all"))
                 .child(button("Close"))

@@ -1,9 +1,6 @@
 use super::*;
 impl Editor {
     fn insert(&mut self, range: Option<Range<usize>>, s: &str, mark: bool, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
         if let Some(rep) = self.find {
             if rep {
                 self.replacement.push_str(s)
@@ -35,7 +32,7 @@ impl Editor {
         }
         self.scroll.scroll_to_item(
             b.text().char_to_line(b.state.selections[0].end),
-            ScrollStrategy::Center,
+            ScrollStrategy::Nearest,
         );
         self.changed(cx)
     }
@@ -47,9 +44,6 @@ impl Editor {
         } else {
             m.control
         };
-        if self.busy {
-            return;
-        }
         let Some(b) = &mut self.buffer else { return };
         match (cmd, key) {
             (true, "f") => self.find = Some(false),
@@ -150,7 +144,7 @@ impl Editor {
                     self.wrapped.scroll_to_reveal_item(rope_line(b));
                 }
                 self.scroll
-                    .scroll_to_item(rope_line(b), ScrollStrategy::Center);
+                    .scroll_to_item(rope_line(b), ScrollStrategy::Nearest);
                 if delete {
                     b.insert("", false);
                     self.changed(cx)

@@ -4,20 +4,20 @@ use orca_core::ids::HostId;
 use orca_editor::{Editor, Storage};
 use std::{path::PathBuf, sync::Arc};
 
-struct File {
-    path: PathBuf,
-    host: Option<SharedString>,
+pub(crate) struct File {
+    pub(crate) path: PathBuf,
+    pub(crate) host: Option<SharedString>,
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 impl File {
-    async fn ssh(&self, host: &str) -> Result<orca_ssh::SshClient, String> {
+    async fn ssh(&self, host: &str) -> Result<Arc<orca_ssh::SshClient>, String> {
         let alias = HostId::parse(host)
             .map_err(err)?
             .ssh_target_id()
             .ok_or("Invalid SSH host")?;
-        remote::connect(&alias).await
+        remote::editor_client(&alias).await
     }
 }
 impl Storage for File {

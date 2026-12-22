@@ -153,9 +153,9 @@ impl Buffer {
     pub fn original(&self) -> Vec<u8> {
         self.encode(&self.saved)
     }
-    pub fn mark_saved(&mut self) {
-        self.saved = self.state.clone();
-        self.grouping = false
+    fn begin_save(&mut self) -> State {
+        self.grouping = false;
+        self.state.clone()
     }
 }
 pub fn save(path: &Path, expected: &[u8], data: &[u8]) -> io::Result<bool> {
@@ -209,6 +209,41 @@ mod tests {
         assert!(!save(&p, b"old", b"ours").unwrap());
         assert_eq!(std::fs::read(p).unwrap(), b"external");
     }
+    #[test]
+    fn edits_during_save() {
+        use std::sync::Mutex;
+        struct Slow(Mutex<Vec<u8>>, std::sync::Barrier);
+        impl Storage for Slow {
+            fn read(&self) -> Result<Vec<u8>, String> {
+                Ok(self.0.lock().unwrap().clone())
+            }
+            fn save(&self, expected: &[u8], bytes: &[u8]) -> Result<bool, String> {
+                if expected.is_empty() {
+                    self.1.wait();
+                }
+                let mut disk = self.0.lock().unwrap();
+                assert_eq!(*disk, expected);
+                *disk = bytes.to_vec();
+                Ok(true)
+            }
+        }
+        let disk = Slow(Mutex::default(), std::sync::Barrier::new(2));
+        let mut b = Buffer::load(b"").unwrap();
+        b.insert("one", true);
+        let snapshot = b.begin_save();
+        let bytes = b.encode(&snapshot);
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| disk.save(b"", &bytes));
+            b.insert(" two", true);
+            disk.1.wait();
+            assert!(task.join().unwrap().unwrap());
+            b.saved = snapshot;
+        });
+        assert!(b.dirty());
+        assert_eq!(b.bytes(), b"one two");
+        assert!(disk.save(&b.original(), &b.bytes()).unwrap());
+        assert_eq!(disk.read().unwrap(), b"one two");
+    }
     #[cfg(unix)]
     #[test]
     fn preserve_link() {
@@ -224,6 +259,6 @@ mod tests {
         assert_eq!(p.metadata().unwrap().permissions().mode() & 0o777, 0o750);
     }
 }
-mod syntax;
+pub mod syntax;
 mod view;
 pub use view::{Editor, Storage};

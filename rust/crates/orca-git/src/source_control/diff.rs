@@ -1,5 +1,6 @@
 //! Index byte ranges while Git streams. Decode individual hunks only when expanded.
-use similar::{ChangeTag, TextDiff};
+pub use similar::ChangeTag;
+use similar::TextDiff;
 use std::{ops::Range, time::Duration};
 
 #[derive(Clone, Copy)]
@@ -190,5 +191,75 @@ pub fn highlight(old: &[u8], new: &[u8], mut emit: impl FnMut(ChangeTag, Range<u
                 left += n
             }
         }
+    }
+}
+impl Diff {
+    /// Reverse only the selected range at its original position. Never relocate a stale patch.
+    pub fn discard_bytes(
+        &self,
+        file: usize,
+        hunk: usize,
+        snapshot: &[u8],
+        current: &[u8],
+    ) -> Option<Vec<u8>> {
+        if current != snapshot || self.truncated || self.files.get(file)?.binary {
+            return None;
+        }
+        let h = self.files.get(file)?.hunks.get(hunk)?;
+        let skip = usize::try_from(if h.new.is_empty() {
+            h.new.start
+        } else {
+            h.new.start.checked_sub(1)?
+        })
+        .ok()?;
+        let mut lines = current.split_inclusive(|b| *b == 10);
+        let mut start = 0;
+        for _ in 0..skip {
+            start += lines.next()?.len();
+        }
+        let mut original = Vec::new();
+        let mut changed = Vec::new();
+        let mut body = self.expand(file, hunk)?.peekable();
+        while let Some(line) = body.next() {
+            let (&kind, mut data) = line.split_first()?;
+            if body.peek().is_some_and(|next| next.starts_with(b"\\ ")) {
+                body.next();
+                data = data.strip_suffix(b"\n")?;
+            }
+            if !matches!(kind, b' ' | b'+' | b'-') {
+                return None;
+            }
+            if kind != b'+' {
+                original.extend_from_slice(data)
+            }
+            if kind != b'-' {
+                changed.extend_from_slice(data)
+            }
+        }
+        let rest = current.get(start..)?.strip_prefix(changed.as_slice())?;
+        Some([&current[..start], original.as_slice(), rest].concat())
+    }
+}
+#[cfg(test)]
+mod discard_tests {
+    use super::*;
+    #[test]
+    fn isolated_crlf_and_unterminated_hunks() {
+        let mut parser = Parser::new(Limits::default());
+        parser.feed(b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\r\n+new\r\n@@ -4 +4 @@\n-end\n\\ No newline at end of file\n+tail\n\\ No newline at end of file\n");
+        let diff = parser.finish();
+        let bytes = b"new\r\na\r\nb\r\ntail";
+        assert_eq!(
+            diff.discard_bytes(0, 0, bytes, bytes).unwrap(),
+            b"old\r\na\r\nb\r\ntail"
+        );
+        assert_eq!(
+            diff.discard_bytes(0, 1, bytes, bytes).unwrap(),
+            b"new\r\na\r\nb\r\nend"
+        );
+        assert!(
+            diff.discard_bytes(0, 0, bytes, b"new\r\na\r\nb\r\nother")
+                .is_none()
+        );
     }
 }

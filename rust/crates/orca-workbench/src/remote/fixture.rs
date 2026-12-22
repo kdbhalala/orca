@@ -220,7 +220,7 @@ async fn only_pinned_server_can_open_remote_workspace() {
     req.send(Request::Git(ScAction::Refresh, String::new(), false))
         .unwrap();
     let task = tokio::spawn(serve(
-        client,
+        Arc::new(client),
         "/topic".into(),
         true,
         input,

@@ -37,6 +37,7 @@ pub mod catalog;
 mod editor;
 pub mod palette;
 mod remote;
+pub mod review;
 pub mod right_sidebar;
 pub mod right_sidebar_state;
 mod spinner;
