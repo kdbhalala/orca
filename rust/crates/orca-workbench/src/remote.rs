@@ -22,7 +22,7 @@ fn options() -> SshClientOptions {
         ..Default::default()
     }
 }
-async fn connect(alias: &str) -> Result<SshClient, String> {
+pub(crate) async fn connect(alias: &str) -> Result<SshClient, String> {
     if !aliases().iter().any(|h| h == alias) {
         return Err("Unknown SSH alias".into());
     }

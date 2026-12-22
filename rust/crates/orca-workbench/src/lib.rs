@@ -34,6 +34,7 @@ pub use tab_groups::{
 pub use workbench::WorkbenchShell;
 
 pub mod catalog;
+mod editor;
 pub mod palette;
 mod remote;
 pub mod right_sidebar;

@@ -394,3 +394,63 @@ async fn assert_inside_root(root_real: &Path, candidate: &Path) -> Result<(), Ss
         }
     }
 }
+
+impl SftpClient {
+    pub async fn replace_if_unchanged(
+        &self,
+        path: &str,
+        expected: &[u8],
+        data: &[u8],
+    ) -> Result<bool, SshError> {
+        let dest = self.canonicalize(path).await?;
+        let mode = self
+            .metadata(&dest)
+            .await?
+            .permissions
+            .ok_or_else(|| SshError::Sftp("Missing permissions".into()))?;
+        let tmp = format!("{dest}.orca-{:032x}", rand::random::<u128>());
+        let err = |e: russh_sftp::client::error::Error| SshError::Sftp(e.to_string());
+        let mut attrs = FileAttributes::empty();
+        attrs.permissions = Some(0o600);
+        let mut file = self
+            .session
+            .open_with_flags_and_attributes(
+                tmp.as_str(),
+                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE,
+                attrs,
+            )
+            .await
+            .map_err(err)?;
+        let result = async {
+            file.write_all(data)
+                .await
+                .map_err(|e| SshError::Sftp(e.to_string()))?;
+            file.shutdown()
+                .await
+                .map_err(|e| SshError::Sftp(e.to_string()))?;
+            let mut attrs = FileAttributes::empty();
+            attrs.permissions = Some(mode & 0o7777);
+            self.session
+                .set_metadata(tmp.as_str(), attrs)
+                .await
+                .map_err(err)?;
+            if self.canonicalize(path).await? != dest || self.read_file(&dest).await? != expected {
+                return Ok(false);
+            }
+            if !self
+                .session
+                .posix_rename(tmp.as_str(), dest.as_str())
+                .await
+                .map_err(err)?
+            {
+                return Err(SshError::Sftp("Server lacks atomic rename".into()));
+            }
+            Ok(true)
+        }
+        .await;
+        if !matches!(result, Ok(true)) {
+            let _ = self.remove_file(&tmp).await;
+        }
+        result
+    }
+}

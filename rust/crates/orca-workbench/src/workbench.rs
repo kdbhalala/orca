@@ -65,6 +65,18 @@ impl WorkbenchShell {
             target.update(cx, |r, cx| {
                 *r = RightSidebarView::new(true);
                 if let Some(ws) = &active
+                    && matches!(ws.host_kind, crate::HostKind::Local | crate::HostKind::Ssh)
+                {
+                    let host = (ws.host_kind == crate::HostKind::Ssh).then(|| ws.host_id.clone());
+                    let workspace = ws.id.clone();
+                    let tree = tabs.downgrade();
+                    r.set_on_open_file(Rc::new(move |path, _, cx| {
+                        let _ = tree.update(cx, |t, cx| {
+                            t.open_file(path, workspace.clone(), host.clone(), cx)
+                        });
+                    }));
+                }
+                if let Some(ws) = &active
                     && ws.host_kind == crate::HostKind::Local
                     && let Some(path) = &ws.path
                 {
@@ -83,7 +95,15 @@ impl WorkbenchShell {
             tabs.update(cx, |t, cx| {
                 t.remote = remote.and_then(|view| {
                     let group = t.layout.groups.get(&t.layout.focused_group_id)?;
-                    Some((group.active_tab_id?, view))
+                    let terminal = group
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.kind == crate::tab_groups::WorkbenchTabKind::Terminal)?
+                        .id;
+                    if let Some(group) = t.layout.groups.get_mut(&t.layout.focused_group_id) {
+                        group.activate(terminal);
+                    }
+                    Some((terminal, view))
                 });
                 cx.notify();
             });

@@ -14,6 +14,7 @@ sysinfo = "0.31.4"
 # Same Zed commit as orca-ui, orca-terminal-view, and orca-app so gpui types unify across crates.
 gpui = { git = "https://github.com/zed-industries/zed", rev = "6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610", default-features = false, features = ["font-kit"] }
 nucleo-matcher = "0.3.1"
+orca-editor = { path = "../orca-editor" }
 orca-core = { path = "../orca-core" }
 orca-fs = { path = "../orca-fs" }
 orca-git = { path = "../orca-git" }
