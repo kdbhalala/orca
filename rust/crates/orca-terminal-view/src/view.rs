@@ -44,6 +44,7 @@ pub struct TerminalView {
     scroll_remainder_px: f32,
     font_family: Option<String>,
     font_size_px: Option<f32>,
+    palette_override: Option<TerminalPalette>,
     ime_state: Option<ImeState>,
     pub(crate) search: SearchState,
     hovered_link: Option<HoveredLink>,
@@ -103,6 +104,7 @@ impl TerminalView {
             scroll_remainder_px: 0.0,
             font_family: None,
             font_size_px: None,
+            palette_override: None,
             ime_state: None,
             search: SearchState::new(),
             hovered_link: None,
@@ -127,6 +129,18 @@ impl TerminalView {
     pub const fn font_size(mut self, px_size: f32) -> Self {
         self.font_size_px = Some(px_size);
         self
+    }
+
+    #[must_use]
+    pub const fn with_palette(mut self, palette: TerminalPalette) -> Self {
+        self.palette_override = Some(palette);
+        self
+    }
+
+    #[must_use]
+    pub fn effective_palette(&self, theme: &OrcaTheme) -> TerminalPalette {
+        self.palette_override
+            .unwrap_or_else(|| TerminalPalette::from_theme(theme))
     }
 
     #[must_use]
@@ -288,6 +302,17 @@ impl TerminalView {
                         self.search_prev(cx);
                     }
                 }
+                // Split/focus/floating shortcuts bubble up to SplitTerminalView.
+                TerminalShortcut::SplitHorizontal
+                | TerminalShortcut::SplitVertical
+                | TerminalShortcut::ClosePane
+                | TerminalShortcut::FocusNextPane
+                | TerminalShortcut::FocusPrevPane
+                | TerminalShortcut::FocusPaneLeft
+                | TerminalShortcut::FocusPaneRight
+                | TerminalShortcut::FocusPaneUp
+                | TerminalShortcut::FocusPaneDown
+                | TerminalShortcut::ToggleFloatingTerminal => return,
             }
             cx.stop_propagation();
             return;
@@ -596,7 +621,7 @@ impl Focusable for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = OrcaTheme::from_app(cx);
-        let palette = TerminalPalette::from_theme(&theme);
+        let palette = self.effective_palette(&theme);
         let mut style = TerminalElementStyle::new(palette);
         if let Some(family) = &self.font_family {
             style.font_family.clone_from(family);

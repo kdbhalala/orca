@@ -7,6 +7,8 @@ use std::time::Duration;
 use gpui::{App, AppContext as _};
 use orca_pty::{PtyEnvOptions, ShellRequest};
 use orca_terminal_view::{DEFAULT_SCROLLBACK, TerminalSession, TerminalView};
+#[cfg(feature = "headless-render")]
+use orca_terminal_view::{SplitAxis, SplitTerminalView, TerminalPalette};
 use orca_theme::ThemeScheme;
 use orca_ui::{
     AppShell, AppStore, OrcaAssets, PrimitivesGallery, WindowRegistry, WindowRole,
@@ -23,6 +25,8 @@ struct LaunchConfig {
     seeded: bool,
     primitives: bool,
     terminal_only: bool,
+    split_demo: bool,
+    floating_demo: bool,
     role: WindowRole,
     headless_screenshot: Option<PathBuf>,
     width: f32,
@@ -41,6 +45,8 @@ impl Default for LaunchConfig {
             seeded: false,
             primitives: false,
             terminal_only: false,
+            split_demo: false,
+            floating_demo: false,
             role: WindowRole::Main,
             headless_screenshot: None,
             width: 1280.0,
@@ -85,6 +91,8 @@ fn parse_args() -> LaunchConfig {
             "--seeded" => cfg.seeded = true,
             "--primitives" => cfg.primitives = true,
             "--terminal-only" => cfg.terminal_only = true,
+            "--split-demo" => cfg.split_demo = true,
+            "--floating-demo" => cfg.floating_demo = true,
             "--headless-screenshot" => {
                 cfg.headless_screenshot = args.next().map(PathBuf::from);
             }
@@ -145,6 +153,8 @@ fn run_headless(cfg: LaunchConfig) -> anyhow::Result<()> {
     let search_query = cfg.search_query.clone();
     let search_regex = cfg.search_regex;
     let hover_link = cfg.hover_link;
+    let split_demo = cfg.split_demo;
+    let floating_demo = cfg.floating_demo;
     let metrics = if cfg.primitives {
         orca_ui::headless::render_view_offscreen(
             text_system,
@@ -156,6 +166,82 @@ fn run_headless(cfg: LaunchConfig) -> anyhow::Result<()> {
                 }
             },
             |_, cx| cx.new(|_| PrimitivesGallery::new()),
+        )?
+    } else if split_demo || floating_demo {
+        orca_ui::headless::render_view_offscreen(
+            text_system,
+            gpui_platform::current_headless_renderer,
+            options,
+            move |cx: &mut App| {
+                if seeded {
+                    seed_demo_state(cx);
+                }
+            },
+            move |window, cx| {
+                let primary = cx.new(|cx| {
+                    let mut v = TerminalView::new(seeded_terminal_session(), cx);
+                    if let Some(q) = search_query {
+                        v.open_search(cx);
+                        if search_regex {
+                            v.set_search_regex(true, cx);
+                        }
+                        v.set_search_query(q, cx);
+                    }
+                    if let Some((row, col)) = hover_link {
+                        v.set_hovered_link_at_cell(row, col, cx);
+                    }
+                    v
+                });
+                let right_top = cx.new(|cx| TerminalView::new(seeded_inline_image_session(), cx));
+                let light_palette = TerminalPalette::from_theme(&orca_ui::OrcaTheme::light());
+                let right_bottom = cx.new(|cx| {
+                    TerminalView::new(seeded_light_session(), cx).with_palette(light_palette)
+                });
+                let split = cx.new(|cx| SplitTerminalView::new(primary, cx));
+                let _p2 = split.update(cx, |s, cx| {
+                    s.set_pane_title(1, "build — zsh");
+                    s.split_with_view(
+                        SplitAxis::Horizontal,
+                        Some(1),
+                        right_top,
+                        "images — kitty/iterm2/sixel",
+                        window,
+                        cx,
+                    )
+                });
+                let _p3 = split.update(cx, |s, cx| {
+                    s.split_with_view(
+                        SplitAxis::Vertical,
+                        Some(2),
+                        right_bottom,
+                        "notes — light surface",
+                        window,
+                        cx,
+                    )
+                });
+                if floating_demo {
+                    let float_view = cx.new(|cx| {
+                        let s = TerminalSession::headless(54, 16, DEFAULT_SCROLLBACK);
+                        s.feed_bytes(
+                            b"\x1b]2;floating \xe2\x80\x94 scratch shell\x07\
+                              \x1b[1;36mfloating@orca\x1b[0m \x1b[2m(overlay)\x1b[0m\r\n\
+                              $ git status -sb\r\n\
+                              ## kdbhalala/rust-t15c-terminal\r\n\
+                               M orca-terminal-view/src/element.rs\r\n\
+                               A orca-terminal-view/src/split.rs\r\n\
+                               A orca-terminal-view/src/floating.rs\r\n\
+                               A orca-terminal-view/src/images/\r\n\
+                              \r\n\
+                              \x1b[1;32m$\x1b[0m ",
+                        );
+                        TerminalView::new(s, cx)
+                    });
+                    split.update(cx, |s, cx| {
+                        s.set_floating_view(float_view, true, cx);
+                    });
+                }
+                split
+            },
         )?
     } else if cfg.terminal_only {
         orca_ui::headless::render_view_offscreen(
@@ -314,4 +400,71 @@ fn seeded_terminal_session() -> TerminalSession {
     );
     session.feed_bytes(fixture.as_bytes());
     session
+}
+
+#[cfg(feature = "headless-render")]
+fn seeded_inline_image_session() -> TerminalSession {
+    let session = TerminalSession::headless(52, 18, DEFAULT_SCROLLBACK);
+    // Synthetic 48x32 RGBA gradient image for Kitty graphics demo (raw f=32).
+    let (w, h) = (48usize, 32usize);
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let r = ((x * 255) / (w - 1)) as u8;
+            let g = ((y * 255) / (h - 1)) as u8;
+            let b = 200u8;
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    let b64 = encode_b64_simple(&rgba);
+    session.feed_bytes(b"\x1b[1mInline Images (Kitty + Sixel):\x1b[0m\r\n\r\n");
+    session.feed_bytes(format!("\x1b_Ga=T,f=32,s={w},v={h},c=14,r=5;{b64}\x1b\\").as_bytes());
+    session.feed_bytes(
+        b"\r\n\r\n\r\n\r\n\r\n\r\n\x1b[2mKitty RGBA32 gradient (14x5 cells)\x1b[0m\r\n\r\n",
+    );
+    // Sixel 3-band color bar (60x18 px).
+    session.feed_bytes(
+        b"\x1bP0;1q\"1;1;60;18\
+          #1;2;90;30;35!60~-\
+          #2;2;30;78;48!60~-\
+          #3;2;30;55;95!60~\x1b\\",
+    );
+    session.feed_bytes(b"\r\n\r\n\x1b[2mSixel 3-band palette bar (60x18 px)\x1b[0m");
+    session
+}
+
+#[cfg(feature = "headless-render")]
+fn seeded_light_session() -> TerminalSession {
+    let session = TerminalSession::headless(52, 16, DEFAULT_SCROLLBACK);
+    session.feed_bytes(
+        b"\x1b[1;34mdemo@orca\x1b[0m \x1b[2m(light terminal inside dark app)\x1b[0m\r\n\
+          Header polarity follows terminal bg luminance.\r\n\
+          \x1b[1;32m$\x1b[0m echo \"split ok\"",
+    );
+    session
+}
+
+#[cfg(feature = "headless-render")]
+fn encode_b64_simple(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }

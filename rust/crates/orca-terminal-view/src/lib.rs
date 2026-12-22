@@ -2,15 +2,26 @@
 
 pub mod colors;
 pub mod element;
+pub mod floating;
+pub mod images;
 pub mod keys;
+mod layout;
 pub mod links;
 pub mod search;
 mod search_bar;
 pub mod session;
+pub mod split;
+pub mod split_layout;
 pub mod view;
 
 pub use colors::TerminalPalette;
 pub use element::{TerminalBounds, TerminalElement, TerminalElementStyle};
+pub use floating::{FloatingDragKind, FloatingRect, FloatingTerminalState};
+pub use images::{
+    DEFAULT_MAX_CACHE_BYTES, DEFAULT_MAX_IDLE, DecodedImage, ImageCacheStats, ImageCommand,
+    ImageDeleteTarget, ImageError, ImageLimits, ImagePlacement, ImageProtocol, ImageTextureCache,
+    InlineImageScanner,
+};
 pub use keys::{TerminalShortcut, encode_paste, keystroke_to_bytes, match_shortcut};
 pub use links::{
     HoveredLink, LinkSpan, detect_link_at, is_open_link_modifier, is_open_link_modifier_for,
@@ -24,4 +35,5 @@ pub use session::{
     DEFAULT_SCROLLBACK, GridSize, TermEventProxy, TerminalMetadata, TerminalSession,
     TerminalSessionError,
 };
+pub use split::{FocusDirection, PaneId, SplitAxis, SplitLayout, SplitNode, SplitTerminalView};
 pub use view::TerminalView;

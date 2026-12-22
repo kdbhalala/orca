@@ -1,33 +1,32 @@
 //! GPUI `TerminalElement` painting directly from `alacritty_terminal::Term`.
 //! Follows Zed's `terminal_view` architecture: single lock pass into merged background
-//! rects and batched glyph runs, then lock-free shaping and GPU painting.
+//! rects and batched glyph runs, then lock-free shaping and GPU painting, plus inline images.
 
-use std::mem;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Side;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::Term;
-use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+use alacritty_terminal::vte::ansi::CursorShape;
 use gpui::{
     App, BorderStyle, Bounds, Corners, CursorStyle, Edges, Element, ElementId, Font, FontFeatures,
     FontStyle, FontWeight, GlobalElementId, Hitbox, Hsla, InspectorElementId, LayoutId, Pixels,
-    Point as GpuiPoint, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, font,
-    point, px, quad, relative, size,
+    Point as GpuiPoint, RenderImage, TextAlign, TextRun, UnderlineStyle, Window, fill, font, point,
+    px, quad, relative, size,
 };
 
-use crate::colors::{TerminalPalette, dim_color};
+use crate::colors::TerminalPalette;
+use crate::layout::{BatchedTextRun, CursorLayout, LayoutRect, layout_term};
 use crate::links::HoveredLink;
-use crate::search::{MatchHighlight, SearchHighlights};
-use crate::session::{TermEventProxy, TerminalSession};
+use crate::search::SearchHighlights;
+use crate::session::{ImageState, TermEventProxy, TerminalSession};
 
 const DEFAULT_LINE_HEIGHT_MULTIPLIER: f32 = 1.25;
 const DEFAULT_FONT_SIZE_PX: f32 = 13.0;
 const PADDING_X_PX: f32 = 10.0;
 const PADDING_Y_PX: f32 = 6.0;
+const IDLE_SWEEP_INTERVAL_SECS: u64 = 5;
 
 #[derive(Clone, Debug)]
 pub struct TerminalElementStyle {
@@ -78,6 +77,7 @@ pub struct TerminalBounds {
     pub line_height: Pixels,
     pub cols: usize,
     pub rows: usize,
+    pub scale_factor: f32,
 }
 
 impl TerminalBounds {
@@ -93,28 +93,49 @@ impl TerminalBounds {
             .filter(|w| f32::from(*w) > 1.0)
             .unwrap_or_else(|| style.font_size * 0.6);
 
-        // Snap line height to device pixels to prevent row-height drift.
+        // Keep exact unrounded cell advance so batched glyph runs match cell edges without drift/snap.
         let scale = window.scale_factor().max(1.0);
         let raw_line_height = f32::from(style.font_size) * style.line_height_multiplier;
         let line_height = px((raw_line_height * scale).ceil() / scale);
-        let cell_width = px((f32::from(measured_width) * scale).round() / scale).max(px(1.0));
+        let cell_width = measured_width.max(px(1.0));
 
+        let origin_x = snap_px(f32::from(bounds.origin.x + style.padding_x), scale);
+        let origin_y = snap_px(f32::from(bounds.origin.y + style.padding_y), scale);
         let inner_w = (f32::from(bounds.size.width) - f32::from(style.padding_x) * 2.0).max(0.0);
         let inner_h = (f32::from(bounds.size.height) - f32::from(style.padding_y) * 2.0).max(0.0);
         let cols = (inner_w / f32::from(cell_width)).floor().max(2.0) as usize;
         let rows = (inner_h / f32::from(line_height)).floor().max(1.0) as usize;
 
         Self {
-            origin: point(
-                bounds.origin.x + style.padding_x,
-                bounds.origin.y + style.padding_y,
-            ),
+            origin: point(px(origin_x), px(origin_y)),
             bounds,
             cell_width,
             line_height,
             cols,
             rows,
+            scale_factor: scale,
         }
+    }
+
+    /// Exact device-pixel-aligned rectangle covering `[col, col + cell_count)` on `line`.
+    /// Adjacent cells share the exact same boundary so highlights never drift or bleed.
+    #[must_use]
+    pub fn cell_rect(&self, line: i32, col: i32, cell_count: usize) -> Bounds<Pixels> {
+        let ox = f32::from(self.origin.x);
+        let oy = f32::from(self.origin.y);
+        let cw = f32::from(self.cell_width);
+        let lh = f32::from(self.line_height);
+        let x0 = snap_px(ox + cw * col as f32, self.scale_factor);
+        let x1 = snap_px(
+            ox + cw * (col + cell_count as i32) as f32,
+            self.scale_factor,
+        );
+        let y0 = snap_px(oy + lh * line as f32, self.scale_factor);
+        let y1 = snap_px(oy + lh * (line + 1) as f32, self.scale_factor);
+        Bounds::new(
+            point(px(x0), px(y0)),
+            size(px((x1 - x0).max(0.0)), px((y1 - y0).max(0.0))),
+        )
     }
 
     /// Converts a window pixel position into viewport `(row, col, Side)`.
@@ -136,53 +157,14 @@ impl TerminalBounds {
     }
 }
 
-#[derive(Clone, Debug)]
-struct LayoutRect {
-    line: i32,
-    col: i32,
-    cell_count: usize,
-    color: Hsla,
+fn snap_px(value: f32, scale: f32) -> f32 {
+    let s = scale.max(1.0);
+    (value * s).round() / s
 }
 
-#[derive(Debug)]
-struct BatchedTextRun {
-    line: i32,
-    col: i32,
-    cell_count: usize,
-    is_wide: bool,
-    text: String,
-    style: TextRun,
-    font_size: Pixels,
-}
-
-impl BatchedTextRun {
-    fn can_append(&self, line: i32, col: i32, style: &TextRun, is_wide: bool) -> bool {
-        !self.is_wide
-            && !is_wide
-            && self.line == line
-            && self.col + self.cell_count as i32 == col
-            && self.style.font == style.font
-            && self.style.color == style.color
-            && self.style.underline == style.underline
-            && self.style.strikethrough == style.strikethrough
-    }
-
-    fn push_char(&mut self, c: char, counts_cell: bool) {
-        self.text.push(c);
-        self.style.len += c.len_utf8();
-        if counts_cell {
-            self.cell_count += 1;
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct CursorLayout {
-    line: i32,
-    col: usize,
-    shape: CursorShape,
-    is_wide: bool,
-    color: Hsla,
+struct ImagePaintItem {
+    image: Arc<RenderImage>,
+    bounds: Bounds<Pixels>,
 }
 
 pub struct TerminalLayoutState {
@@ -196,6 +178,8 @@ pub struct TerminalLayoutState {
     rects: Vec<LayoutRect>,
     link_underlines: Vec<LayoutRect>,
     runs: Vec<BatchedTextRun>,
+    images: Vec<ImagePaintItem>,
+    dropped_images: Vec<Arc<RenderImage>>,
     cursor: Option<CursorLayout>,
     focused: bool,
     has_hovered_link: bool,
@@ -208,6 +192,7 @@ type InputCallback = Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App)>;
 pub struct TerminalElement {
     id: ElementId,
     term: Arc<FairMutex<Term<TermEventProxy>>>,
+    image_state: Option<Arc<Mutex<ImageState>>>,
     style: TerminalElementStyle,
     focused: bool,
     show_cursor: bool,
@@ -230,6 +215,7 @@ impl TerminalElement {
         Self {
             id: id.into(),
             term: session.term(),
+            image_state: Some(session.image_state()),
             style,
             focused,
             show_cursor: true,
@@ -331,7 +317,7 @@ impl Element for TerminalElement {
             cb(measured, window, cx);
         }
 
-        let (rects, link_underlines, runs, cursor) = layout_term(
+        let laid_out = layout_term(
             &self.term,
             &self.style,
             self.focused,
@@ -339,6 +325,14 @@ impl Element for TerminalElement {
             self.search_highlights.as_ref(),
             self.hovered_link.as_ref(),
         );
+
+        let (images, dropped_images) = self
+            .image_state
+            .as_ref()
+            .map(|st| {
+                collect_inline_images(st, measured, laid_out.display_offset, laid_out.screen_lines)
+            })
+            .unwrap_or_default();
 
         TerminalLayoutState {
             hitbox,
@@ -348,10 +342,12 @@ impl Element for TerminalElement {
             link_color: self.style.palette.link,
             font_family: self.style.font_family.clone(),
             font_size: self.style.font_size,
-            rects,
-            link_underlines,
-            runs,
-            cursor,
+            rects: laid_out.rects,
+            link_underlines: laid_out.link_underlines,
+            runs: laid_out.runs,
+            images,
+            dropped_images,
+            cursor: laid_out.cursor,
             focused: self.focused,
             has_hovered_link: self.hovered_link.is_some(),
             preedit: self.preedit.take(),
@@ -371,6 +367,10 @@ impl Element for TerminalElement {
         if let Some(cb) = self.on_paint_input.take() {
             cb(bounds, window, cx);
         }
+        // Release evicted/idle inline image GPU textures from GPUI's sprite atlas.
+        for dead in state.dropped_images.drain(..) {
+            let _ = window.drop_image(dead);
+        }
         if state.has_hovered_link {
             window.set_cursor_style(CursorStyle::PointingHand, &state.hitbox);
         }
@@ -381,12 +381,22 @@ impl Element for TerminalElement {
         // 1. Solid terminal background.
         window.paint_quad(fill(bounds, state.background));
 
-        // 2. Merged background, search highlight & selection rects.
+        // 2. Merged background, search highlight & selection rects aligned edge-to-edge per cell.
         for rect in &state.rects {
-            let x = (origin.x + cw * rect.col as f32).floor();
-            let y = origin.y + lh * rect.line as f32;
-            let width = (cw * rect.cell_count as f32).ceil() + px(0.5);
-            window.paint_quad(fill(Bounds::new(point(x, y), size(width, lh)), rect.color));
+            let cell_bounds = state.bounds.cell_rect(rect.line, rect.col, rect.cell_count);
+            window.paint_quad(fill(cell_bounds, rect.color));
+        }
+
+        // 2b. Inline images (Kitty / iTerm2 / Sixel) clipped to terminal bounds.
+        for img in &state.images {
+            let _ = window.paint_image(
+                bounds,
+                img.bounds,
+                Corners::default(),
+                Arc::clone(&img.image),
+                0,
+                false,
+            );
         }
 
         // 3. Filled block cursor goes beneath glyph so inverted cursor text stays crisp.
@@ -394,15 +404,12 @@ impl Element for TerminalElement {
             && state.focused
             && cursor.shape == CursorShape::Block
         {
-            paint_cursor(cursor, true, origin, cw, lh, window);
+            paint_cursor(cursor, true, state.bounds, window);
         }
 
         // 4. Batched glyph runs (wide chars use `None` force_width so they are never squished).
         for run in &state.runs {
-            let pos = point(
-                origin.x + cw * run.col as f32,
-                origin.y + lh * run.line as f32,
-            );
+            let pos = state.bounds.cell_rect(run.line, run.col, 1).origin;
             let force_width = if run.is_wide { None } else { Some(cw) };
             let shaped = window.text_system().shape_line(
                 run.text.as_str().into(),
@@ -415,11 +422,12 @@ impl Element for TerminalElement {
 
         // 4b. Full-cell hovered link underlines (avoids GPUI force_width clipping the last cell).
         for ul in &state.link_underlines {
-            let x = origin.x + cw * ul.col as f32;
-            let y = origin.y + lh * (ul.line + 1) as f32 - px(2.0);
-            let width = cw * ul.cell_count as f32;
+            let rect = state.bounds.cell_rect(ul.line, ul.col, ul.cell_count);
             window.paint_quad(fill(
-                Bounds::new(point(x, y), size(width, px(1.0))),
+                Bounds::new(
+                    point(rect.origin.x, rect.origin.y + rect.size.height - px(2.0)),
+                    size(rect.size.width, px(1.0)),
+                ),
                 state.link_color,
             ));
         }
@@ -428,7 +436,7 @@ impl Element for TerminalElement {
         if let Some(cursor) = state.cursor
             && !(state.focused && cursor.shape == CursorShape::Block)
         {
-            paint_cursor(cursor, state.focused, origin, cw, lh, window);
+            paint_cursor(cursor, state.focused, state.bounds, window);
         }
 
         // 6. Active IME preedit / dead-key composition overlay at cursor.
@@ -476,17 +484,93 @@ impl Element for TerminalElement {
     }
 }
 
-fn paint_cursor(
-    cursor: CursorLayout,
-    focused: bool,
-    origin: GpuiPoint<Pixels>,
-    cw: Pixels,
-    lh: Pixels,
-    window: &mut Window,
-) {
-    let x = origin.x + cw * cursor.col as f32;
-    let y = origin.y + lh * cursor.line as f32;
-    let width = if cursor.is_wide { cw * 2.0 } else { cw };
+fn collect_inline_images(
+    state_lock: &Arc<Mutex<ImageState>>,
+    bounds: TerminalBounds,
+    display_offset: i32,
+    screen_lines: i32,
+) -> (Vec<ImagePaintItem>, Vec<Arc<RenderImage>>) {
+    let Ok(mut state) = state_lock.lock() else {
+        return (Vec::new(), Vec::new());
+    };
+    let now = Instant::now();
+    if now
+        .saturating_duration_since(state.last_idle_sweep)
+        .as_secs()
+        >= IDLE_SWEEP_INTERVAL_SECS
+    {
+        let _ = state.cache.evict_idle(now);
+        state.last_idle_sweep = now;
+    }
+
+    let cw = f32::from(bounds.cell_width);
+    let lh = f32::from(bounds.line_height);
+    let max_w = f32::from(bounds.bounds.size.width).max(cw);
+    let placements = state.placements.clone();
+    let mut painted = Vec::new();
+    let mut alive_ids = Vec::new();
+
+    for p in placements {
+        let Some((image, pw, ph)) = state.cache.get_touch(p.image_id, now) else {
+            continue;
+        };
+        alive_ids.push(p.image_id);
+        let display_line = p.anchor.line.0 + display_offset;
+        let col = p.anchor.column.0 as i32;
+
+        let natural_w = (pw as f32 / bounds.scale_factor.max(1.0)).max(1.0);
+        let natural_h = (ph as f32 / bounds.scale_factor.max(1.0)).max(1.0);
+        let (draw_w, draw_h) = match (p.cols, p.rows) {
+            (Some(c), Some(r)) => (c as f32 * cw, r as f32 * lh),
+            (Some(c), None) => {
+                let w = c as f32 * cw;
+                let h = if p.preserve_aspect {
+                    w * (natural_h / natural_w)
+                } else {
+                    natural_h
+                };
+                (w, h)
+            }
+            (None, Some(r)) => {
+                let h = r as f32 * lh;
+                let w = if p.preserve_aspect {
+                    h * (natural_w / natural_h)
+                } else {
+                    natural_w
+                };
+                (w, h)
+            }
+            (None, None) => {
+                if natural_w > max_w {
+                    (max_w, natural_h * (max_w / natural_w))
+                } else {
+                    (natural_w, natural_h)
+                }
+            }
+        };
+
+        let y = f32::from(bounds.origin.y) + display_line as f32 * lh;
+        let x = f32::from(bounds.origin.x) + col as f32 * cw;
+        let max_y = f32::from(bounds.origin.y) + screen_lines as f32 * lh;
+        if y + draw_h < f32::from(bounds.bounds.origin.y) || y > max_y {
+            continue;
+        }
+        painted.push(ImagePaintItem {
+            image,
+            bounds: Bounds::new(point(px(x), px(y)), size(px(draw_w), px(draw_h))),
+        });
+    }
+
+    if alive_ids.len() < state.placements.len() {
+        state.placements.retain(|p| alive_ids.contains(&p.image_id));
+    }
+    let dropped = state.cache.take_pending_drops();
+    (painted, dropped)
+}
+
+fn paint_cursor(cursor: CursorLayout, focused: bool, bounds: TerminalBounds, window: &mut Window) {
+    let cell_span = if cursor.is_wide { 2 } else { 1 };
+    let rect = bounds.cell_rect(cursor.line, cursor.col as i32, cell_span);
     let effective_shape = if focused {
         cursor.shape
     } else {
@@ -495,14 +579,11 @@ fn paint_cursor(
 
     match effective_shape {
         CursorShape::Block => {
-            window.paint_quad(fill(
-                Bounds::new(point(x, y), size(width, lh)),
-                cursor.color,
-            ));
+            window.paint_quad(fill(rect, cursor.color));
         }
         CursorShape::HollowBlock => {
             window.paint_quad(quad(
-                Bounds::new(point(x, y), size(width, lh)),
+                rect,
                 Corners::default(),
                 gpui::transparent_black(),
                 Edges::all(px(1.0)),
@@ -512,14 +593,17 @@ fn paint_cursor(
         }
         CursorShape::Beam => {
             window.paint_quad(fill(
-                Bounds::new(point(x, y), size(px(2.0), lh)),
+                Bounds::new(rect.origin, size(px(2.0), rect.size.height)),
                 cursor.color,
             ));
         }
         CursorShape::Underline => {
             let h = px(2.0);
             window.paint_quad(fill(
-                Bounds::new(point(x, y + lh - h), size(width, h)),
+                Bounds::new(
+                    point(rect.origin.x, rect.origin.y + rect.size.height - h),
+                    size(rect.size.width, h),
+                ),
                 cursor.color,
             ));
         }
@@ -527,304 +611,29 @@ fn paint_cursor(
     }
 }
 
-fn layout_term(
-    term: &Arc<FairMutex<Term<TermEventProxy>>>,
-    style: &TerminalElementStyle,
-    focused: bool,
-    show_cursor: bool,
-    search_highlights: Option<&SearchHighlights>,
-    hovered_link: Option<&HoveredLink>,
-) -> (
-    Vec<LayoutRect>,
-    Vec<LayoutRect>,
-    Vec<BatchedTextRun>,
-    Option<CursorLayout>,
-) {
-    let guard = term.lock();
-    let content = guard.renderable_content();
-    let display_offset = content.display_offset as i32;
-    let cursor_state = content.cursor;
-    let selection = content.selection;
-    let screen_lines = guard.screen_lines() as i32;
-    let palette = &style.palette;
-
-    let display_cursor_line = cursor_state.point.line.0 + display_offset;
-    let cursor_visible = show_cursor
-        && cursor_state.shape != CursorShape::Hidden
-        && display_cursor_line >= 0
-        && display_cursor_line < screen_lines;
-
-    let mut rects: Vec<LayoutRect> = Vec::with_capacity(64);
-    let mut link_underlines: Vec<LayoutRect> = Vec::new();
-    let mut runs: Vec<BatchedTextRun> = Vec::with_capacity(128);
-    let mut current_run: Option<BatchedTextRun> = None;
-    let mut cursor_is_wide = false;
-    let mut search_cursor = search_highlights.map(SearchHighlights::cursor);
-    let mut search_seeked = false;
-
-    for indexed in content.display_iter {
-        let pt = indexed.point;
-        let cell = indexed.cell;
-        let display_line = pt.line.0 + display_offset;
-        if display_line < 0 || display_line >= screen_lines {
-            continue;
-        }
-        let col = pt.column.0 as i32;
-        let is_cursor_cell = pt == cursor_state.point;
-        if is_cursor_cell && cell.flags.contains(Flags::WIDE_CHAR) {
-            cursor_is_wide = true;
-        }
-
-        let is_selected = selection.is_some_and(|range| {
-            range.contains_cell(&indexed, cursor_state.point, cursor_state.shape)
-        });
-        let match_hl = match search_cursor.as_mut() {
-            Some(cur) => {
-                if !search_seeked {
-                    cur.seek_to(pt);
-                    search_seeked = true;
-                }
-                cur.highlight_at(pt)
-            }
-            None => MatchHighlight::None,
-        };
-        let is_hovered_link = hovered_link.is_some_and(|l| l.contains(pt));
-        if is_hovered_link {
-            if let Some(last) = link_underlines.last_mut()
-                && last.line == display_line
-                && last.col + last.cell_count as i32 == col
-            {
-                last.cell_count += 1;
-            } else {
-                link_underlines.push(LayoutRect {
-                    line: display_line,
-                    col,
-                    cell_count: 1,
-                    color: palette.link,
-                });
-            }
-        }
-
-        let mut fg_color = cell.fg;
-        let mut bg_color = cell.bg;
-        if cell.flags.contains(Flags::INVERSE) {
-            mem::swap(&mut fg_color, &mut bg_color);
-        }
-
-        // Background rect (selection > active search match > search match > cell bg).
-        let bg_hsla = if is_selected {
-            Some(palette.selection_bg)
-        } else if match_hl == MatchHighlight::Active {
-            Some(palette.search_match_active_bg)
-        } else if match_hl == MatchHighlight::Match {
-            Some(palette.search_match_bg)
-        } else if !palette.is_default_bg(bg_color) {
-            Some(palette.resolve(bg_color))
-        } else {
-            None
-        };
-        if let Some(color) = bg_hsla {
-            if let Some(last) = rects.last_mut()
-                && last.line == display_line
-                && last.col + last.cell_count as i32 == col
-                && last.color == color
-            {
-                last.cell_count += 1;
-            } else {
-                rects.push(LayoutRect {
-                    line: display_line,
-                    col,
-                    cell_count: 1,
-                    color,
-                });
-            }
-        }
-
-        if cell
-            .flags
-            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-        {
-            continue;
-        }
-
-        let ch = if cell.c == '\t' { ' ' } else { cell.c };
-        let has_decoration = cell.flags.intersects(
-            Flags::UNDERLINE
-                | Flags::DOUBLE_UNDERLINE
-                | Flags::UNDERCURL
-                | Flags::DOTTED_UNDERLINE
-                | Flags::DASHED_UNDERLINE
-                | Flags::STRIKEOUT,
-        );
-        if ch == ' ' && cell.extra.is_none() && !has_decoration {
-            continue;
-        }
-
-        let mut fg = if cell.flags.contains(Flags::HIDDEN) {
-            palette.resolve(bg_color)
-        } else if focused
-            && cursor_visible
-            && is_cursor_cell
-            && cursor_state.shape == CursorShape::Block
-        {
-            palette.cursor_text
-        } else if !is_selected && match_hl == MatchHighlight::Active {
-            palette.search_match_active_fg
-        } else if is_hovered_link && matches!(fg_color, Color::Named(NamedColor::Foreground)) {
-            palette.link
-        } else if is_selected && matches!(fg_color, Color::Named(NamedColor::Foreground)) {
-            palette.foreground
-        } else {
-            palette.resolve(fg_color)
-        };
-        if cell.flags.contains(Flags::DIM) {
-            fg = dim_color(fg);
-        }
-
-        let weight = if cell.flags.contains(Flags::BOLD) {
-            FontWeight::BOLD
-        } else {
-            FontWeight::NORMAL
-        };
-        let font_style = if cell.flags.contains(Flags::ITALIC) {
-            FontStyle::Italic
-        } else {
-            FontStyle::Normal
-        };
-        let underline = underline_style(cell.flags, fg);
-        let strikethrough = cell
-            .flags
-            .contains(Flags::STRIKEOUT)
-            .then_some(StrikethroughStyle {
-                thickness: px(1.0),
-                color: Some(fg),
-            });
-
-        let text_run = TextRun {
-            len: ch.len_utf8(),
-            font: Font {
-                family: style.font_family.clone().into(),
-                features: FontFeatures::default(),
-                fallbacks: None,
-                weight,
-                style: font_style,
-            },
-            color: fg,
-            background_color: None,
-            underline,
-            strikethrough,
-        };
-        let is_wide = cell.flags.contains(Flags::WIDE_CHAR);
-
-        if let Some(batch) = current_run.as_mut()
-            && batch.can_append(display_line, col, &text_run, is_wide)
-        {
-            batch.push_char(ch, true);
-            if let Some(zw) = cell.zerowidth() {
-                for &z in zw {
-                    batch.push_char(z, false);
-                }
-            }
-            continue;
-        }
-
-        if let Some(old) = current_run.take() {
-            runs.push(old);
-        }
-        let mut text = String::with_capacity(if is_wide { 8 } else { 32 });
-        text.push(ch);
-        let mut run_len = ch.len_utf8();
-        if let Some(zw) = cell.zerowidth() {
-            for &z in zw {
-                text.push(z);
-                run_len += z.len_utf8();
-            }
-        }
-        let mut style_run = text_run;
-        style_run.len = run_len;
-        current_run = Some(BatchedTextRun {
-            line: display_line,
-            col,
-            cell_count: if is_wide { 2 } else { 1 },
-            is_wide,
-            text,
-            style: style_run,
-            font_size: style.font_size,
-        });
-    }
-
-    if let Some(last) = current_run {
-        runs.push(last);
-    }
-
-    let cursor = cursor_visible.then_some(CursorLayout {
-        line: display_cursor_line,
-        col: cursor_state.point.column.0,
-        shape: cursor_state.shape,
-        is_wide: cursor_is_wide,
-        color: palette.cursor,
-    });
-
-    (rects, link_underlines, runs, cursor)
-}
-
-fn underline_style(flags: Flags, color: Hsla) -> Option<UnderlineStyle> {
-    if flags.contains(Flags::UNDERCURL) {
-        Some(UnderlineStyle {
-            thickness: px(1.5),
-            color: Some(color),
-            wavy: true,
-        })
-    } else if flags.intersects(
-        Flags::UNDERLINE
-            | Flags::DOUBLE_UNDERLINE
-            | Flags::DOTTED_UNDERLINE
-            | Flags::DASHED_UNDERLINE,
-    ) {
-        Some(UnderlineStyle {
-            thickness: px(1.0),
-            color: Some(color),
-            wavy: false,
-        })
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orca_ui::OrcaTheme;
 
     #[test]
-    fn layout_batches_adjacent_runs_and_handles_styles_and_wide_chars() {
-        let session = TerminalSession::headless(30, 5, 1_000);
-        session.feed_bytes(
-            b"hello \x1b[1;31mbold\x1b[0m \x1b[3;4mital\x1b[0m \x1b[44m   \x1b[0m \xe4\xb8\xad\xf0\x9f\x9a\x80",
-        );
-        let style = TerminalElementStyle::new(TerminalPalette::from_theme(&OrcaTheme::dark()));
-        let (rects, _links, runs, cursor) =
-            layout_term(&session.term(), &style, true, true, None, None);
-
-        // Background rect for `\x1b[44m   ` merged into a single rect of 3 cells.
-        assert!(rects.iter().any(|r| r.cell_count == 3));
-        // "hello " batched into a single run.
-        assert!(runs.iter().any(|r| r.text.starts_with("hello")));
-        // Bold run detected.
-        assert!(
-            runs.iter()
-                .any(|r| r.text == "bold" && r.style.font.weight == FontWeight::BOLD)
-        );
-        // Italic + underline run detected.
-        assert!(runs.iter().any(|r| {
-            r.text == "ital"
-                && r.style.font.style == FontStyle::Italic
-                && r.style.underline.is_some()
-        }));
-        // Wide CJK + emoji isolated so they are never squished into 1 cell width.
-        assert!(runs.iter().any(|r| r.text == "中" && r.is_wide));
-        assert!(runs.iter().any(|r| r.text == "🚀" && r.is_wide));
-        assert!(cursor.is_some());
+    fn cell_rect_aligns_adjacent_cells_without_gap_or_overlap() {
+        let b = TerminalBounds {
+            origin: point(px(10.0), px(6.0)),
+            bounds: Bounds::new(point(px(0.0), px(0.0)), size(px(400.0), px(200.0))),
+            cell_width: px(7.826),
+            line_height: px(16.5),
+            cols: 48,
+            rows: 11,
+            scale_factor: 2.0,
+        };
+        let prefix = b.cell_rect(0, 0, 5); // "demo@"
+        let hit = b.cell_rect(0, 5, 4); // "orca"
+        let after = b.cell_rect(0, 9, 1); // " "
+        assert_eq!(prefix.origin.x + prefix.size.width, hit.origin.x);
+        assert_eq!(hit.origin.x + hit.size.width, after.origin.x);
+        // Must align to half-pixel boundaries at 2x scale.
+        assert_eq!((f32::from(hit.origin.x) * 2.0).fract(), 0.0);
+        assert_eq!((f32::from(hit.size.width) * 2.0).fract(), 0.0);
     }
 
     #[test]
@@ -836,6 +645,7 @@ mod tests {
             line_height: px(16.0),
             cols: 35,
             rows: 11,
+            scale_factor: 1.0,
         };
         assert_eq!(
             b.position_to_cell(point(px(11.0), px(7.0))),

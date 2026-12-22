@@ -82,6 +82,40 @@ impl TerminalPalette {
         matches!(color, Color::Named(NamedColor::Background))
     }
 
+    /// Returns `true` when the terminal's own background color is visually dark.
+    /// Used so pane card headers and borders follow terminal surface polarity
+    /// rather than the surrounding app theme (per `docs/STYLEGUIDE.md`).
+    #[must_use]
+    pub fn is_dark_surface(&self) -> bool {
+        let rgb = self.background.to_rgb();
+        let lum = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
+        lum < 0.5
+    }
+
+    /// Header foreground/muted/border colors derived from the terminal's own background polarity.
+    #[must_use]
+    pub fn pane_header_colors(&self, focused: bool) -> (Hsla, Hsla, Hsla) {
+        if self.is_dark_surface() {
+            let fg = if focused {
+                hsla_rgba(0xe6, 0xe9, 0xef, 0.92)
+            } else {
+                hsla_rgba(0xa1, 0xa8, 0xb5, 0.72)
+            };
+            let muted = hsla_rgba(0x9a, 0xa1, 0xad, 0.68);
+            let border = hsla_rgba(0xff, 0xff, 0xff, 0.09);
+            (fg, muted, border)
+        } else {
+            let fg = if focused {
+                hsla_rgba(0x18, 0x18, 0x1b, 0.92)
+            } else {
+                hsla_rgba(0x52, 0x52, 0x5b, 0.78)
+            };
+            let muted = hsla_rgba(0x52, 0x52, 0x5b, 0.72);
+            let border = hsla_rgba(0x00, 0x00, 0x00, 0.10);
+            (fg, muted, border)
+        }
+    }
+
     #[must_use]
     pub fn resolve_indexed(&self, idx: u8) -> Hsla {
         match idx {

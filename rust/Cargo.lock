@@ -5913,14 +5913,18 @@ name = "orca-terminal-view"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "base64 0.22.1",
+ "flate2",
  "futures",
  "gpui",
  "gpui_platform",
+ "image",
  "orca-pty",
  "orca-terminal",
  "orca-theme",
  "orca-ui",
  "regex",
+ "smallvec",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
