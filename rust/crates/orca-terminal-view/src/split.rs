@@ -128,6 +128,17 @@ impl SplitTerminalView {
         }
     }
 
+    pub fn collect_pty_items(
+        &self,
+        preserve_bg: bool,
+        cx: &gpui::App,
+    ) -> Vec<(std::sync::Arc<orca_pty::PtySession>, bool)> {
+        self.all_views()
+            .into_iter()
+            .filter_map(|v| v.read(cx).session().pty_arc().map(|p| (p, preserve_bg)))
+            .collect()
+    }
+
     pub fn collect_retire_plans(
         &self,
         is_agent: bool,

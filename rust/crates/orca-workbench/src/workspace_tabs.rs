@@ -429,29 +429,21 @@ impl TabGroupTreeView {
         }
     }
 
-    /// Terminates every live PTY across active and hidden workspaces using ONE shared deadline.
+    /// Terminates every live PTY across active and hidden workspaces using ONE snapshot `ps` read,
+    /// ONE verification read, and ONE shared deadline.
     pub fn terminate_all_terminals(&self, cx: &App) {
-        let mut plans = Vec::new();
+        let mut items = Vec::new();
         for (&tab_id, split) in &self.terminal_views {
-            let is_agent = self.agent_labels.contains_key(&tab_id);
-            plans.extend(split.read(cx).collect_retire_plans(is_agent, cx));
+            let preserve_bg = !self.agent_labels.contains_key(&tab_id);
+            items.extend(split.read(cx).collect_pty_items(preserve_bg, cx));
         }
         for state in self.workspace_states.values() {
             for (&tab_id, split) in &state.terminal_views {
-                let is_agent = state.agent_labels.contains_key(&tab_id);
-                plans.extend(split.read(cx).collect_retire_plans(is_agent, cx));
+                let preserve_bg = !state.agent_labels.contains_key(&tab_id);
+                items.extend(split.read(cx).collect_pty_items(preserve_bg, cx));
             }
         }
-        if plans.is_empty() {
-            return;
-        }
-        let deadline = std::time::Instant::now() + orca_terminal_view::ROOT_SHELL_HANGUP_GRACE;
-        for plan in &plans {
-            let _ = plan.wait_until(deadline);
-        }
-        for plan in &plans {
-            plan.escalate_if_alive();
-        }
+        orca_terminal_view::retire_many(&items, orca_terminal_view::ROOT_SHELL_HANGUP_GRACE);
     }
 
     /// Counts dirty (unsaved) editor tabs in `workspace_id`, whether active or hidden.
