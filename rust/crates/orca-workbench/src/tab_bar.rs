@@ -29,7 +29,8 @@ pub struct TabGroupTreeView {
     overflow_open_group: Option<GroupId>,
     terminal_views: HashMap<GroupId, Entity<SplitTerminalView>>,
     pub(crate) remote: Option<(TabId, AnyView)>,
-    custom_views: HashMap<TabId, AnyView>,
+    pub(crate) editors: HashMap<TabId, Entity<orca_editor::Editor>>,
+    pub(crate) custom_views: HashMap<TabId, AnyView>,
 }
 
 impl TabGroupTreeView {
@@ -41,6 +42,7 @@ impl TabGroupTreeView {
             overflow_open_group: None,
             terminal_views: HashMap::new(),
             remote: None,
+            editors: HashMap::new(),
             custom_views: HashMap::new(),
         }
     }
@@ -542,12 +544,12 @@ impl TabGroupTreeView {
                     .rounded(px(999.0))
                     .bg(theme.muted_foreground()),
             );
-        } else if tab.has_activity {
+        }
+        if tab.has_activity {
             pill = pill.child(
                 div()
-                    .size(px(6.0))
-                    .rounded(px(999.0))
-                    .bg(theme.status_warning()),
+                    .text_color(theme.status_warning_text())
+                    .child(gpui::AppContext::new(cx, |_| crate::spinner::Spinner)),
             );
         }
 
@@ -563,7 +565,22 @@ impl TabGroupTreeView {
                 .rounded(px(theme.radii().sm))
                 .hover(move |s| s.bg(hover_bg))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.layout.close_tab(group_id, tab_id);
+                    cx.stop_propagation();
+                    if let Some(editor) = this.editors.get(&tab_id)
+                        && editor.read(cx).dirty()
+                    {
+                        if let Some(group) = this.layout.groups.get_mut(&group_id) {
+                            group.activate(tab_id);
+                        }
+                        editor.update(cx, |e, cx| {
+                            e.closing = true;
+                            cx.notify()
+                        });
+                    } else {
+                        this.layout.close_tab(group_id, tab_id);
+                        this.editors.remove(&tab_id);
+                        this.custom_views.remove(&tab_id);
+                    }
                     cx.notify();
                 }))
                 .child(icon(LucideIcon::X, px(11.0), theme.muted_foreground())),
@@ -626,7 +643,7 @@ impl TabGroupTreeView {
         };
         let subtitle = match active.kind {
             WorkbenchTabKind::Terminal => "terminal · local",
-            WorkbenchTabKind::Editor => "rust/crates/orca-workbench/src",
+            WorkbenchTabKind::Editor => "Editor",
             WorkbenchTabKind::Chat => "agent session",
             WorkbenchTabKind::Browser => "webview",
         };
@@ -641,9 +658,7 @@ impl TabGroupTreeView {
                     .text_size(px(theme.fonts().chat_code.px))
                     .text_color(theme.muted_foreground())
                     .child(match active.kind {
-                        WorkbenchTabKind::Editor => {
-                            "pub struct TabGroupTreeView { /* drag-to-split & pill tabs */ }"
-                        }
+                        WorkbenchTabKind::Editor => "Select a file in Files to start editing.",
                         WorkbenchTabKind::Terminal => "$ cargo test -p orca-workbench",
                         WorkbenchTabKind::Chat => "Agent ready.",
                         WorkbenchTabKind::Browser => "Browser pane placeholder",

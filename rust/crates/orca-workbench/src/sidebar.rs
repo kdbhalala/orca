@@ -20,8 +20,6 @@ use crate::sidebar_state::{RowRenderStats, SidebarModel, SidebarRow, WorkspaceRo
 pub const SIDEBAR_ROW_HEIGHT_PX: f32 = 40.0;
 pub const SIDEBAR_WIDTH_PX: f32 = 252.0;
 
-const SPINNER_GLYPHS: &[&str] = &["◐", "◓", "◑", "◒", "◐", "◓", "◑", "◒"];
-
 /// Callback fired when a workspace row is clicked.
 pub type OnSelectWorkspace = Rc<dyn Fn(SharedString, &mut Window, &mut gpui::App)>;
 
@@ -66,7 +64,7 @@ impl Render for WorkspaceRowView {
         self.stats.record_render();
         let theme = OrcaTheme::from_app(cx);
         let row_state = self.state.read(cx);
-        let ws = &row_state.record;
+        let ws = row_state.record.clone();
         let selected = row_state.selected;
         let ws_id = ws.id.clone();
 
@@ -175,8 +173,7 @@ impl Render for WorkspaceRowView {
         }
 
         match ws.agent_status {
-            AgentStatus::Working { spinner_frame } => {
-                let glyph = SPINNER_GLYPHS[(spinner_frame as usize) % SPINNER_GLYPHS.len()];
+            AgentStatus::Working { .. } => {
                 right = right.child(
                     div()
                         .flex()
@@ -185,7 +182,7 @@ impl Render for WorkspaceRowView {
                         .justify_center()
                         .text_size(px(theme.fonts().xs2.px))
                         .text_color(theme.status_warning_text())
-                        .child(glyph),
+                        .child(cx.new(|_| crate::spinner::Spinner)),
                 );
             }
             AgentStatus::NeedsAttention => {
