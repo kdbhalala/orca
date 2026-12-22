@@ -1,0 +1,24 @@
+[package]
+name = "orca-health"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+orca-ssh = { path = "../orca-ssh" }
+tokio.workspace = true
+orca-os = { path = "../orca-os" }
+orca-git = { path = "../orca-git" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng = "0.10"
+tempfile = "3.20"
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+[target.'cfg(windows)'.dependencies]
+orca-wsl = { path = "../orca-wsl" }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

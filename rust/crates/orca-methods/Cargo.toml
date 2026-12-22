@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+orca-health = { path = "../orca-health" }
 orca-core = { path = "../orca-core" }
 orca-fs = { path = "../orca-fs" }
 orca-git = { path = "../orca-git" }

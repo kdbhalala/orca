@@ -8,7 +8,7 @@ mod remote;
 #[cfg(test)]
 mod tests;
 
-pub use github::{Client, NewReview};
+pub use github::{Client, NewReview, signed_out};
 pub use local::{Branch, LocalError, read_branch};
 pub use refresh::{Schedule, Ticket};
 pub use remote::{Provider, RemoteRepo, host_is_listed, parse_remote_url, provider_for_host};

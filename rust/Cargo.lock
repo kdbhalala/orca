@@ -5752,6 +5752,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "libc",
+ "orca-health",
  "serde",
  "serde_json",
  "uuid",
@@ -5876,6 +5877,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-health"
+version = "0.1.0"
+dependencies = [
+ "orca-git",
+ "orca-os",
+ "orca-ssh",
+ "orca-wsl",
+ "rustix",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "orca-keymap"
 version = "0.1.0"
 dependencies = [
@@ -5896,6 +5914,7 @@ dependencies = [
  "orca-core",
  "orca-fs",
  "orca-git",
+ "orca-health",
  "orca-rpc",
  "orca-state",
  "serde",
@@ -5938,6 +5957,7 @@ dependencies = [
  "nix 0.30.1",
  "orca-core",
  "orca-daemon",
+ "orca-health",
  "orca-methods",
  "orca-mobile",
  "orca-os",
@@ -6152,6 +6172,7 @@ dependencies = [
  "orca-editor",
  "orca-fs",
  "orca-git",
+ "orca-health",
  "orca-keymap",
  "orca-os",
  "orca-rpc",

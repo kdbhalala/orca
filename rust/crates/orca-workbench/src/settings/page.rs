@@ -17,6 +17,8 @@ use super::schema::{Kind, Row, SECTIONS};
 use crate::WorkbenchShell;
 use crate::app_rail::ActiveRailItem;
 
+#[path = "health.rs"]
+mod health;
 const TYPING_PAUSE: Duration = Duration::from_millis(600);
 const CONTROL_WIDTH: f32 = 208.0;
 
@@ -28,6 +30,7 @@ enum Item {
 }
 
 pub(crate) struct Page {
+    health: health::State,
     section: usize,
     focus: usize,
     search: String,
@@ -146,10 +149,12 @@ impl WorkbenchShell {
                 page.search.clone_from(next);
                 page.focus = 0;
                 page.scroll.scroll_to_item(0);
+                shell.check_integrations(false, cx);
                 cx.notify();
             }
         });
         self.settings.page = Some(Page {
+            health: Default::default(),
             section: 0,
             focus: 1,
             search: String::new(),
@@ -317,6 +322,7 @@ impl WorkbenchShell {
                         window.focus(&self.keyboard, cx);
                     }
                 }
+                self.check_integrations(false, cx);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -345,6 +351,7 @@ impl WorkbenchShell {
                         window.focus(&self.keyboard, cx);
                     }
                 }
+                self.check_integrations(false, cx);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -363,7 +370,11 @@ impl WorkbenchShell {
             "enter" | "space"
                 if !search_focused && !draft_focused && matches!(item, Item::Section(_)) =>
             {
-                page.focus_on(1 + SECTIONS.len());
+                if page.integrations() {
+                    self.check_integrations(true, cx)
+                } else {
+                    page.focus_on(1 + SECTIONS.len());
+                }
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -646,6 +657,7 @@ impl WorkbenchShell {
                         if let Some(page) = shell.settings.page.as_mut() {
                             page.search.clear();
                             page.focus_on(1 + i);
+                            shell.check_integrations(false, cx);
                             cx.notify();
                         }
                     })),
@@ -672,7 +684,9 @@ impl WorkbenchShell {
                 .flex_shrink_0()
         };
         let shown = page.shown();
-        if shown.is_empty() {
+        if page.integrations() {
+            content = content.child(column().child(page.health.render(theme, cx)));
+        } else if shown.is_empty() {
             content = content.child(
                 column()
                     .text_color(theme.muted_foreground())

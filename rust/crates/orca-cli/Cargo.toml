@@ -10,6 +10,7 @@ name = "orca"
 path = "src/main.rs"
 
 [dependencies]
+orca-health = { path = "../orca-health" }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

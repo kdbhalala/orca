@@ -32,6 +32,7 @@ pub struct ProcessSpec {
     pub env: Vec<(String, String)>,
     pub clear_env: bool,
     pub stdin: Option<Vec<u8>>,
+    pub keep_tail: bool,
     pub max_stdout_bytes: usize,
     pub max_stderr_bytes: usize,
     pub timeout: Option<Duration>,
@@ -51,6 +52,7 @@ impl ProcessSpec {
             env: Vec::new(),
             clear_env: false,
             stdin: None,
+            keep_tail: false,
             max_stdout_bytes: DEFAULT_OUTPUT_CAP,
             max_stderr_bytes: DEFAULT_OUTPUT_CAP,
             timeout: None,
@@ -100,7 +102,7 @@ struct Capped {
 }
 
 /// Reads to EOF, keeping at most `cap` bytes. Keeps draining past the cap so the child never blocks on a full pipe.
-async fn read_capped<R: AsyncRead + Unpin>(mut r: R, cap: usize, out: &mut Capped) {
+async fn read_capped<R: AsyncRead + Unpin>(mut r: R, cap: usize, tail: bool, out: &mut Capped) {
     let mut chunk = [0u8; 8192];
     loop {
         let n = match r.read(&mut chunk).await {
@@ -108,7 +110,14 @@ async fn read_capped<R: AsyncRead + Unpin>(mut r: R, cap: usize, out: &mut Cappe
             Ok(n) => n,
         };
         let take = n.min(cap.saturating_sub(out.buf.len()));
-        out.buf.extend_from_slice(&chunk[..take]);
+        if tail && take < n {
+            let keep = n.min(cap);
+            let drop = out.buf.len().saturating_sub(cap - keep);
+            out.buf.drain(..drop);
+            out.buf.extend_from_slice(&chunk[n - keep..n]);
+        } else {
+            out.buf.extend_from_slice(&chunk[..take]);
+        }
         out.truncated |= take < n;
     }
 }
@@ -255,12 +264,12 @@ impl ProcessHost for TokioProcessHost {
                 write_stdin(stdin, spec.stdin),
                 async {
                     if let Some(s) = stdout {
-                        read_capped(s, spec.max_stdout_bytes, &mut out).await;
+                        read_capped(s, spec.max_stdout_bytes, spec.keep_tail, &mut out).await;
                     }
                 },
                 async {
                     if let Some(s) = stderr {
-                        read_capped(s, spec.max_stderr_bytes, &mut err).await;
+                        read_capped(s, spec.max_stderr_bytes, spec.keep_tail, &mut err).await;
                     }
                 },
             );

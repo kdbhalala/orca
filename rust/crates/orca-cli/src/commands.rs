@@ -29,6 +29,7 @@ pub fn dispatch(inv: &ParsedInvocation) -> ExitCode {
 
     let key = inv.path.join(" ");
     let result = match key.as_str() {
+        "vm env doctor" => doctor(inv),
         "status" => cmd_status(inv),
         "terminal list" => cmd_terminal_list(inv),
         "terminal create" => cmd_terminal_create(inv),
@@ -645,4 +646,26 @@ fn cmd_serve(inv: &ParsedInvocation) -> ExitCode {
             }
         }
     }
+}
+
+fn doctor(inv: &ParsedInvocation) -> Result<u8, CliError> {
+    let path = std::path::absolute(inv.get_str("path").filter(|p| !p.is_empty()).unwrap_or("."))
+        .map_err(|_| CliError::new("invalid_argument", "Cannot resolve workspace path."))?;
+    let host = orca_health::Host::local().map_err(|_| {
+        CliError::new(
+            "runtime_error",
+            "Cannot create a temporary check directory.",
+        )
+    })?;
+    let report = if inv.get_bool("run-setup") {
+        host.doctor_with_setup(&path)
+    } else {
+        host.doctor(&path)
+    };
+    if inv.json {
+        print_json(&json!(report))
+    } else {
+        println!("{}", report.text())
+    }
+    Ok(u8::from(!report.ok))
 }

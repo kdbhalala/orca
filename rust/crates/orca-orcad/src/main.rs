@@ -29,6 +29,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    Preflight,
     Serve(ServeArgs),
 }
 
@@ -93,9 +94,11 @@ async fn shutdown_signal() {
 async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
     let config = |e: &dyn std::fmt::Display| (EXIT_CONFIGURATION, e.to_string());
     let root = data_root(args.data_dir).ok_or_else(|| config(&"no data directory available"))?;
+    orca_os::startup::writable(&root).map_err(|e| config(&e))?;
     let _lock = lock::acquire(&root, VERSION).map_err(|e| config(&e))?;
     let _log = log::init(LogConfig::new(root.join("logs"), HostKind::Local))
         .map_err(|e| (EXIT_FAILED, e.to_string()))?;
+    orca_os::startup::check_os(false).map_err(|e| config(&e))?;
     let (state, profile) = if args.desktop {
         let profile = orca_methods::Profile::desktop(root.clone()).await;
         (profile.store().cloned(), Some(profile))
@@ -162,6 +165,13 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    if matches!(cli.command, Some(Command::Preflight)) {
+        let Ok(host) = orca_health::Host::local() else {
+            return ExitCode::FAILURE;
+        };
+        println!("{}", host.snapshot());
+        return ExitCode::SUCCESS;
+    }
     let Some(Command::Serve(args)) = cli.command else {
         println!("orcad {VERSION}");
         return ExitCode::SUCCESS;

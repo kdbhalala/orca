@@ -297,6 +297,7 @@ pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::R
     match name {
         "golden-markdown-preview" => markdown_journey::run(gate, cx).await,
         "golden-restart-terminals" => restart::run(gate, cx).await,
+        "golden-preflight" => settings::preflight(gate, cx).await,
         "golden-settings-persist" => settings::run(gate, cx).await,
         "golden-review-checks" => checks::run(gate, cx).await,
         "golden-fresh-profile-terminal" => fresh_profile_terminal(gate, cx).await,
