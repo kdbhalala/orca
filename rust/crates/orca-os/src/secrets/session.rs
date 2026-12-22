@@ -58,6 +58,12 @@ impl SecretSession {
             .unwrap_or_else(|| Arc::new(SecretStore::unavailable()))
     }
 
+    #[cfg(windows)]
+    pub async fn windows(&self, wrapped_key: Vec<u8>) -> Arc<SecretStore> {
+        self.get(move || SecretStore::windows(&wrapped_key, super::dpapi::unprotect))
+            .await
+    }
+
     #[cfg(target_os = "macos")]
     pub async fn mac(&self, development: bool) -> Arc<SecretStore> {
         self.get(move || mac_store(development)).await

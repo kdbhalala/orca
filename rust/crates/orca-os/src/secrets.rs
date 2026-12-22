@@ -28,6 +28,8 @@ pub enum SecretProtectionLevel {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
+    #[error("credential file unavailable")]
+    File,
     #[error("cannot decrypt")]
     Decrypt,
     #[error("cannot encrypt")]
@@ -284,3 +286,11 @@ fn random_password() -> Result<Secret, Error> {
     getrandom::fill(random.as_mut()).map_err(|_| Error::Unavailable)?;
     Ok(Secret::new(STANDARD.encode(random.as_slice()).into_bytes()))
 }
+
+#[cfg(any(unix, windows))]
+pub mod credentials;
+#[cfg(windows)]
+#[path = "secrets/windows_file.rs"]
+mod private_file;
+#[cfg(unix)]
+mod private_file;
