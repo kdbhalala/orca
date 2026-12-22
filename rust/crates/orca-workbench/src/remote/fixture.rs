@@ -68,17 +68,27 @@ impl server::Handler for Server {
         s: &mut Session,
     ) -> Result<(), Self::Error> {
         let cmd = std::str::from_utf8(data).unwrap();
+        assert!(cmd.starts_with("exec /bin/sh -c "));
+        if cmd.contains("ORCA_MARKER") {
+            assert!(cmd.contains(r"\0134\0047\0134\0047\0047; echo ORCA_MARKER"));
+        }
         s.channel_success(id)?;
         if cmd.contains("exec \"$SHELL\"") {
+            assert_eq!(
+                cmd,
+                wrap_remote_command_for_posix_shell(r#"cd '/topic' && exec "$SHELL" -i"#, false)
+            );
             s.data(id, "fixture-ready")?;
             return Ok(());
         }
-        if cmd.contains("rev-parse") {
+        if cmd.contains("git --literal-pathspecs add --") {
+            assert!(cmd.contains("ORCA_MARKER"));
+        } else if cmd.contains("rev-parse") {
             s.data(id, "a".repeat(40))?;
         } else if cmd.contains("status --porcelain") {
             s.data(id, "? demo.txt\0")?;
         } else {
-            assert!(cmd.contains("test -r .") || cmd.contains("worktree add -b 'topic'"));
+            assert!(cmd.contains("test -r .") || cmd.contains("worktree add -b \\0047topic\\0047"));
         }
         s.exit_status_request(id, 0)?;
         s.eof(id)?;
@@ -176,6 +186,18 @@ async fn only_pinned_server_can_open_remote_workspace() {
     }
     std::fs::write(known, good).unwrap();
     let client = login().await.unwrap();
+    panel(
+        &client,
+        "cd /repo &&",
+        Request::Git(
+            ScAction::StageFile(r"file\'; echo ORCA_MARKER; #".into()),
+            String::new(),
+            false,
+        ),
+        true,
+    )
+    .await
+    .unwrap();
     let folder = save(&client, temp.path(), "build", "/demo", None)
         .await
         .unwrap();

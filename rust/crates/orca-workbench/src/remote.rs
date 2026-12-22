@@ -1,6 +1,7 @@
 use crate::{right_sidebar::RightSidebarView, right_sidebar_state::ExplorerRow, *};
 use gpui::{App, AppContext as _, Entity};
 use orca_core::ids::{HostId, WorktreeId};
+use orca_ssh::exec_wrap::{quote_posix_shell, wrap_remote_command_for_posix_shell};
 use orca_ssh::*;
 use orca_state::{ProfileStateStore, WorkspaceCatalogUpdate};
 use orca_terminal_view::{DEFAULT_SCROLLBACK, TerminalSession, TerminalView};
@@ -38,15 +39,12 @@ async fn connect(alias: &str) -> Result<SshClient, String> {
     .await
     .map_err(err)
 }
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\"'\"'"))
-}
 async fn run(client: &SshClient, cmd: &str) -> Result<Vec<u8>, String> {
     let out = client
         .exec_output(
             cmd,
             ExecOptions {
-                wrap_command: false,
+                wrap_command: true,
                 ..Default::default()
             },
         )
@@ -94,7 +92,7 @@ async fn save(
     let mut data = store.read_workspace_catalog().await.map_err(err)?;
     let mut update = WorkspaceCatalogUpdate::default();
     let mut rollback = None;
-    let cd = format!("cd {} &&", quote(path));
+    let cd = format!("cd {} &&", quote_posix_shell(path));
     let id = if let Some((base, name)) = git {
         let (folder, branch) = orca_git::worktrees::names(name, None).map_err(err)?;
         if branch != name
@@ -116,7 +114,7 @@ async fn save(
             client,
             &format!(
                 "{cd} test -e .git && git rev-parse --verify {}",
-                quote(&format!("{base}^{{commit}}"))
+                quote_posix_shell(&format!("{base}^{{commit}}"))
             ),
         )
         .await?;
@@ -124,13 +122,13 @@ async fn save(
         if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Invalid revision".into());
         }
-        let d = quote(&dst);
-        let reference = quote(&format!("refs/heads/{branch}"));
+        let d = quote_posix_shell(&dst);
+        let reference = quote_posix_shell(&format!("refs/heads/{branch}"));
         run(
             client,
             &format!(
                 "{cd} test ! -e {d} && test ! -L {d} && git worktree add -b {} -- {d} {oid}",
-                quote(&branch)
+                quote_posix_shell(&branch)
             ),
         )
         .await?;
@@ -201,17 +199,18 @@ async fn panel(client: &SshClient, cd: &str, request: Request, git: bool) -> Res
     }
     let committed = matches!(action, ScAction::Commit);
     let command = match action {
-        ScAction::StageFile(file) => {
-            Some(format!("git --literal-pathspecs add -- {}", quote(&file)))
-        }
+        ScAction::StageFile(file) => Some(format!(
+            "git --literal-pathspecs add -- {}",
+            quote_posix_shell(&file)
+        )),
         ScAction::UnstageFile(file) => Some(format!(
             "git --literal-pathspecs restore --staged -- {}",
-            quote(&file)
+            quote_posix_shell(&file)
         )),
         ScAction::Commit => Some(format!(
             "git commit {} -m {}",
             if amend { "--amend" } else { "" },
-            quote(&message)
+            quote_posix_shell(&message)
         )),
         ScAction::Refresh => None,
         _ => return Err("Unsupported SSH action".into()),
@@ -269,12 +268,15 @@ async fn serve(
     mut requests: mpsc::UnboundedReceiver<Request>,
     tx: mpsc::Sender<Event>,
 ) -> Result<(), String> {
-    let cd = format!("cd {} &&", quote(&path));
+    let cd = format!("cd {} &&", quote_posix_shell(&path));
     let mut shell = client
         .open_pty(
             Default::default(),
             &[],
-            Some(&format!("{cd} exec \"$SHELL\" -i")),
+            Some(&wrap_remote_command_for_posix_shell(
+                &format!("{cd} exec \"$SHELL\" -i"),
+                false,
+            )),
         )
         .await
         .map_err(err)?;
