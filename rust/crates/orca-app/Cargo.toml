@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = []
+gate = ["headless-render", "orca-workbench/headless-render", "dep:orca-editor", "dep:alacritty_terminal"]
 runtime-shaders = ["gpui_platform/runtime_shaders"]
 headless-render = [
     "orca-ui/headless-render",
@@ -20,6 +21,8 @@ headless-render = [
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]
+orca-editor = { path = "../orca-editor", optional = true }
+alacritty_terminal = { version = "0.26.0", default-features = false, optional = true }
 orca-keymap = { path = "../orca-keymap" }
 orca-ui = { path = "../orca-ui" }
 orca-terminal-view = { path = "../orca-terminal-view" }

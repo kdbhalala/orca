@@ -133,7 +133,17 @@ fn parse_args() -> LaunchConfig {
     cfg
 }
 
+#[cfg(all(feature = "gate", target_os = "macos"))]
+mod gate;
+
 fn main() -> anyhow::Result<()> {
+    if std::env::args().any(|s| s == "--phase2-gate") {
+        anyhow::ensure!(std::env::var("ORCA_BACKGROUND_LAUNCH").as_deref() == Ok("1"));
+        #[cfg(all(feature = "gate", target_os = "macos"))]
+        return gate::run();
+        #[cfg(not(all(feature = "gate", target_os = "macos")))]
+        anyhow::bail!("Requires macOS and gate feature");
+    }
     let cfg = parse_args();
 
     #[cfg(feature = "headless-render")]
@@ -521,13 +531,22 @@ fn workbench(
     term_view: gpui::Entity<TerminalView>,
     cx: &mut App,
 ) -> gpui::Entity<orca_workbench::WorkbenchShell> {
+    use orca_workbench::*;
+    let source = catalog::load().unwrap_or_else(|e| {
+        eprintln!("Workspace catalog unavailable: {e}");
+        OrcaStateDataSource::from_catalog(&Default::default())
+    });
+    shell_with_source(term_view, &source, cx)
+}
+fn shell_with_source(
+    term_view: gpui::Entity<TerminalView>,
+    source: &dyn orca_workbench::WorkspaceDataSource,
+    cx: &mut App,
+) -> gpui::Entity<orca_workbench::WorkbenchShell> {
     cx.new(|cx| {
         use orca_workbench::*;
         let shell = WorkbenchShell::new(
-            &catalog::load().unwrap_or_else(|e| {
-                eprintln!("Workspace catalog unavailable: {e}");
-                OrcaStateDataSource::from_catalog(&Default::default())
-            }),
+            source,
             TabGroupLayout::single(vec![WorkbenchTab {
                 id: 1,
                 workspace_id: "local".into(),
