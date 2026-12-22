@@ -94,7 +94,7 @@ fn merge_object(base: &mut Map<String, Value>, patch: &Map<String, Value>) {
     }
 }
 
-async fn read_settings(
+pub(crate) async fn read_settings(
     state: Option<&ProfileStateStore>,
     fallback: &Arc<RwLock<SettingsSnapshot>>,
 ) -> Result<SettingsSnapshot, RpcError> {

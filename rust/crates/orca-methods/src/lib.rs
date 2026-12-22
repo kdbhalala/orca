@@ -4,6 +4,7 @@
 mod error;
 mod files;
 mod git;
+mod health;
 mod host;
 mod quick_commands;
 mod selector;
@@ -529,6 +530,7 @@ impl WorkspaceCatalog {
 /// Mounts all Phase 1 (non-terminal) RPC method handlers into `router`.
 pub fn register(router: &mut MethodRouter, deps: Deps) {
     host::register(router, &deps);
+    health::register(router, &deps);
     settings::register(router, &deps);
     workspace::register(router, &deps);
     git::register(router, &deps);
