@@ -90,10 +90,11 @@ fn register_using(router: &mut MethodRouter, deps: &Deps, create: fn() -> std::i
                             .await
                             .ok()
                             .flatten()
+                            .ok_or("Cannot check tools in this WSL distribution.")
                     } else {
                         orca_health::remote::alias(&target).await
                     };
-                    data.ok_or_else(|| runtime_error("Remote preflight unavailable."))?
+                    data.map_err(runtime_error)?
                 } else {
                     tokio::task::spawn_blocking(move || {
                         let mut host = create().map_err(|_| {

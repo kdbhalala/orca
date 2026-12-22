@@ -23,7 +23,11 @@ pub const KNOWN_AGENTS: &[AgentSpec] = &[
     AgentSpec {
         id: "claude-agent-teams",
         display_name: "Claude Agent Teams",
-        binary: "orca",
+        binary: if cfg!(target_os = "linux") {
+            "orca-ide"
+        } else {
+            "orca"
+        },
         default_args: &["claude-teams"],
     },
     AgentSpec {
@@ -333,21 +337,24 @@ pub fn detect_installed_in_path(path_var: Option<&OsStr>) -> Vec<InstalledAgent>
             {
                 return None;
             }
-            let aliases: &[&str] = match spec.id {
-                "claude-agent-teams" => &["orca-dev", "orca-ide"],
-                "codebuddy" => &["cbc"],
-                "qoder" => &["qoder"],
-                "qoder-cn" => &["qodercn"],
-                "kimi" => &["kimi-code"],
-                "mistral-vibe" => &["mistral-vibe"],
-                "dsh" => &["dst"],
-                _ => &[],
-            };
-            let path = resolve_executable(spec.binary, path_var)
-                .or_else(|| aliases.iter().find_map(|a| resolve_executable(a, path_var)))?;
+            let path = commands(&spec).find_map(|name| resolve_executable(name, path_var))?;
             Some(InstalledAgent { spec, path })
         })
         .collect()
+}
+
+pub(super) fn commands(spec: &AgentSpec) -> impl Iterator<Item = &'static str> {
+    let aliases: &[&str] = match spec.id {
+        "claude-agent-teams" => &["orca-dev", "orca-ide"],
+        "codebuddy" => &["cbc"],
+        "qoder" => &["qoder"],
+        "qoder-cn" => &["qodercn"],
+        "kimi" => &["kimi-code"],
+        "mistral-vibe" => &["mistral-vibe"],
+        "dsh" => &["dst"],
+        _ => &[],
+    };
+    std::iter::once(spec.binary).chain(aliases.iter().copied())
 }
 
 /// Resolves a bare binary name through `path_var` without invoking a shell.

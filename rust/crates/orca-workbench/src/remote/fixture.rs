@@ -20,7 +20,10 @@ impl CredentialPrompter for Password {
     }
 }
 #[derive(Default)]
-struct Server(HashMap<ChannelId, Channel<Msg>>);
+struct Server(
+    HashMap<ChannelId, Channel<Msg>>,
+    HashMap<ChannelId, Vec<u8>>,
+);
 impl server::Handler for Server {
     type Error = russh::Error;
     async fn auth_password(&mut self, _: &str, _: &str) -> Result<server::Auth, Self::Error> {
@@ -61,6 +64,53 @@ impl server::Handler for Server {
     ) -> Result<(), Self::Error> {
         s.channel_success(id)
     }
+    async fn data(
+        &mut self,
+        id: ChannelId,
+        data: &[u8],
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if let Some(input) = self.1.get_mut(&id) {
+            input.extend(data)
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    async fn channel_eof(&mut self, id: ChannelId, s: &mut Session) -> Result<(), Self::Error> {
+        let Some(input) = self.1.remove(&id) else {
+            return Ok(());
+        };
+        use orca_os::process::{ProcessHost, ProcessSpec, TokioProcessHost};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for (name, code) in [("gh", 0), ("glab", 1), ("claude", 0), ("orca", 0)] {
+            let path = dir.path().join(name);
+            std::fs::write(&path,format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo version 1.2.3; exit 0; fi\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let root = dir.path().display().to_string();
+        let mut spec = ProcessSpec::new(
+            "/bin/sh",
+            ["-c", include_str!("../../../orca-health/src/preflight.sh")],
+        );
+        spec.clear_env = true;
+        spec.cwd = Some(dir.path().into());
+        spec.env = vec![
+            ("PATH".into(), format!("{root}:/usr/bin:/bin")),
+            ("HOME".into(), root),
+        ];
+        spec.stdin = Some(input);
+        spec.new_session = true;
+        spec.timeout = Some(std::time::Duration::from_secs(10));
+        spec.max_stdout_bytes = 8192;
+        spec.max_stderr_bytes = 8192;
+        let out = TokioProcessHost.run(spec).await.unwrap();
+        assert_eq!(out.exit_code, Some(0));
+        s.data(id, out.stdout)?;
+        s.exit_status_request(id, 0)?;
+        s.eof(id)?;
+        s.close(id)
+    }
     async fn exec_request(
         &mut self,
         id: ChannelId,
@@ -68,6 +118,16 @@ impl server::Handler for Server {
         s: &mut Session,
     ) -> Result<(), Self::Error> {
         let cmd = std::str::from_utf8(data).unwrap();
+        if cmd == "orcad preflight" {
+            s.channel_success(id)?;
+            s.exit_status_request(id, 127)?;
+            s.eof(id)?;
+            return s.close(id);
+        }
+        if cmd == include_str!("../../../orca-health/src/preflight.sh") {
+            self.1.insert(id, vec![]);
+            return s.channel_success(id);
+        }
         assert!(cmd.starts_with("exec /bin/sh -c "));
         if cmd.contains("ORCA_MARKER") {
             assert!(cmd.contains(r"\0134\0047\0134\0047\0047; echo ORCA_MARKER"));
@@ -186,6 +246,16 @@ async fn only_pinned_server_can_open_remote_workspace() {
     }
     std::fs::write(known, good).unwrap();
     let client = login().await.unwrap();
+    #[cfg(unix)]
+    {
+        let status = orca_health::remote::ssh(&client)
+            .await
+            .expect("POSIX fallback");
+        assert_eq!(status["gh"]["authenticated"], true);
+        assert_eq!(status["gh"]["version"], "1.2.3");
+        assert_eq!(status["glab"]["authenticated"], false);
+        assert_eq!(status["agents"], serde_json::json!(["claude"]));
+    }
     panel(
         &client,
         "cd /repo &&",
