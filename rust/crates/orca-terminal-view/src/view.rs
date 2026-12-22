@@ -393,7 +393,10 @@ impl TerminalView {
             return;
         }
 
-        // Search overlay now owns its own `TextField` entity for editing and IME.
+        // Keys bubbling out of the search field must not reach the PTY.
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
 
         // Let GPUI's InputHandler compose dead keys / Option chars when option_as_alt is disabled.
         if cfg!(target_os = "macos")

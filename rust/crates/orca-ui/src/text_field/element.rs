@@ -11,8 +11,18 @@ use gpui::{
     Pixels, Point, SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, WrappedLine,
     fill, point, px, size,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::{TextField, register_input_handler};
+
+struct Row {
+    line: usize,
+    /// Row number inside its line.
+    nth: usize,
+    /// First and last caret byte, relative to the line.
+    start: usize,
+    end: usize,
+}
 
 #[derive(Clone)]
 pub(crate) struct FieldLayout {
@@ -40,49 +50,66 @@ impl FieldLayout {
             let line = &lines[0];
             return line.unwrapped_layout.closest_index_for_x(local_x);
         }
-        let mut y = px(0.0);
-        for (i, line) in lines.iter().enumerate() {
-            let rows = line.wrap_boundaries.len() + 1;
-            let h = self.line_height * rows as f32;
-            let is_last = i + 1 == lines.len();
-            if local_y < y + h || is_last {
-                let rel = point(local_x.max(px(0.0)), (local_y - y).max(px(0.0)));
-                let idx = line
-                    .closest_index_for_position(rel, self.line_height)
-                    .unwrap_or_else(|n| n);
-                return self.line_byte_starts[i] + idx;
-            }
-            y += h;
-        }
-        0
+        let rows = self.rows();
+        let row = ((local_y / self.line_height) as usize).min(rows.len().saturating_sub(1));
+        rows.get(row)
+            .map_or(0, |row| self.byte_in_row(row, local_x.max(px(0.0))))
     }
 
-    /// Returns `(start_byte, end_byte)` of the visual wrapped row containing `byte_idx`.
-    pub fn visual_row_bounds_for_byte(&self, byte_idx: usize) -> Option<(usize, usize)> {
-        let lines = self.wrapped.as_ref()?;
-        if lines.is_empty() {
-            return None;
-        }
-        for (i, line) in lines.iter().enumerate() {
-            let line_start = self.line_byte_starts[i];
-            let line_len = line.len();
-            let line_end = line_start + line_len;
-            let is_last = i + 1 == lines.len();
-            if byte_idx <= line_end || is_last {
-                let local = byte_idx.saturating_sub(line_start).min(line_len);
-                let mut row_start = 0usize;
-                for wb in &line.wrap_boundaries {
-                    let run = &line.unwrapped_layout.runs[wb.run_ix];
-                    let row_end = run.glyphs[wb.glyph_ix].index;
-                    if local < row_end {
-                        return Some((line_start + row_start, line_start + row_end));
-                    }
-                    row_start = row_end;
-                }
-                return Some((line_start + row_start, line_end));
+    /// Visual rows of the wrapped text, top to bottom.
+    fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for (line_ix, line) in self.wrapped.iter().flat_map(|l| l.iter()).enumerate() {
+            let mut start = 0;
+            for (nth, wb) in line.wrap_boundaries.iter().enumerate() {
+                let next = line.unwrapped_layout.runs[wb.run_ix].glyphs[wb.glyph_ix].index;
+                // The boundary byte is the next row's start, so the caret stops one grapheme short.
+                let end = line.text[start..next]
+                    .grapheme_indices(true)
+                    .next_back()
+                    .map_or(start, |(i, _)| start + i);
+                rows.push(Row {
+                    line: line_ix,
+                    nth,
+                    start,
+                    end,
+                });
+                start = next;
             }
+            rows.push(Row {
+                line: line_ix,
+                nth: line.wrap_boundaries.len(),
+                start,
+                end: line.len(),
+            });
         }
-        None
+        rows
+    }
+
+    fn row_of(&self, rows: &[Row], byte_idx: usize) -> usize {
+        rows.iter()
+            .rposition(|r| self.line_byte_starts[r.line] + r.start <= byte_idx)
+            .unwrap_or(0)
+    }
+
+    fn byte_in_row(&self, row: &Row, x: Pixels) -> usize {
+        let Some(line) = self.wrapped.as_ref().and_then(|l| l.get(row.line)) else {
+            return 0;
+        };
+        let at = point(x, self.line_height * (row.nth as f32 + 0.5));
+        let local = line
+            .closest_index_for_position(at, self.line_height)
+            .unwrap_or_else(|n| n)
+            .clamp(row.start, row.end);
+        self.line_byte_starts[row.line] + local
+    }
+
+    /// Returns the first and last caret byte of the visual row containing `byte_idx`.
+    pub fn visual_row_bounds_for_byte(&self, byte_idx: usize) -> Option<(usize, usize)> {
+        let rows = self.rows();
+        let row = rows.get(self.row_of(&rows, byte_idx))?;
+        let line_start = self.line_byte_starts[row.line];
+        Some((line_start + row.start, line_start + row.end))
     }
 
     /// Moves one visual wrapped row up or down while keeping `preferred_x`.
@@ -92,67 +119,24 @@ impl FieldLayout {
         down: bool,
         preferred_x: Option<Pixels>,
     ) -> Option<(usize, Pixels)> {
-        let lines = self.wrapped.as_ref()?;
-        if lines.is_empty() {
-            return None;
-        }
-        // Build flat list of (line_idx, row_idx_in_line, row_start_byte, row_end_byte, row_y).
-        let mut rows: Vec<(usize, usize, usize, usize, Pixels)> = Vec::new();
-        let mut cur_row = 0usize;
-        let mut y = px(0.0);
-        for (i, line) in lines.iter().enumerate() {
-            let line_start = self.line_byte_starts[i];
-            let line_len = line.len();
-            let mut row_start = 0usize;
-            for (r, wb) in line.wrap_boundaries.iter().enumerate() {
-                let run = &line.unwrapped_layout.runs[wb.run_ix];
-                let row_end = run.glyphs[wb.glyph_ix].index;
-                if byte_idx >= line_start + row_start && byte_idx < line_start + row_end {
-                    cur_row = rows.len();
-                }
-                rows.push((i, r, row_start, row_end, y));
-                row_start = row_end;
-                y += self.line_height;
-            }
-            let r = line.wrap_boundaries.len();
-            if byte_idx >= line_start + row_start
-                && (byte_idx <= line_start + line_len || i + 1 == lines.len())
-            {
-                cur_row = rows.len();
-            }
-            rows.push((i, r, row_start, line_len, y));
-            y += self.line_height;
-        }
-        let target_x = preferred_x.unwrap_or_else(|| {
-            let (li, _, _, _, row_y) = rows[cur_row];
-            let pos = self.point_for_byte(byte_idx);
-            let _ = (li, row_y);
-            pos.x - self.origin.x
-        });
-        let next_row = if down {
-            (cur_row + 1).min(rows.len() - 1)
+        let rows = self.rows();
+        let current = self.row_of(&rows, byte_idx);
+        let row = rows.get(current)?;
+        let target_x =
+            preferred_x.unwrap_or_else(|| self.point_for_byte(byte_idx).x - self.origin.x);
+        let next = if down {
+            (current + 1).min(rows.len() - 1)
         } else {
-            cur_row.saturating_sub(1)
+            current.saturating_sub(1)
         };
-        if next_row == cur_row {
-            return Some((
-                if down {
-                    let (li, _, _, end, _) = rows[cur_row];
-                    self.line_byte_starts[li] + end
-                } else {
-                    0
-                },
-                target_x,
-            ));
-        }
-        let (li, ri, rstart, rend, _) = rows[next_row];
-        let line = &lines[li];
-        let rel = point(target_x.max(px(0.0)), self.line_height * (ri as f32 + 0.5));
-        let local = line
-            .closest_index_for_position(rel, self.line_height)
-            .unwrap_or_else(|n| n)
-            .clamp(rstart, rend);
-        Some((self.line_byte_starts[li] + local, target_x))
+        let target = if next != current {
+            self.byte_in_row(&rows[next], target_x.max(px(0.0)))
+        } else if down {
+            self.line_byte_starts[row.line] + row.end
+        } else {
+            0
+        };
+        Some((target, target_x))
     }
 
     /// Computes screen bounds for a byte range in `display_text()` (for IME candidate window).
@@ -178,21 +162,22 @@ impl FieldLayout {
             let x = lines[0].unwrapped_layout.x_for_index(byte_idx);
             return point(self.origin.x + x, self.origin.y);
         }
-        let mut y = px(0.0);
-        for (i, line) in lines.iter().enumerate() {
-            let start = self.line_byte_starts[i];
-            let end = start + line.len();
-            let is_last = i + 1 == lines.len();
-            if byte_idx <= end || is_last {
-                let local = byte_idx.saturating_sub(start).min(line.len());
-                let pos = line
-                    .position_for_index(local, self.line_height)
-                    .unwrap_or(point(px(0.0), px(0.0)));
-                return point(self.origin.x + pos.x, self.origin.y + y + pos.y);
-            }
-            y += self.line_height * (line.wrap_boundaries.len() + 1) as f32;
-        }
-        self.origin
+        // A wrap boundary belongs to the lower row, unlike `position_for_index`.
+        let rows = self.rows();
+        let current = self.row_of(&rows, byte_idx);
+        let Some(row) = rows.get(current) else {
+            return self.origin;
+        };
+        let line = &lines[row.line];
+        let local = byte_idx
+            .saturating_sub(self.line_byte_starts[row.line])
+            .min(line.len());
+        let x =
+            line.unwrapped_layout.x_for_index(local) - line.unwrapped_layout.x_for_index(row.start);
+        point(
+            self.origin.x + x,
+            self.origin.y + self.line_height * current as f32,
+        )
     }
 }
 

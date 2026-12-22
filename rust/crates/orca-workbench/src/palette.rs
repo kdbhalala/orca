@@ -347,6 +347,7 @@ impl WorkbenchShell {
 
                         (shell.select)(id, w, cx);
                         shell.dialog = None;
+                        shell.restore_focus(None, w, cx);
                     });
                 });
             })
@@ -361,7 +362,12 @@ impl WorkbenchShell {
             };
             items[i].id.clone()
         };
+        let switched = self.sidebar_model.read(cx).active_workspace_id.as_ref() != Some(&id);
         (self.select)(id, w, cx);
+        // The saved focus belongs to the workspace the palette was opened from.
+        if switched && let Some(d) = self.dialog.as_mut() {
+            d.return_focus = None;
+        }
         self.close_dialog(w, cx);
     }
     pub(crate) fn overlay(

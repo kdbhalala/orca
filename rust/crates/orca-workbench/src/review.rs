@@ -276,13 +276,17 @@ impl Review {
             .w_full()
             .overflow_hidden();
         let button = |label: &'static str| {
-            div()
+            let el = div()
                 .id(label)
+                .relative()
                 .cursor_pointer()
                 .px(px(6.))
                 .rounded(px(t.radii().md))
                 .bg(t.muted())
-                .child(label)
+                .child(label);
+            #[cfg(feature = "gate")]
+            let el = el.child(crate::gate_bounds::probe(format!("review-{label}")));
+            el
         };
         match row {
             Row::File => bar
@@ -424,23 +428,25 @@ impl Review {
                             )
                         }
                     } else if !self.busy && self.draft.is_none() {
-                        bar = bar.child(
-                            div()
-                                .id("note")
-                                .max_w(px(300.))
-                                .truncate()
-                                .cursor_pointer()
-                                .text_color(t.muted_foreground())
-                                .child(if text.is_empty() {
-                                    "+".into()
-                                } else {
-                                    text.clone()
-                                })
-                                .on_click(cx.listener(move |v, _, w, cx| {
-                                    v.open_comment(i, n, text.clone(), Some(w), cx);
-                                    cx.notify()
-                                })),
-                        )
+                        let note = div()
+                            .id("note")
+                            .relative()
+                            .max_w(px(300.))
+                            .truncate()
+                            .cursor_pointer()
+                            .text_color(t.muted_foreground())
+                            .child(if text.is_empty() {
+                                "+".into()
+                            } else {
+                                text.clone()
+                            })
+                            .on_click(cx.listener(move |v, _, w, cx| {
+                                v.open_comment(i, n, text.clone(), Some(w), cx);
+                                cx.notify()
+                            }));
+                        #[cfg(feature = "gate")]
+                        let note = note.child(crate::gate_bounds::probe("review-note"));
+                        bar = bar.child(note);
                     }
                 }
                 bar

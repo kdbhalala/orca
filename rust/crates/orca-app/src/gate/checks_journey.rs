@@ -65,6 +65,13 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
         .await?;
     gate.click("checks-new", cx).await?;
     gate.frame(cx)?;
+    gate.click("checks-cancel", cx).await?;
+    gate.run_shell_command("echo focus-pr-cancel-ok", cx)
+        .await?;
+    gate.wait_term_contains("focus-pr-cancel-ok", WAIT_TIMEOUT, cx)
+        .await?;
+    gate.click("checks-new", cx).await?;
+    gate.frame(cx)?;
     gate.shot("checks-create", cx)?;
     gate.click("checks-body", cx).await?;
     gate.window.update(cx, |shell, window, cx| {
@@ -89,6 +96,10 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     gate.click("checks-create", cx).await?;
     expect(gate, "check Failed lint", cx).await?;
     anyhow::ensure!(calls().matches("pr create").count() == 1, "{}", calls());
+    gate.run_shell_command("echo focus-pr-created-ok", cx)
+        .await?;
+    gate.wait_term_contains("focus-pr-created-ok", WAIT_TIMEOUT, cx)
+        .await?;
     let body = std::fs::read_to_string(state.join("body"))?;
     anyhow::ensure!(
         body.contains("widgets.\n\n- one file per 你好 widget"),

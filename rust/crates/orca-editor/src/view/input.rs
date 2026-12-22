@@ -35,6 +35,12 @@ impl Editor {
         } else {
             m.control
         };
+        // Keys bubbling out of a find field must not edit the document.
+        if !self.focus.is_focused(w)
+            && !matches!((cmd, key), (true, "f" | "s") | (_, "escape" | "tab"))
+        {
+            return;
+        }
         let Some(b) = &mut self.buffer else { return };
         match (cmd, key) {
             (true, "f") => {

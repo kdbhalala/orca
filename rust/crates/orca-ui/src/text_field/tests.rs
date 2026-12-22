@@ -224,3 +224,107 @@ fn debug_never_exposes_plain_field_contents() {
         },
     );
 }
+
+struct Narrow(gpui::Entity<TextField>);
+
+impl gpui::Render for Narrow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+        gpui::div().w(px(160.0)).child(self.0.clone())
+    }
+}
+
+#[test]
+fn wrapped_rows_keep_home_end_column_height_and_drag_selection() {
+    let mut cx = TestAppContext::single();
+    cx.update(|cx| {
+        AppStore::init(cx, ThemeScheme::Dark);
+    });
+    let long = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let field = cx.new(|cx| {
+            TextField::new("Body", cx)
+                .multiline(true)
+                .max_lines(4)
+                .with_value(format!("{long}\nab\n{long}"))
+        });
+        focus_field(&field, window, cx);
+        Narrow(field)
+    });
+    let field = view.read_with(cx, |v, _| v.0.clone());
+    cx.run_until_parked();
+    let caret = |cx: &mut gpui::VisualTestContext| field.read_with(cx, |f, _| f.caret_char());
+    let row = |cx: &mut gpui::VisualTestContext| {
+        field.read_with(cx, |f, _| {
+            let layout = f.last_layout.borrow();
+            let layout = layout.as_ref().unwrap();
+            let at = f.display_byte_for_char(f.caret_char());
+            let y = layout.bounds_for_bytes(at..at).origin.y - layout.origin.y;
+            (y / layout.line_height).round() as usize
+        })
+    };
+
+    let (height, line_height) = field.read_with(cx, |f, _| {
+        let layout = f.last_layout.borrow();
+        let layout = layout.as_ref().unwrap();
+        (layout.viewport.size.height, layout.line_height)
+    });
+    assert!(
+        (height - line_height * 4.0).abs() < px(1.0),
+        "grows by wrapped rows"
+    );
+
+    // Second wrapped row of the first line.
+    field.update(cx, |f, cx| f.set_selection_chars(0..0, cx));
+    cx.simulate_keystrokes("down end");
+    let end = caret(cx);
+    assert_eq!(row(cx), 1);
+    cx.simulate_keystrokes("end");
+    assert_eq!((caret(cx), row(cx)), (end, 1));
+    cx.simulate_keystrokes("home");
+    let home = caret(cx);
+    assert!(home < end);
+    cx.simulate_keystrokes("home");
+    assert_eq!((caret(cx), row(cx)), (home, 1));
+    cx.simulate_keystrokes("shift-end");
+    field.read_with(cx, |f, _| {
+        assert_eq!(f.buffer.state.selections[0], home..end);
+    });
+
+    // Down across the short "ab" line keeps the column.
+    let short = long.chars().count() + 1;
+    field.update(cx, |f, cx| f.set_selection_chars(short - 2..short - 2, cx));
+    let start_row = row(cx);
+    cx.simulate_keystrokes("home right right right right right down");
+    assert_eq!(row(cx), start_row + 1);
+    assert_eq!(caret(cx), short + 2);
+    cx.simulate_keystrokes("down");
+    assert_eq!(caret(cx), short + 3 + 5);
+    cx.simulate_keystrokes("up up");
+    assert_eq!(row(cx), start_row);
+
+    // A drag keeps selecting outside the field and stops on release.
+    field.update(cx, |f, cx| f.set_selection_chars(0..0, cx));
+    cx.run_until_parked();
+    let origin = field.read_with(cx, |f, _| {
+        f.last_layout.borrow().as_ref().unwrap().viewport.origin
+    });
+    let none = gpui::Modifiers::default();
+    let outside = gpui::point(px(900.0), px(900.0));
+    cx.simulate_mouse_down(
+        origin + gpui::point(px(1.0), px(1.0)),
+        MouseButton::Left,
+        none,
+    );
+    cx.run_until_parked();
+    cx.simulate_mouse_move(outside, MouseButton::Left, none);
+    cx.simulate_mouse_up(outside, MouseButton::Left, none);
+    let selected = field.read_with(cx, |f, _| f.buffer.state.selections[0].clone());
+    assert!(selected.len() > 3, "{selected:?}");
+    cx.run_until_parked();
+    cx.simulate_mouse_move(origin, None, none);
+    field.read_with(cx, |f, _| {
+        assert!(!f.selecting);
+        assert_eq!(f.buffer.state.selections[0], selected);
+    });
+}
