@@ -396,13 +396,23 @@ async fn assert_inside_root(root_real: &Path, candidate: &Path) -> Result<(), Ss
 }
 
 impl SftpClient {
+    pub async fn workspace_file(&self, root: &str, path: &str) -> Result<String, SshError> {
+        let root = self.canonicalize(root).await?;
+        let dest = self.canonicalize(path).await?;
+        if !contained(&root, &dest) {
+            return Err(SshError::Sftp("File outside workspace".into()));
+        }
+        Ok(dest)
+    }
+
     pub async fn replace_if_unchanged(
         &self,
         path: &str,
+        root: &str,
         expected: &[u8],
         data: &[u8],
     ) -> Result<bool, SshError> {
-        let dest = self.canonicalize(path).await?;
+        let dest = self.workspace_file(root, path).await?;
         let mode = self
             .metadata(&dest)
             .await?
@@ -434,7 +444,10 @@ impl SftpClient {
                 .set_metadata(tmp.as_str(), attrs)
                 .await
                 .map_err(err)?;
-            if self.canonicalize(path).await? != dest || self.read_file(&dest).await? != expected {
+            if self.read_file(&dest).await? != expected
+                || self.workspace_file(root, path).await? != dest
+                || self.canonicalize(&dest).await? != dest
+            {
                 return Ok(false);
             }
             if !self
@@ -452,5 +465,34 @@ impl SftpClient {
             let _ = self.remove_file(&tmp).await;
         }
         result
+    }
+}
+
+fn contained(root: &str, dest: &str) -> bool {
+    root.starts_with('/')
+        && dest
+            .strip_prefix(root.trim_end_matches('/'))
+            .is_some_and(|tail| tail.starts_with('/'))
+}
+#[cfg(all(test, unix))]
+#[test]
+fn resolved_workspace_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("work");
+    let sibling = dir.path().join("work2");
+    for p in [&root, &sibling] {
+        std::fs::create_dir(p).unwrap();
+        std::fs::write(p.join("doc"), "original").unwrap();
+    }
+    for (name, target, allowed) in [("inside", &root, true), ("outside", &sibling, false)] {
+        std::os::unix::fs::symlink(target, root.join(name)).unwrap();
+        let dest = root.join(name).join("doc").canonicalize().unwrap();
+        assert_eq!(
+            contained(
+                root.canonicalize().unwrap().to_str().unwrap(),
+                dest.to_str().unwrap()
+            ),
+            allowed
+        );
     }
 }

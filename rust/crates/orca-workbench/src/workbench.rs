@@ -88,9 +88,10 @@ impl WorkbenchShell {
                             });
                         }));
                     }
+                    let root = ws.path.clone();
                     r.set_on_open_file(Rc::new(move |path, _, cx| {
                         let _ = tree.update(cx, |t, cx| {
-                            t.open_file(path, workspace.clone(), host.clone(), cx)
+                            t.open_file(path, workspace.clone(), root.clone(), host.clone(), cx)
                         });
                     }));
                 }

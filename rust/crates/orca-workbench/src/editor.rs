@@ -5,6 +5,7 @@ use orca_editor::{Editor, Storage};
 use std::{path::PathBuf, sync::Arc};
 
 pub(crate) struct File {
+    pub(crate) root: Option<SharedString>,
     pub(crate) path: PathBuf,
     pub(crate) host: Option<SharedString>,
 }
@@ -12,6 +13,24 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 impl File {
+    pub(crate) fn snapshot(&self, host: &str) -> Result<Vec<u8>, String> {
+        catalog::runtime()?.block_on(async {
+            let client = self.ssh(host).await?;
+            let s = client.sftp().await.map_err(err)?;
+            let dest = s
+                .workspace_file(
+                    self.root.as_deref().ok_or("Missing workspace")?,
+                    self.path.to_str().ok_or("Invalid SSH path")?,
+                )
+                .await
+                .map_err(err)?;
+            let m = s.metadata(&dest).await.map_err(err)?;
+            if !m.is_regular() || m.size.is_none_or(|n| n > 10_000_000) {
+                return Err("Expected a regular workspace file under 10 MB".into());
+            }
+            s.read_file(&dest).await.map_err(err)
+        })
+    }
     async fn ssh(&self, host: &str) -> Result<Arc<orca_ssh::SshClient>, String> {
         let alias = HostId::parse(host)
             .map_err(err)?
@@ -48,6 +67,7 @@ impl Storage for File {
                 .map_err(err)?
                 .replace_if_unchanged(
                     self.path.to_str().ok_or("Invalid SSH path")?,
+                    self.root.as_deref().ok_or("Missing workspace")?,
                     expected,
                     bytes,
                 )
@@ -61,6 +81,7 @@ impl TabGroupTreeView {
         &mut self,
         path: PathBuf,
         workspace: SharedString,
+        root: Option<SharedString>,
         host: Option<SharedString>,
         cx: &mut Context<Self>,
     ) {
@@ -84,6 +105,7 @@ impl TabGroupTreeView {
             let local = host.is_none();
             let mut editor = Editor::open(
                 Arc::new(File {
+                    root,
                     path: path.clone(),
                     host,
                 }),
