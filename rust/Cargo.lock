@@ -5674,6 +5674,7 @@ dependencies = [
  "orca-ui",
  "orca-workbench",
  "raw-window-handle",
+ "tokio",
 ]
 
 [[package]]
@@ -5880,6 +5881,8 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "url",
+ "uuid",
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "zbus 5.19.0",
@@ -5982,6 +5985,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "orca-keymap",
+ "orca-os",
  "orca-pty",
  "orca-terminal",
  "orca-theme",
@@ -6011,6 +6015,7 @@ dependencies = [
  "gpui",
  "image",
  "orca-keymap",
+ "orca-os",
  "orca-theme",
  "serde",
  "serde_json",

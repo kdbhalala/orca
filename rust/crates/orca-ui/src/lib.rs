@@ -1,6 +1,7 @@
 //! GPUI app shell, window management, fine-grained reactive store, and monochrome
 //! design-system primitives sourced exclusively from `orca-theme`.
 
+pub mod desktop;
 pub mod gallery;
 #[cfg(feature = "headless-render")]
 pub mod headless;

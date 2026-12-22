@@ -11,6 +11,8 @@ use orca_keymap::{
     user_keybindings_path,
 };
 use orca_os::desktop::DesktopPermit;
+use orca_os::instance::{self, Claim, Primary};
+use orca_os::links::DeepLink;
 use orca_os::notifications::Notifier;
 use orca_pty::{PtyEnvOptions, ShellRequest};
 use orca_terminal_view::{DEFAULT_SCROLLBACK, TerminalSession, TerminalView};
@@ -21,6 +23,7 @@ use orca_ui::{
     AppStore, OrcaAssets, PrimitivesGallery, WindowRegistry, WindowRole, default_geometry_path,
     open_role_window, seed_demo_state,
 };
+use tokio::sync::mpsc;
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
@@ -121,6 +124,8 @@ fn parse_args() -> LaunchConfig {
             "--print-metrics" => cfg.print_metrics = true,
             "--search" => cfg.search_query = args.next(),
             "--search-regex" => cfg.search_regex = true,
+            // What follows is a link from the OS, never a flag.
+            "--" => break,
             "--hover-link" => {
                 if let Some(val) = args.next()
                     && let Some((r, c)) = val.split_once(':')
@@ -158,6 +163,53 @@ fn main() -> anyhow::Result<()> {
     }
 
     run_desktop(cfg)
+}
+
+/// `ORCA_APP_INSTANCE_DIR` isolates a profile. Otherwise background launches claim nothing, so
+/// they never reach the user's running app.
+fn claim_instance(
+    forwarded: mpsc::Sender<Vec<String>>,
+    args: &[String],
+) -> anyhow::Result<Option<Option<Primary>>> {
+    let dir = std::env::var_os("ORCA_APP_INSTANCE_DIR")
+        .map(PathBuf::from)
+        .or_else(|| DesktopPermit::acquire().and_then(|_| instance::default_dir()));
+    let Some(dir) = dir else {
+        return Ok(Some(None));
+    };
+    match instance::claim(&dir, args, forwarded) {
+        Ok(Claim::Primary(primary)) => Ok(Some(Some(primary))),
+        Ok(Claim::Forwarded) => Ok(None),
+        Ok(Claim::Unreachable) => anyhow::bail!("Orca is already running and did not answer"),
+        // As Electron: a lock that cannot be set up does not block startup.
+        Err(error) => {
+            eprintln!("Single-instance lock unavailable: {error}");
+            Ok(Some(None))
+        }
+    }
+}
+
+/// Raise the window for a later launch or a link. No link has a screen yet, so none acts.
+fn route_launches(
+    window: gpui::WindowHandle<orca_workbench::WorkbenchShell>,
+    mut launches: mpsc::Receiver<Vec<String>>,
+    cx: &mut App,
+) {
+    let permit = DesktopPermit::acquire();
+    cx.spawn(async move |cx| {
+        while let Some(args) = launches.recv().await {
+            for link in args.iter().filter_map(|arg| DeepLink::parse(arg)) {
+                eprintln!("Received an orca link: {}", link.kind());
+            }
+            if permit.is_some() {
+                let _ = window.update(cx, |_, window, cx| {
+                    cx.activate(true);
+                    window.activate_window();
+                });
+            }
+        }
+    })
+    .detach();
 }
 
 #[cfg(feature = "headless-render")]
@@ -345,6 +397,13 @@ fn run_headless(cfg: LaunchConfig) -> anyhow::Result<()> {
 }
 
 fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
+    let (forwarded, launches) = mpsc::channel(16);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(primary) = claim_instance(forwarded.clone(), &args)? else {
+        return Ok(());
+    };
+    // Windows and Linux deliver a cold-start link as an argument.
+    let _ = forwarded.try_send(args);
     let background = orca_ui::background_launch_enabled();
     let app = if background && cfg!(target_os = "macos") {
         // Accessory policy has to precede launch: no Dock icon, menu bar or activation.
@@ -355,7 +414,21 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
         gpui_platform::application()
     };
 
+    // macOS delivers links as events; unrouted schemes stay ignored.
+    app.on_open_urls(move |urls| {
+        let links: Vec<String> = urls
+            .into_iter()
+            .filter(|url| DeepLink::parse(url).is_some())
+            .collect();
+        if !links.is_empty() {
+            let _ = forwarded.try_send(links);
+        }
+    });
+
     app.with_assets(OrcaAssets).run(move |cx: &mut App| {
+        if let Some(permit) = DesktopPermit::acquire() {
+            orca_os::protocol::register(permit);
+        }
         AppStore::init(cx, cfg.scheme);
         WindowRegistry::init(cx, default_geometry_path());
         let platform = Platform::current();
@@ -391,6 +464,15 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
             });
             if let Ok(window) = &_window {
                 route_notification_clicks(*window, cx);
+                route_launches(*window, launches, cx);
+                if let Some(primary) = primary {
+                    // Held until exit.
+                    cx.on_app_quit(move |_| {
+                        let _held = &primary;
+                        async {}
+                    })
+                    .detach();
+                }
             }
             #[cfg(all(feature = "gate", target_os = "macos"))]
             if let (Ok(window), Some(terminal)) = (_window, terminal) {
