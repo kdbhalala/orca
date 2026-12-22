@@ -446,6 +446,7 @@ impl WorkbenchShell {
             LucideIcon::Moon
         };
 
+        let dark = theme.is_dark();
         let right = div()
             .flex()
             .items_center()
@@ -477,9 +478,16 @@ impl WorkbenchShell {
                     ),
             )
             .child(
-                Button::icon("wb-theme", theme_icon)
-                    .size(ButtonSize::IconSm)
-                    .build(theme),
+                div()
+                    .id("theme-toggle")
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        s.set_theme(!dark, window, cx);
+                    }))
+                    .child(
+                        Button::icon("wb-theme", theme_icon)
+                            .size(ButtonSize::IconSm)
+                            .build(theme),
+                    ),
             );
 
         header.child(left).child(right).into_any_element()
