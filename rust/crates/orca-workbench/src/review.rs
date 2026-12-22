@@ -89,6 +89,13 @@ impl Review {
     #[cfg(feature = "gate")]
     pub fn doc_text(&self) -> String {
         let mut out = String::new();
+        if self.rows.iter().any(|(_,r)|matches!(r,Row::Code(_,Some(l)) if l.colors.get().is_some_and(|c|c.iter().any(|id|*id!=0)))){out.push_str("[colored]")}
+        if !self.test_copy.is_empty() {
+            out.push_str(&format!("[copied:{}]", self.test_copy))
+        }
+        if !self.busy {
+            out.push_str("[ready]")
+        }
         for (id, row) in &self.rows {
             match row {
                 Row::Code(old, new) => {
@@ -97,6 +104,12 @@ impl Review {
                         out.push(' ');
                         out.push_str(&line.text);
                         out.push('\n');
+                    }
+                }
+                Row::Note(n) => {
+                    if let Some(k) = self.note(*id, *n) {
+                        let (a, b) = self.range_for(&self.comments[k]);
+                        out.push_str(&format!("[note:{a}-{b}]"));
                     }
                 }
                 Row::File => {
@@ -454,7 +467,9 @@ impl Review {
                                 }),
                             );
                         #[cfg(feature = "gate")]
-                        let note = note.child(crate::gate_bounds::probe("review-note"));
+                        let note = note
+                            .child(crate::gate_bounds::probe("review-note"))
+                            .child(crate::gate_bounds::probe(format!("review-note-{n}")));
                         bar = bar.child(note);
                     }
                 }
@@ -573,6 +588,8 @@ impl Render for Review {
                     .child(
                         div()
                             .id("collapse-all")
+                            .relative()
+                            .children(probe("review-collapse"))
                             .cursor_pointer()
                             .child(if self.collapsed.is_empty() {
                                 "Collapse all"
@@ -599,6 +616,8 @@ impl Render for Review {
                         .map(|(file, next, label)| {
                             div()
                                 .id(label)
+                                .relative()
+                                .children(probe(label))
                                 .cursor_pointer()
                                 .child(label)
                                 .on_click(cx.listener(move |v, _, _, cx| v.jump(file, next, cx)))
@@ -686,3 +705,11 @@ impl Review {
 
 #[cfg(feature = "gate")]
 mod gate;
+
+fn probe(_name: &str) -> Option<AnyElement> {
+    #[cfg(feature = "gate")]
+    if std::env::var_os("GATE_JOURNEY").is_some() {
+        return Some(crate::gate_bounds::probe(_name));
+    }
+    None
+}

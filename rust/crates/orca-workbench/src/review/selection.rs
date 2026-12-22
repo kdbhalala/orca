@@ -55,6 +55,8 @@ impl Review {
         div()
             .flex_shrink_0()
             .cursor_text()
+            .relative()
+            .children(probe("review-text"))
             .child(text)
             .on_mouse_down(
                 MouseButton::Left,
