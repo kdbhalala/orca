@@ -39,6 +39,7 @@ impl Review {
                 TextFieldEvent::Changed(_) | TextFieldEvent::Focused => {}
             },
         );
+        self.draft_start = None;
         self.draft = Some((i, n, field, sub));
         self.pending = None;
     }
@@ -86,7 +87,13 @@ impl Review {
             }
         } else if !delete {
             let d = &self.docs[i];
-            next.push(json!({"id":format!("review-{now}-{i}-{n}"),"worktreeId":self.target.workspace,"filePath":d.path,"source":"diff","scope":if d.staged{"staged"}else{"unstaged"},"side":"modified","lineNumber":n,"body":body,"createdAt":now}))
+            next.push(json!({"id":format!("review-{now}-{i}-{n}"),"worktreeId":self.target.workspace,"filePath":d.path,"source":"diff","scope":if d.staged{"staged"}else{"unstaged"},"side":"modified","lineNumber":n,"body":body,"createdAt":now}));
+            if let Some(start) = self.draft_start
+                && start < n
+                && let Some(note) = next.last_mut()
+            {
+                note["startLine"] = json!(start)
+            }
         }
         let target = self.target.clone();
         let old = self.comments.clone();
@@ -99,6 +106,7 @@ impl Review {
                 match result {
                     Ok(new) => {
                         v.comments = new;
+                        v.rebuild();
                         v.message.clear();
                         let win = v.draft_window.take();
                         v.close_comment(win, cx);

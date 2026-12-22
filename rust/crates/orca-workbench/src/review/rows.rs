@@ -27,6 +27,7 @@ pub(super) struct Line {
 #[derive(Clone)]
 pub(super) enum Row {
     File,
+    Note(usize),
     Hunk(usize),
     Gap(Range<usize>),
     Code(Option<Line>, Option<Line>),

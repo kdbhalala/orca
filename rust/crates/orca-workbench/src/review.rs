@@ -31,6 +31,8 @@ pub struct Review {
     dirty: bool,
     busy: bool,
     comments: Vec<Value>,
+    drag_note: Option<(usize, usize)>,
+    draft_start: Option<usize>,
     draft: Option<(usize, usize, Entity<TextField>, Subscription)>,
     draft_return_focus: Option<FocusHandle>,
     draft_window: Option<AnyWindowHandle>,
@@ -114,6 +116,8 @@ impl Review {
             dirty: false,
             busy: false,
             comments: vec![],
+            drag_note: None,
+            draft_start: None,
             draft: None,
             draft_return_focus: None,
             draft_window: None,
@@ -132,7 +136,18 @@ impl Review {
                 self.rows.push((i, Row::File));
                 continue;
             }
-            d.append(i, self.side, &mut self.rows)
+            let start = self.rows.len();
+            d.append(i, self.side, &mut self.rows);
+            if !self.comments.is_empty() {
+                for j in (start..self.rows.len()).rev() {
+                    if let Row::Code(_, Some(line)) = &self.rows[j].1
+                        && self.note(i, line.n).is_some()
+                    {
+                        let n = line.n;
+                        self.rows.insert(j + 1, (i, Row::Note(n)));
+                    }
+                }
+            }
         }
     }
     fn reload(&mut self, action: Option<(usize, usize, bool)>, cx: &mut Context<Self>) {
@@ -208,7 +223,10 @@ impl Review {
                             String::new()
                         };
                         match comments {
-                            Ok(c) => v.comments = c,
+                            Ok(c) => {
+                                v.comments = c;
+                                v.rebuild()
+                            }
                             Err(e) => v.message = e,
                         }
                     }
@@ -251,6 +269,23 @@ impl Review {
             el
         };
         match row {
+            Row::Note(n) => {
+                let n = *n;
+                let text = self
+                    .note(i, n)
+                    .and_then(|k| self.comments[k]["body"].as_str())
+                    .unwrap_or_default()
+                    .to_owned();
+                bar.bg(t.muted())
+                    .child(format!("Line {n}"))
+                    .child(div().flex_1().truncate().child(text.clone()))
+                    .child(button("Edit").on_click(cx.listener(move |v, _, w, cx| {
+                        if v.draft.is_none() && !v.busy {
+                            v.open_comment(i, n, text.clone(), Some(w), cx);
+                            cx.notify()
+                        }
+                    })))
+            }
             Row::File => bar
                 .bg(t.muted())
                 .font_weight(FontWeight::SEMIBOLD)
@@ -396,27 +431,7 @@ impl Review {
                         ),
                     )
                 };
-                let mut bar = if comment {
-                    bar
-                } else if self.side {
-                    bar.child(cell(
-                        old.as_ref()
-                            .or_else(|| new.as_ref().filter(|l| l.sign == ' ')),
-                        true,
-                    ))
-                    .child(cell(new.as_ref(), false))
-                } else {
-                    let color = if old.is_some() {
-                        t.git_deleted()
-                    } else {
-                        t.git_added()
-                    };
-                    bar.when(
-                        old.is_some() || new.as_ref().is_some_and(|l| l.sign == '+'),
-                        |b| b.bg(color.opacity(0.11)),
-                    )
-                    .child(cell(new.as_ref().or(old.as_ref()), false))
-                };
+                let mut bar = bar;
                 if let Some(l) = new {
                     let n = l.n;
                     let text = self
@@ -454,25 +469,59 @@ impl Review {
                         let note = div()
                             .id("note")
                             .relative()
-                            .max_w(px(300.))
-                            .truncate()
+                            .w(px(20.))
+                            .flex_shrink_0()
                             .cursor_pointer()
                             .text_color(t.muted_foreground())
-                            .child(if text.is_empty() {
-                                "+".into()
-                            } else {
-                                text.clone()
-                            })
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                v.open_comment(i, n, text.clone(), Some(w), cx);
-                                cx.notify()
-                            }));
+                            .child("+")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |v, _, _, _| v.drag_note = Some((i, n))),
+                            )
+                            .on_mouse_up(
+                                MouseButton::Left,
+                                cx.listener(move |v, _, w, cx| {
+                                    if let Some((file, start)) = v.drag_note.take()
+                                        && file == i
+                                    {
+                                        let end = start.max(n);
+                                        let initial = v
+                                            .note(i, end)
+                                            .and_then(|k| v.comments[k]["body"].as_str())
+                                            .unwrap_or_default()
+                                            .to_owned();
+                                        v.open_comment(i, end, initial, Some(w), cx);
+                                        v.draft_start = Some(start.min(n));
+                                        cx.notify()
+                                    }
+                                }),
+                            );
                         #[cfg(feature = "gate")]
                         let note = note.child(crate::gate_bounds::probe("review-note"));
                         bar = bar.child(note);
                     }
                 }
-                bar
+                if comment {
+                    bar
+                } else if self.side {
+                    bar.child(cell(
+                        old.as_ref()
+                            .or_else(|| new.as_ref().filter(|l| l.sign == ' ')),
+                        true,
+                    ))
+                    .child(cell(new.as_ref(), false))
+                } else {
+                    let color = if old.is_some() {
+                        t.git_deleted()
+                    } else {
+                        t.git_added()
+                    };
+                    bar.when(
+                        old.is_some() || new.as_ref().is_some_and(|l| l.sign == '+'),
+                        |b| b.bg(color.opacity(0.11)),
+                    )
+                    .child(cell(new.as_ref().or(old.as_ref()), false))
+                }
             }
         }
         .into_any_element()
