@@ -40,7 +40,7 @@ pub use search::{
     scroll_to_match,
 };
 pub use session::{
-    DEFAULT_SCROLLBACK, GridSize, TermEventProxy, TerminalMetadata, TerminalSession,
+    DEFAULT_SCROLLBACK, GridSize, StatusSink, TermEventProxy, TerminalMetadata, TerminalSession,
     TerminalSessionError,
 };
 pub use split::{FocusDirection, PaneId, SplitAxis, SplitLayout, SplitNode, SplitTerminalView};

@@ -33,6 +33,7 @@ pub use tab_groups::{
 };
 pub use workbench::WorkbenchShell;
 
+pub mod agent_status;
 pub mod agents;
 pub mod catalog;
 pub mod confirm;
@@ -45,4 +46,6 @@ pub mod review;
 pub mod right_sidebar;
 pub mod right_sidebar_state;
 mod spinner;
+mod tab_hooks;
+mod tab_spawn;
 pub mod workspace_tabs;

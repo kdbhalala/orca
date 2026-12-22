@@ -211,6 +211,7 @@ impl SplitTerminalView {
             return false;
         };
         if let Some(removed) = self.panes.remove(&target) {
+            removed.read(cx).session().clear_status();
             removed.read(cx).session().terminate_async(false);
         }
         self.pane_titles.remove(&target);

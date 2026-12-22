@@ -184,13 +184,15 @@ pub fn live_identity_matches(
 }
 
 /// Blocks until `pid` exits WITHOUT reaping it (keeps PID reserved as a zombie on Unix).
+/// Returns `false` when it could not observe the exit; `pid` may still be running then.
 #[cfg(unix)]
-pub fn wait_no_reap(pid: u32) {
+#[must_use]
+pub fn wait_no_reap(pid: u32) -> bool {
     let Ok(raw) = nix::libc::pid_t::try_from(pid) else {
-        return;
+        return false;
     };
     if raw <= 1 {
-        return;
+        return false;
     }
     loop {
         // SAFETY: `siginfo_t` is plain C data; all-zero is a valid initial buffer for `waitid`.
@@ -205,13 +207,13 @@ pub fn wait_no_reap(pid: u32) {
             )
         };
         if rc == 0 {
-            return;
+            return true;
         }
         let err = std::io::Error::last_os_error();
         if err.raw_os_error() == Some(nix::libc::EINTR) {
             continue;
         }
-        return;
+        return false;
     }
 }
 

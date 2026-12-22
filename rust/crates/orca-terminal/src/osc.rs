@@ -22,6 +22,8 @@ pub enum OscEvent {
     CommandFinished(Option<i32>),
     /// The shell's line editor accepts input.
     ShellReady,
+    /// Full terminal reset (`ESC c`, RIS).
+    FullReset,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +89,11 @@ impl OscScanner {
                 }
                 State::Esc => match b {
                     b']' => self.begin_body(),
+                    b'c' => {
+                        self.state = State::Ground;
+                        self.marks = [0; 2];
+                        out.push(OscEvent::FullReset);
+                    }
                     0x1b => {}
                     _ => {
                         self.state = State::Ground;

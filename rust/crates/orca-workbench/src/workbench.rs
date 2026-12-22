@@ -14,6 +14,7 @@ use orca_ui::platform::traffic_light_pad;
 use orca_ui::primitives::{Button, ButtonSize};
 use orca_ui::{LucideIcon, OrcaTheme};
 
+use crate::agent_status::{AgentStatusHub, TerminalBinding, spawn_status_drain};
 use crate::app_rail::{ActiveRailItem, AppRailConfig, AppRailView};
 use crate::data_source::WorkspaceDataSource;
 use crate::sidebar::LeftSidebarView;
@@ -32,11 +33,13 @@ pub struct WorkbenchShell {
     pub tab_groups: Entity<TabGroupTreeView>,
     pub status_bar: Entity<StatusBarView>,
     pub right: Entity<RightSidebarView>,
+    pub agent_status: AgentStatusHub,
     pub dialog: Option<crate::palette::Dialog>,
     pub confirm: Option<crate::confirm::ConfirmDialog>,
     pub(crate) select: crate::sidebar::OnSelectWorkspace,
     sidebar_open: bool,
     zoom_factor: f32,
+    _activation_sub: Option<gpui::Subscription>,
 }
 
 impl WorkbenchShell {
@@ -57,6 +60,12 @@ impl WorkbenchShell {
         let target = right.clone();
         let model_for_select = sidebar_model.clone();
         let status_for_select = status_bar.clone();
+        let (mut agent_status, status_wake_rx) = AgentStatusHub::new();
+        let drain_task = spawn_status_drain(status_wake_rx, cx.entity().downgrade(), cx);
+        agent_status.set_drain_task(drain_task);
+        let status_queue_maker = agent_status.sink_factory();
+
+        let shell_for_select = cx.entity().downgrade();
         let on_select = Rc::new(
             move |ws_id: SharedString, window: &mut Window, cx: &mut App| {
                 // Reselecting the active workspace is a no-op so SSH right-panel state stays intact.
@@ -120,6 +129,12 @@ impl WorkbenchShell {
                     t.switch_workspace(active.as_ref(), &target, window, cx);
                 });
                 status_for_select.update(cx, |sb, cx| sb.set_state(next_status, cx));
+                let shell_ack = shell_for_select.clone();
+                window.defer(cx, move |_, cx| {
+                    let _ = shell_ack.update(cx, |shell, cx| {
+                        shell.acknowledge_on_screen_attention(cx);
+                    });
+                });
             },
         );
 
@@ -131,6 +146,8 @@ impl WorkbenchShell {
         });
 
         let shell_for_close = cx.entity().downgrade();
+        let shell_for_ws_removed = cx.entity().downgrade();
+        let shell_for_surface = cx.entity().downgrade();
         let right_for_new = right.clone();
         let tabs_for_new = tab_groups.clone();
         tab_groups.update(cx, |tg, _| {
@@ -145,6 +162,30 @@ impl WorkbenchShell {
                 window.defer(cx, move |window, cx| {
                     tabs.update(cx, |t, cx| {
                         t.open_new_terminal_tab(group_id, &right, window, cx);
+                    });
+                });
+            }));
+            tg.set_on_terminal_session(Rc::new(move |session, ws_id, tab_id, pane_id| {
+                session.set_status_sink(status_queue_maker(TerminalBinding {
+                    workspace_id: ws_id,
+                    tab_id,
+                    pane_id,
+                }));
+            }));
+            // Deferred: these fire from inside shell updates.
+            tg.set_on_workspace_removed(Rc::new(move |ws_id, cx| {
+                let shell = shell_for_ws_removed.clone();
+                cx.defer(move |cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.clear_workspace_agent_status(ws_id.as_ref(), cx);
+                    });
+                });
+            }));
+            tg.set_on_surface_changed(Rc::new(move |cx| {
+                let shell = shell_for_surface.clone();
+                cx.defer(move |cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.acknowledge_on_screen_attention(cx);
                     });
                 });
             }));
@@ -169,17 +210,79 @@ impl WorkbenchShell {
             tab_groups,
             status_bar,
             right,
+            agent_status,
             dialog: None,
             confirm: None,
             select: on_select,
             sidebar_open: true,
             zoom_factor: 1.0,
+            _activation_sub: None,
         }
     }
 
     /// Terminates every live terminal process tree across all workspaces before app exit.
     pub fn shutdown_all_terminals(&self, cx: &App) {
         self.tab_groups.read(cx).terminate_all_terminals(cx);
+    }
+
+    pub fn bind_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_status
+            .set_window_focused(window.is_window_active());
+        self._activation_sub = Some(cx.observe_window_activation(window, |shell, window, cx| {
+            let active = window.is_window_active();
+            shell.agent_status.set_window_focused(active);
+            if active {
+                shell.acknowledge_on_screen_attention(cx);
+            }
+        }));
+    }
+
+    pub fn set_notifier(&mut self, notifier: Option<Rc<orca_os::notifications::Notifier>>) {
+        self.agent_status.set_notifier(notifier);
+    }
+
+    pub fn drain_agent_status(&mut self, cx: &mut Context<Self>) {
+        self.agent_status.process_pending(
+            &self.sidebar_model,
+            &self.tab_groups,
+            &self.status_bar,
+            cx,
+        );
+        self.rearm_status_timer(cx);
+    }
+
+    /// One timer for freshness decay and quiet-window notifications; none while nothing is pending.
+    fn rearm_status_timer(&mut self, cx: &mut Context<Self>) {
+        let timer = self.agent_status.next_wake().map(|wait| {
+            cx.spawn(async move |shell, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = shell.update(cx, |s, cx| {
+                    s.agent_status
+                        .on_timer(&s.sidebar_model, &s.tab_groups, &s.status_bar, cx);
+                    s.rearm_status_timer(cx);
+                });
+            })
+        });
+        self.agent_status.set_timer(timer);
+    }
+
+    pub fn acknowledge_on_screen_attention(&mut self, cx: &mut Context<Self>) {
+        self.agent_status.acknowledge_on_screen(
+            &self.sidebar_model,
+            &self.tab_groups,
+            &self.status_bar,
+            cx,
+        );
+    }
+
+    pub fn clear_workspace_agent_status(&mut self, workspace_id: &str, cx: &mut Context<Self>) {
+        self.agent_status.clear_workspace(
+            workspace_id,
+            &self.sidebar_model,
+            &self.tab_groups,
+            &self.status_bar,
+            cx,
+        );
     }
 
     /// Binds and spawns the initial active workspace (if any) in its own directory.
@@ -275,6 +378,7 @@ impl WorkbenchShell {
                 }
             });
         }
+        self.acknowledge_on_screen_attention(cx);
         cx.notify();
         true
     }

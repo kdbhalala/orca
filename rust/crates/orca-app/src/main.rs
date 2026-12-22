@@ -468,6 +468,9 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
                     async {}
                 })
                 .detach();
+                let _ = window.update(cx, |shell, window, cx| {
+                    shell.bind_window_activation(window, cx);
+                });
                 route_notification_clicks(*window, cx);
                 route_launches(*window, launches, cx);
                 show_desktop_status(*window, cx);
@@ -497,6 +500,10 @@ fn route_notification_clicks(
     let Some((notifier, mut clicks)) = DesktopPermit::acquire().and_then(Notifier::new) else {
         return;
     };
+    let notifier = std::rc::Rc::new(notifier);
+    let _ = window.update(cx, |shell, _, _| {
+        shell.set_notifier(Some(std::rc::Rc::clone(&notifier)));
+    });
     cx.spawn(async move |cx| {
         // Lives as long as the listener: it owns the click delegate.
         let _notifier = notifier;
@@ -760,6 +767,14 @@ fn workbench_for_window(
         shell.update(cx, |s, cx| s.bind_initial_workspace(window, cx));
     } else {
         let session = spawn_local_shell_session();
+        shell.update(cx, |s, _| {
+            let sink = s.agent_status.make_sink(agent_status::TerminalBinding {
+                workspace_id: "local".into(),
+                tab_id: 1,
+                pane_id: 1,
+            });
+            session.set_status_sink(sink);
+        });
         let term_view = cx.new(|cx| TerminalView::new(session, cx));
         let handle = gpui::Focusable::focus_handle(term_view.read(cx), cx);
         window.focus(&handle, cx);

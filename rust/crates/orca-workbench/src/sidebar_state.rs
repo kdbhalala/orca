@@ -324,6 +324,67 @@ impl SidebarModel {
         });
     }
 
+    /// Updates a single workspace's agent status ONLY when it changed.
+    /// Returns `(row_changed, running_count_changed)`.
+    pub fn set_agent_status_if_changed(
+        &mut self,
+        workspace_id: &str,
+        status: AgentStatus,
+        cx: &mut App,
+    ) -> (bool, bool) {
+        let Some(entity) = self.row_states.get(workspace_id).cloned() else {
+            return (false, false);
+        };
+        // Ignores the spinner frame, so a repeated `working` does not repaint.
+        let row_changed = std::mem::discriminant(&entity.read(cx).record.agent_status)
+            != std::mem::discriminant(&status);
+        let prev_count = self.active_agent_ids.len();
+        let is_working = status.is_working();
+        if row_changed {
+            entity.update(cx, |state, cx| {
+                state.record.agent_status = status;
+                state.tick_count = state.tick_count.saturating_add(1);
+                cx.notify();
+            });
+        }
+        if is_working {
+            if !self
+                .active_agent_ids
+                .iter()
+                .any(|id| id.as_ref() == workspace_id)
+            {
+                self.active_agent_ids
+                    .push(SharedString::from(workspace_id.to_owned()));
+            }
+        } else {
+            self.active_agent_ids
+                .retain(|id| id.as_ref() != workspace_id);
+        }
+        (row_changed, self.active_agent_ids.len() != prev_count)
+    }
+
+    /// Updates a single workspace's unread count ONLY when it changed.
+    /// Returns `true` if the row (and thus badge) changed.
+    pub fn set_unread_count_if_changed(
+        &mut self,
+        workspace_id: &str,
+        count: usize,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        let Some(entity) = self.row_states.get(workspace_id).cloned() else {
+            return false;
+        };
+        if entity.read(cx).record.unread_count == count {
+            return false;
+        }
+        entity.update(cx, |state, cx| {
+            state.record.unread_count = count;
+            cx.notify();
+        });
+        cx.notify();
+        true
+    }
+
     /// Updates a single workspace's agent status and notifies `SidebarModel` so tray/badge update.
     pub fn update_agent_status(
         &mut self,
@@ -331,8 +392,10 @@ impl SidebarModel {
         status: AgentStatus,
         cx: &mut gpui::Context<Self>,
     ) {
-        self.set_agent_status(workspace_id, status, cx);
-        cx.notify();
+        let (_, count_changed) = self.set_agent_status_if_changed(workspace_id, status, cx);
+        if count_changed {
+            cx.notify();
+        }
     }
 
     /// Updates a single workspace's unread count and notifies `SidebarModel` so tray/badge update.

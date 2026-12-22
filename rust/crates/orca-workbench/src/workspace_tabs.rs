@@ -2,7 +2,7 @@
 //! and the new-tab agent launcher menu.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, Focusable as _,
@@ -20,9 +20,7 @@ use crate::tab_bar::TabGroupTreeView;
 use crate::tab_groups::{
     GroupId, TabDropZone, TabGroupLayout, TabId, WorkbenchTab, WorkbenchTabKind,
 };
-
-pub type OnRequestCloseTab = std::rc::Rc<dyn Fn(PendingCloseTab, &mut App)>;
-pub type OnNewTerminal = std::rc::Rc<dyn Fn(GroupId, &mut Window, &mut App)>;
+use crate::tab_spawn::{default_shell_dir, make_split_for_dir, spawn_shell_or_error};
 
 #[derive(Clone, Debug)]
 pub struct PendingCloseTab {
@@ -173,6 +171,9 @@ impl TabGroupTreeView {
     ) {
         if ws.host_kind == HostKind::Ssh {
             let term = crate::remote::open(ws, right, cx);
+            if let Some(cb) = &self.on_terminal_session {
+                cb(term.read(cx).session(), ws.id.clone(), tab_id, 1);
+            }
             let split = cx.new(|cx| SplitTerminalView::new(term.clone(), cx));
             self.terminal_views.insert(tab_id, split);
             self.active_remote_sender = right.read(cx).remote.clone();
@@ -196,7 +197,13 @@ impl TabGroupTreeView {
             return;
         }
         self.active_missing_error = None;
-        let split = make_split_for_dir(path, cx);
+        let split = make_split_for_dir(
+            path,
+            ws.id.clone(),
+            tab_id,
+            self.on_terminal_session.clone(),
+            cx,
+        );
         self.terminal_views.insert(tab_id, split.clone());
         if let Some(view) = split.read(cx).active_view() {
             let handle = view.read(cx).focus_handle(cx);
@@ -227,7 +234,12 @@ impl TabGroupTreeView {
             self.spawn_into_tab(tab_id, &ws, right, window, cx);
         } else {
             let cwd = default_shell_dir();
-            let split = make_split_for_dir(cwd, cx);
+            let ws_id = self
+                .active_workspace
+                .clone()
+                .unwrap_or_else(|| "local".into());
+            let split =
+                make_split_for_dir(cwd, ws_id, tab_id, self.on_terminal_session.clone(), cx);
             self.terminal_views.insert(tab_id, split.clone());
             if let Some(view) = split.read(cx).active_view() {
                 let handle = view.read(cx).focus_handle(cx);
@@ -264,6 +276,7 @@ impl TabGroupTreeView {
             None => default_shell_dir(),
         };
         let label = SharedString::from(agent.spec.display_name);
+        let ws_id_for_session = ws_id.clone();
         let tab_id =
             self.layout
                 .add_tab(group_id, ws_id, label.clone(), WorkbenchTabKind::Terminal);
@@ -290,11 +303,21 @@ impl TabGroupTreeView {
                 fallback
             }
         };
+        if let Some(cb) = &self.on_terminal_session {
+            cb(&session, ws_id_for_session.clone(), tab_id, 1);
+        }
         let term = cx.new(|cx| TerminalView::new(session, cx));
         let split_cwd = cwd.clone();
+        let on_session = self.on_terminal_session.clone();
         let split = cx.new(|cx| {
-            let mut s = SplitTerminalView::new(term.clone(), cx)
-                .with_session_factory(move |_| spawn_shell_or_error(&split_cwd));
+            let mut s =
+                SplitTerminalView::new(term.clone(), cx).with_session_factory(move |pane_id| {
+                    let s = spawn_shell_or_error(&split_cwd);
+                    if let Some(cb) = &on_session {
+                        cb(&s, ws_id_for_session.clone(), tab_id, pane_id);
+                    }
+                    s
+                });
             s.set_pane_title(1, label.clone());
             s
         });
@@ -311,14 +334,6 @@ impl TabGroupTreeView {
             let handle = view.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
         }
-    }
-
-    pub fn set_on_request_close_tab(&mut self, cb: OnRequestCloseTab) {
-        self.on_request_close_tab = Some(cb);
-    }
-
-    pub fn set_on_new_terminal(&mut self, cb: OnNewTerminal) {
-        self.on_new_terminal = Some(cb);
     }
 
     /// Requests closing a tab. Editors with unsaved changes prompt in-place; terminals
@@ -368,14 +383,20 @@ impl TabGroupTreeView {
         if let Some(split) = self.terminal_views.remove(&tab_id) {
             let views = split.read(cx).all_views();
             for v in &views {
-                v.update(cx, |tv, cx| tv.set_visible(false, cx));
+                v.update(cx, |tv, cx| {
+                    tv.session().clear_status();
+                    tv.set_visible(false, cx);
+                });
             }
             split.read(cx).terminate_all_async(is_agent, cx);
         }
         if let Some(view) = self.custom_views.remove(&tab_id)
             && let Ok(term) = view.downcast::<TerminalView>()
         {
-            term.update(cx, |tv, cx| tv.set_visible(false, cx));
+            term.update(cx, |tv, cx| {
+                tv.session().clear_status();
+                tv.set_visible(false, cx);
+            });
             term.read(cx).session().terminate_async(is_agent);
         }
         self.editors.remove(&tab_id);
@@ -426,6 +447,9 @@ impl TabGroupTreeView {
                 let is_agent = state.agent_labels.contains_key(&tab_id);
                 split.read(cx).terminate_all_async(is_agent, cx);
             }
+        }
+        if let Some(cb) = self.on_workspace_removed.clone() {
+            cb(SharedString::from(workspace_id.to_owned()), cx);
         }
     }
 
@@ -624,7 +648,7 @@ impl TabGroupTreeView {
                         .unwrap_or_else(|| "local".into());
                     let id = this.layout.add_tab(
                         group_id,
-                        ws_id,
+                        ws_id.clone(),
                         "Terminal".into(),
                         WorkbenchTabKind::Terminal,
                     );
@@ -633,7 +657,8 @@ impl TabGroupTreeView {
                         .clone()
                         .filter(|p| p.is_dir())
                         .unwrap_or_else(default_shell_dir);
-                    let split = make_split_for_dir(cwd, cx);
+                    let split =
+                        make_split_for_dir(cwd, ws_id, id, this.on_terminal_session.clone(), cx);
                     this.terminal_views.insert(id, split);
                     this.sync_terminal_visibility(cx);
                     this.focus_active_terminal(window, cx);
@@ -742,40 +767,6 @@ impl TabGroupTreeView {
             .children(rows)
             .into_any_element()
     }
-}
-
-fn default_shell_dir() -> PathBuf {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir() && p.parent().is_some())
-        .unwrap_or_else(std::env::temp_dir)
-}
-
-fn spawn_shell_or_error(cwd: &Path) -> TerminalSession {
-    if !cwd.is_dir() {
-        let fallback = TerminalSession::headless(120, 36, DEFAULT_SCROLLBACK);
-        fallback.feed_bytes(format!("Folder not found: {}\r\n", cwd.display()).as_bytes());
-        return fallback;
-    }
-    match TerminalSession::spawn_shell_in_dir(cwd, 120, 36, DEFAULT_SCROLLBACK) {
-        Ok(session) => session,
-        Err(err) => {
-            let fallback = TerminalSession::headless(120, 36, DEFAULT_SCROLLBACK);
-            fallback.feed_bytes(format!("Failed to start local shell: {err}\r\n").as_bytes());
-            fallback
-        }
-    }
-}
-
-fn make_split_for_dir(
-    cwd: PathBuf,
-    cx: &mut Context<TabGroupTreeView>,
-) -> Entity<SplitTerminalView> {
-    let session = spawn_shell_or_error(&cwd);
-    let term = cx.new(|cx| TerminalView::new(session, cx));
-    cx.new(|cx| {
-        SplitTerminalView::new(term, cx).with_session_factory(move |_| spawn_shell_or_error(&cwd))
-    })
 }
 
 pub(crate) fn render_drop_overlay(zone: TabDropZone, theme: &OrcaTheme) -> AnyElement {

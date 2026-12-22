@@ -23,7 +23,10 @@ use crate::tab_groups::{
     ActiveTabDrag, GroupId, GroupSplitNode, TabDropZone, TabGroupLayout, TabGroupState, TabId,
     WorkbenchTab, WorkbenchTabKind,
 };
-use crate::workspace_tabs::{OnNewTerminal, OnRequestCloseTab, WorkspaceTabState};
+use crate::tab_hooks::{
+    OnNewTerminal, OnRequestCloseTab, OnSurfaceChanged, OnTerminalSession, OnWorkspaceRemoved,
+};
+use crate::workspace_tabs::WorkspaceTabState;
 
 /// Tab-group host view managing pill tab strips, drag state, overflow menus, and split groups.
 pub struct TabGroupTreeView {
@@ -48,6 +51,9 @@ pub struct TabGroupTreeView {
     pub(crate) workspace_states: HashMap<SharedString, WorkspaceTabState>,
     pub(crate) on_request_close_tab: Option<OnRequestCloseTab>,
     pub(crate) on_new_terminal: Option<OnNewTerminal>,
+    pub(crate) on_terminal_session: Option<OnTerminalSession>,
+    pub(crate) on_workspace_removed: Option<OnWorkspaceRemoved>,
+    pub(crate) on_surface_changed: Option<OnSurfaceChanged>,
 }
 
 impl TabGroupTreeView {
@@ -74,6 +80,9 @@ impl TabGroupTreeView {
             workspace_states: HashMap::new(),
             on_request_close_tab: None,
             on_new_terminal: None,
+            on_terminal_session: None,
+            on_workspace_removed: None,
+            on_surface_changed: None,
         }
     }
 
@@ -605,6 +614,9 @@ impl TabGroupTreeView {
                 }
                 this.sync_terminal_visibility(cx);
                 this.focus_active_terminal(window, cx);
+                if let Some(cb) = this.on_surface_changed.clone() {
+                    cb(cx);
+                }
                 cx.notify();
             }))
             .on_mouse_down(
