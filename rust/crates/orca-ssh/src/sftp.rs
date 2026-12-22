@@ -387,7 +387,7 @@ async fn open_regular_nofollow(path: &Path) -> Result<tokio::fs::File, std::io::
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
-async fn assert_inside_root(root_real: &Path, candidate: &Path) -> Result<(), SshError> {
+pub(crate) async fn assert_inside_root(root_real: &Path, candidate: &Path) -> Result<(), SshError> {
     let cand_real = tokio::fs::canonicalize(candidate).await?;
     let mut root_comps = root_real.components();
     let mut cand_comps = cand_real.components();
@@ -442,6 +442,15 @@ impl SftpClient {
             return Err(refused());
         }
         Ok(buf)
+    }
+
+    pub(crate) async fn set_mode(&self, path: &str, mode: u32) -> Result<(), SshError> {
+        let mut attrs = FileAttributes::empty();
+        attrs.permissions = Some(mode);
+        self.session
+            .set_metadata(path, attrs)
+            .await
+            .map_err(|e| SshError::Sftp(format!("chmod {path}: {e}")))
     }
 
     async fn create_private(&self, path: &str) -> Result<russh_sftp::client::fs::File, SshError> {

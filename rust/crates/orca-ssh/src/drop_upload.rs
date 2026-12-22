@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::SshError;
-use crate::sftp::{SftpClient, UploadFileOptions, WriteOptions};
+use crate::sftp::{SftpClient, UploadFileOptions, WriteOptions, assert_inside_root};
 
 const MAX_PATHS: usize = 256;
 const MAX_PATH_BYTES: usize = 256 * 1024;
@@ -32,6 +32,8 @@ struct Source {
     entries: Vec<(PathBuf, bool)>,
     is_dir: bool,
     bytes: u64,
+    /// Canonical source at scan time; nothing outside it is uploaded.
+    real: PathBuf,
 }
 
 fn over_limit(path: &Path, size: u64, total: u64) -> Option<Rejected> {
@@ -56,6 +58,7 @@ fn scan(root: &Path, total_before: u64) -> Result<Source, Rejected> {
         entries: vec![(PathBuf::new(), meta.is_dir())],
         is_dir: meta.is_dir(),
         bytes: 0,
+        real: std::fs::canonicalize(root).map_err(|_| Rejected::Skipped)?,
     };
     let fail = |error: std::io::Error| Rejected::Failed(error.to_string());
     let mut at = 0;
@@ -152,6 +155,25 @@ impl SftpClient {
         Err(SshError::Sftp(format!("no free name for {name}")))
     }
 
+    /// `<root>/.orca/drops`, owner-only. A repo can ship either part as a symlink, so both are
+    /// checked before anything is created or changed below them.
+    async fn drops_dir(&self, root: &str) -> Result<String, SshError> {
+        let mut dir = self.canonicalize(root).await?;
+        for name in [".orca", "drops"] {
+            dir = format!("{}/{name}", dir.trim_end_matches('/'));
+            if self.symlink_metadata(&dir).await.is_err() {
+                // Another paste may create it first; the check below decides.
+                let _ = self.create_dir(&dir).await;
+            }
+            if !self.symlink_metadata(&dir).await?.is_dir() {
+                return Err(SshError::Sftp(format!("{dir} is not a folder")));
+            }
+        }
+        // The host refuses this for a folder we do not own, which then stays as it is.
+        let _ = self.set_mode(&dir, 0o700).await;
+        Ok(dir)
+    }
+
     /// Never overwrites; a source that fails part way leaves nothing behind.
     async fn upload_source(
         &self,
@@ -160,6 +182,7 @@ impl SftpClient {
         dest: &str,
     ) -> Result<(), SshError> {
         if !source.is_dir {
+            assert_inside_root(&source.real, local).await?;
             return self.upload_file(local, dest, EXCLUSIVE).await;
         }
         // A failure here means the folder is not ours, so nothing is removed.
@@ -171,8 +194,10 @@ impl SftpClient {
                 if *is_dir {
                     self.create_dir(&remote).await?;
                 } else {
-                    self.upload_file(&local.join(relative), &remote, EXCLUSIVE)
-                        .await?;
+                    let file = local.join(relative);
+                    // A folder can be swapped for a symlink after the scan.
+                    assert_inside_root(&source.real, &file).await?;
+                    self.upload_file(&file, &remote, EXCLUSIVE).await?;
                 }
             }
             Ok(())
@@ -197,10 +222,7 @@ impl SftpClient {
         if !root.starts_with('/') {
             return Err(SshError::Sftp("Workspace path is not available".into()));
         }
-        let dir = format!("{}/.orca/drops", root.trim_end_matches('/'));
-        self.create_dir_all(&dir).await?;
-        // A repo can ship `.orca` as a symlink to another folder.
-        let dir = self.workspace_file(root, &dir).await?;
+        let dir = self.drops_dir(root).await?;
         // Keeps drops out of `git status`; an existing ignore file is left alone.
         let exclusive = WriteOptions {
             exclusive: true,

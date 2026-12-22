@@ -684,5 +684,13 @@ async fn pasted_files_never_overwrite_and_failures_leave_nothing() {
     assert_eq!((report.symlinks, report.failed.len()), (1, 1));
     assert!(!drops.join("broken").exists());
     assert!(!drops.join("linked").exists());
+    let mode = std::fs::metadata(&drops).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let (trap, outside) = (dir.path().join("trap"), dir.path().join("outside"));
+    std::fs::create_dir_all(&trap).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, trap.join(".orca")).unwrap();
+    let refused = sftp.upload_drop(trap.to_str().unwrap(), &sources).await;
+    assert!(refused.is_err() && std::fs::read_dir(&outside).unwrap().next().is_none());
     client.close().await.expect("close");
 }
