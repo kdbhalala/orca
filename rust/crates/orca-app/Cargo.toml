@@ -24,6 +24,7 @@ mimalloc = ["dep:mimalloc"]
 orca-editor = { path = "../orca-editor", optional = true }
 alacritty_terminal = { version = "0.26.0", default-features = false, optional = true }
 orca-keymap = { path = "../orca-keymap" }
+orca-os = { path = "../orca-os" }
 orca-ui = { path = "../orca-ui" }
 orca-terminal-view = { path = "../orca-terminal-view" }
 orca-pty = { path = "../orca-pty" }

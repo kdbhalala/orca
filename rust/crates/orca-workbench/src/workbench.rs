@@ -161,6 +161,44 @@ impl WorkbenchShell {
         });
     }
 
+    /// Selects a workspace and tab, for a notification click. `false` if the workspace is gone; a
+    /// closed tab still leaves its workspace selected.
+    pub fn reveal(
+        &mut self,
+        workspace_id: &str,
+        tab_id: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self
+            .sidebar_model
+            .read(cx)
+            .row_entity(workspace_id)
+            .is_none()
+        {
+            return false;
+        }
+        (self.select)(workspace_id.to_owned().into(), window, cx);
+        if let Some(tab_id) = tab_id {
+            self.tab_groups.update(cx, |tabs, cx| {
+                let layout = &mut tabs.layout;
+                let found = layout.groups.iter_mut().find_map(|(&group_id, group)| {
+                    let owned = group
+                        .tabs
+                        .iter()
+                        .any(|t| t.id == tab_id && t.workspace_id == workspace_id);
+                    (owned && group.activate(tab_id)).then_some(group_id)
+                });
+                if let Some(group_id) = found {
+                    layout.focused_group_id = group_id;
+                    cx.notify();
+                }
+            });
+        }
+        cx.notify();
+        true
+    }
+
     pub fn set_sidebar_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.sidebar_open = open;
         self.rail.update(cx, |r, cx| r.set_list_visible(open, cx));
