@@ -1,6 +1,7 @@
 mod backend;
 mod code_row;
 mod comments;
+mod conflicts;
 mod images;
 mod navigation;
 mod refresh;
@@ -11,7 +12,7 @@ mod wrap;
 use gpui::prelude::FluentBuilder;
 mod rows;
 use crate::tab_bar::TabGroupTreeView;
-use backend::Target;
+pub(crate) use backend::Target;
 use code_row::{Cell, CodeRow};
 use gpui::*;
 use orca_git::source_control::diff;
@@ -310,9 +311,17 @@ impl Review {
                                 "Stage file"
                             })
                             .on_click(cx.listener(
-                                move |v, _, _, cx| {
+                                move |v, _, w, cx| {
                                     cx.stop_propagation();
-                                    v.stage_file(i, cx)
+                                    if v.docs[i].staged {
+                                        v.stage_file(i, cx)
+                                    } else {
+                                        crate::right_sidebar::RightSidebarView::stage(
+                                            vec![v.docs[i].path.clone()],
+                                            w,
+                                            cx,
+                                        )
+                                    }
                                 },
                             )),
                         )

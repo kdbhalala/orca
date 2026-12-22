@@ -556,6 +556,11 @@ impl WorkbenchShell {
 
 impl Render for WorkbenchShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(crate::confirm::ConfirmDialog::Stage(_, _, focus)) = &self.confirm
+            && !focus.is_focused(window)
+        {
+            window.focus(focus, cx)
+        }
         let theme = OrcaTheme::from_app(cx);
 
         let mut body = div().flex().flex_1().min_h_0().w_full().child(

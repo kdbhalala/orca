@@ -21,6 +21,11 @@ fn clear_confirm_probes() {
 }
 
 pub enum ConfirmDialog {
+    Stage(
+        crate::review::Target,
+        Vec<(String, Vec<u8>)>,
+        gpui::FocusHandle,
+    ),
     CloseTab(PendingCloseTab),
     MergeReview(Box<Review>, MergeMethod, Vec<String>),
     RemoveWorkspace {
@@ -208,8 +213,21 @@ impl WorkbenchShell {
     ) -> Option<AnyElement> {
         let dialog = self.confirm.as_ref()?;
         let cancel = {
-            let el = div()
-                .id("confirm-cancel")
+            let el = div().id("confirm-cancel");
+            let el = if let ConfirmDialog::Stage(_, _, focus) = dialog {
+                el.track_focus(focus).on_key_down(cx.listener(
+                    |s, e: &gpui::KeyDownEvent, _, cx| {
+                        if matches!(e.keystroke.key.as_str(), "enter" | "escape") {
+                            s.confirm = None;
+                            cx.stop_propagation();
+                            cx.notify()
+                        }
+                    },
+                ))
+            } else {
+                el
+            };
+            let el = el
                 .relative()
                 .child(
                     Button::new("confirm-cancel-btn", "Cancel")
@@ -234,6 +252,29 @@ impl WorkbenchShell {
         };
 
         let (title, body, primary_btn) = match dialog {
+            ConfirmDialog::Stage(_, marked, _) => {
+                let title = "Stage unresolved conflicts?".to_owned();
+                let body = div()
+                    .child(format!(
+                        "{} files still contain conflict markers. Staging marks them as resolved.",
+                        marked.len()
+                    ))
+                    .into_any_element();
+                let el = div()
+                    .id("confirm-accept")
+                    .child(
+                        Button::new("confirm-accept-btn", "Stage anyway")
+                            .variant(ButtonVariant::Destructive)
+                            .build(t),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Some(ConfirmDialog::Stage(target, marked, _)) = s.confirm.take() {
+                            s.stage_checked(target, marked, cx);
+                            cx.notify()
+                        }
+                    }));
+                (title, body, Some(el))
+            }
             ConfirmDialog::MergeReview(review, method, warnings) => {
                 let title = format!("{} #{}?", method.label(), review.number);
                 let body = div()

@@ -142,6 +142,21 @@ impl RightSidebarView {
             );
         }
 
+        let all = unstaged
+            .iter()
+            .map(|e| e.path.clone())
+            .chain(sc.conflicts.iter().map(|(p, _)| p.clone()))
+            .collect::<Vec<_>>();
+        if !all.is_empty() {
+            header = header.child(
+                div()
+                    .id("stage-all")
+                    .cursor_pointer()
+                    .text_size(px(theme.fonts().xs2.px))
+                    .child("Stage all")
+                    .on_click(move |_, w, cx| Self::stage(all.clone(), w, cx)),
+            );
+        }
         if let Some(open) = self.on_review.clone() {
             let paths = staged
                 .iter()
@@ -181,6 +196,7 @@ impl RightSidebarView {
             );
             for (path, kind) in &sc.conflicts {
                 let file = path.clone();
+                let stage = file.clone();
                 sections = sections.child(
                     div()
                         .id(SharedString::from(format!("conflict-{path}")))
@@ -195,6 +211,19 @@ impl RightSidebarView {
                                 .flex_shrink_0()
                                 .text_color(theme.muted_foreground())
                                 .child(*kind),
+                        )
+                        .child(
+                            div()
+                                .id("mark-resolved")
+                                .child(if kind.starts_with("deleted by") {
+                                    "Keep file"
+                                } else {
+                                    "Mark as resolved"
+                                })
+                                .on_click(move |_, w, cx| {
+                                    cx.stop_propagation();
+                                    Self::stage(vec![stage.clone()], w, cx)
+                                }),
                         )
                         .on_click(cx.listener(move |s, _, w, cx| s.open_conflict(&file, w, cx))),
                 );
@@ -415,6 +444,8 @@ impl RightSidebarView {
                                 };
                                 if let Some(cb) = &on_sc {
                                     cb(action, window, cx);
+                                } else if let ScAction::StageFile(path) = action {
+                                    Self::stage(vec![path], window, cx);
                                 } else {
                                     this.run(action, cx);
                                 }
