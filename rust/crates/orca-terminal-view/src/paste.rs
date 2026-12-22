@@ -109,14 +109,20 @@ fn is_plain(path: &str, extra: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "_./@:-".contains(c) || extra.contains(c))
 }
 
-/// One shell word for `path`; `None` when the shell has no way to spell it (Windows control bytes).
+/// One shell word for `path`; `None` when it cannot be spelled safely.
 #[must_use]
 pub fn quote_path(path: &str, shell: TargetShell) -> Option<String> {
     let control = path.bytes().any(|b| b < 0x20 || b == 0x7f);
     match shell {
-        TargetShell::Windows if control => None,
+        // PowerShell, cmd and Git Bash disagree on escapes, so names any of them expands are refused.
+        TargetShell::Windows
+            if control
+                || path.contains(['$', '`', '%', '"', '\u{201c}', '\u{201d}', '\u{201e}']) =>
+        {
+            None
+        }
         TargetShell::Windows if is_plain(path, "\\") => Some(path.to_owned()),
-        TargetShell::Windows => Some(format!("\"{}\"", path.replace('"', "\"\""))),
+        TargetShell::Windows => Some(format!("\"{path}\"")),
         TargetShell::Posix if control => {
             let mut out = String::from("$'");
             for c in path.chars() {
@@ -164,11 +170,15 @@ pub fn path_input(paths: &[PathBuf], shell: TargetShell) -> (Vec<u8>, bool) {
     for (index, path) in paths.iter().enumerate() {
         let text = path.to_string_lossy();
         let next = paths.get(index + 1);
+        let Some(word) = quote_path(&text, shell) else {
+            skipped = true;
+            continue;
+        };
         if is_image_path(path) && !text.bytes().any(|b| b < 0x20 || b == 0x7f) {
             let framed = if raw_image(path) {
                 text.to_string()
             } else if shell == TargetShell::Windows {
-                format!("\"{}\"", text.replace('"', "\"\""))
+                word
             } else {
                 text.chars()
                     .flat_map(|c| {
@@ -182,11 +192,9 @@ pub fn path_input(paths: &[PathBuf], shell: TargetShell) -> (Vec<u8>, bool) {
             if next.is_some_and(|next| !(raw_image(path) && raw_image(next))) {
                 out.push(' ');
             }
-        } else if let Some(word) = quote_path(&text, shell) {
+        } else {
             out.push_str(&word);
             out.push(' ');
-        } else {
-            skipped = true;
         }
     }
     (out.into_bytes(), skipped)
@@ -276,9 +284,15 @@ mod tests {
         assert_eq!(posix("/x\n\x1b[201~'y"), r"$'/x\n\x1b[201~\'y'");
         assert_eq!(posix("$(id)"), "'$(id)'");
         assert_eq!(
-            quote_path(r#"C:\a"&calc"#, TargetShell::Windows).unwrap(),
-            r#""C:\a""&calc""#
+            quote_path(r"C:\a & calc", TargetShell::Windows).unwrap(),
+            r#""C:\a & calc""#
         );
+        for name in ["$(calc).png", "`calc`", "%x%", "a\u{201d};calc;#"] {
+            assert_eq!(
+                path_input(&[name.into()], TargetShell::Windows),
+                (vec![], true)
+            );
+        }
         assert_eq!(quote_path("a\rb", TargetShell::Windows), None);
         let (bytes, _) = path_input(&["/t/$(id);\x1b.png".into()], TargetShell::Posix);
         assert_eq!(bytes, br"$'/t/$(id);\x1b.png' ");
