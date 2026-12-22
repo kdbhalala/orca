@@ -48,15 +48,33 @@ impl Review {
                     return;
                 };
                 while let Some(events) = sub.recv().await {
-                    if events.iter().any(|event| {
-                        files
-                            .iter()
-                            .any(|path| paths_equal_clean(path, Path::new(&event.absolute_path)))
-                    }) && this
+                    let changed = files
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, path)| {
+                            events
+                                .iter()
+                                .any(|event| {
+                                    paths_equal_clean(path, Path::new(&event.absolute_path))
+                                })
+                                .then_some(i)
+                        })
+                        .collect::<Vec<_>>();
+                    if changed.is_empty() {
+                        continue;
+                    }
+                    if this
                         .update(cx, |v, cx| {
-                            if v.busy {
-                                v.dirty = true
+                            if index {
+                                v.dirty.extend(0..v.target.paths.len());
                             } else {
+                                for i in changed {
+                                    if !v.target.paths[i].1 {
+                                        v.dirty.insert(i);
+                                    }
+                                }
+                            }
+                            if !v.busy && !v.dirty.is_empty() {
                                 v.reload(None, cx)
                             }
                         })

@@ -135,3 +135,78 @@ impl Review {
         (-f32::from(self.scroll.0.borrow().base_handle.offset().y) / 18.) as usize
     }
 }
+
+pub(super) struct Anchor {
+    file: usize,
+    row: Row,
+    top: usize,
+}
+impl Review {
+    pub(super) fn anchor(&self) -> Option<Anchor> {
+        let top = self.top_row();
+        if top == 0 {
+            return None;
+        }
+        let (file, row) = self.rows.get(data_index(top, self.draft_at()))?;
+        Some(Anchor {
+            file: *file,
+            row: row.clone(),
+            top,
+        })
+    }
+    pub(super) fn restore_anchor(&self, anchor: Option<Anchor>) {
+        let Some(Anchor { file, row, top }) = anchor else {
+            return;
+        };
+        let first = self.rows.partition_point(|(i, _)| *i < file);
+        if self.rows.get(first).is_none_or(|(i, _)| *i != file) {
+            return;
+        }
+        let mut at = first;
+        for (index, (_, candidate)) in self
+            .rows
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take_while(|(_, (i, _))| *i == file)
+        {
+            let found = match (&row, candidate) {
+                (Row::File, Row::File) => true,
+                (Row::Hunk(a), Row::Hunk(b)) | (Row::Note(a), Row::Note(b)) => a == b,
+                (Row::Gap(a), Row::Gap(b)) => b.contains(&a.start),
+                (Row::Gap(a), Row::Code(_, Some(l))) => l.n == a.start,
+                (Row::Code(_, Some(l)), Row::Gap(gap)) => gap.contains(&l.n),
+                (Row::Code(a, b), Row::Code(c, d)) => {
+                    let pair = if let Some(new) = b {
+                        d.as_ref().map(|l| (new, l))
+                    } else {
+                        a.as_ref().zip(c.as_ref())
+                    };
+                    if let Some((old, new)) = pair
+                        && old.n == new.n
+                        && new.offset <= old.offset
+                    {
+                        at = index;
+                        old.offset == new.offset
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if found {
+                at = index;
+                break;
+            }
+        }
+        if self.draft_at().is_some_and(|insert| insert <= at) {
+            at += 2
+        }
+        if at != top {
+            let state = self.scroll.0.borrow();
+            let mut offset = state.base_handle.offset();
+            offset.y += px((top as f32 - at as f32) * 18.);
+            state.base_handle.set_offset(offset);
+        }
+    }
+}

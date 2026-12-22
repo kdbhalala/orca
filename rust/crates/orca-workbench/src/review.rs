@@ -40,7 +40,7 @@ pub struct Review {
     pending: Option<(usize, usize)>,
     message: String,
     watchers: Vec<Task<()>>,
-    dirty: bool,
+    dirty: std::collections::BTreeSet<usize>,
     busy: bool,
     mapped: std::collections::HashMap<String, (usize, usize)>,
     comments: Vec<Value>,
@@ -150,7 +150,7 @@ impl Review {
             pending: None,
             message: String::new(),
             watchers: vec![],
-            dirty: false,
+            dirty: Default::default(),
             busy: false,
             mapped: Default::default(),
             comments: vec![],
@@ -164,6 +164,7 @@ impl Review {
         }
     }
     fn rebuild(&mut self) {
+        let anchor = self.anchor();
         self.selection = None;
         self.rows.clear();
         self.index_notes();
@@ -184,6 +185,7 @@ impl Review {
             }
         }
         self.wrap_rows();
+        self.restore_anchor(anchor);
     }
     fn row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let t = OrcaTheme::from_app(cx);

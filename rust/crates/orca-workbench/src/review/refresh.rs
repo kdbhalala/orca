@@ -7,7 +7,11 @@ impl Review {
         }
         self.pending = None;
         self.busy = true;
-        self.message = "Loading…".into();
+        let dirty = std::mem::take(&mut self.dirty);
+        let watched = !dirty.is_empty();
+        if !watched {
+            self.message = "Loading…".into();
+        }
         let target = self.target.clone();
         let change = action.map(|(i, h, discard)| (self.docs[i].clone(), h, discard));
         if self.docs.is_empty() {
@@ -32,7 +36,7 @@ impl Review {
         cx.spawn(async move |this, cx| {
             let result = async {
                 let target = task.await?;
-                let mut loads = load_files(&target, |i, one| {
+                let mut loads = load_files(&target, &dirty, |i, one| {
                     executor.spawn(async move { (i, one.load_slot()) })
                 });
                 while let Some((i, doc)) = loads.next().await {
@@ -44,7 +48,11 @@ impl Review {
                     .map_err(|e| e.to_string())?;
                 }
                 drop(loads);
-                Ok::<_, String>(executor.spawn(async move { target.comments(None) }).await)
+                Ok::<_, String>(if watched {
+                    None
+                } else {
+                    Some(executor.spawn(async move { target.comments(None) }).await)
+                })
             }
             .await;
             let _ = this.update(cx, |v, cx| {
@@ -64,17 +72,19 @@ impl Review {
                         } else {
                             String::new()
                         };
-                        match comments {
-                            Ok(c) => {
-                                v.comments = c;
-                                v.rebuild()
+                        if let Some(comments) = comments {
+                            match comments {
+                                Ok(c) => {
+                                    v.comments = c;
+                                    v.rebuild()
+                                }
+                                Err(e) => v.message = e,
                             }
-                            Err(e) => v.message = e,
                         }
                     }
                     Err(e) => v.message = e,
                 }
-                if std::mem::take(&mut v.dirty) {
+                if !v.dirty.is_empty() {
                     v.reload(None, cx)
                 }
                 cx.notify()
@@ -150,21 +160,28 @@ impl Review {
 }
 fn load_files<'a, F: std::future::Future<Output = (usize, Document)> + 'a>(
     target: &'a Target,
+    dirty: &'a std::collections::BTreeSet<usize>,
     mut spawn: impl FnMut(usize, Target) -> F + 'a,
 ) -> impl futures::Stream<Item = (usize, Document)> + Unpin + 'a {
-    futures::stream::iter(target.paths.iter().enumerate())
-        .map(move |(i, path)| {
-            spawn(
-                i,
-                Target {
-                    paths: vec![path.clone()],
-                    root: target.root.clone(),
-                    host: target.host.clone(),
-                    workspace: target.workspace.clone(),
-                },
-            )
-        })
-        .buffer_unordered(8)
+    futures::stream::iter(
+        target
+            .paths
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| dirty.is_empty() || dirty.contains(i)),
+    )
+    .map(move |(i, path)| {
+        spawn(
+            i,
+            Target {
+                paths: vec![path.clone()],
+                root: target.root.clone(),
+                host: target.host.clone(),
+                workspace: target.workspace.clone(),
+            },
+        )
+    })
+    .buffer_unordered(8)
 }
 #[cfg(test)]
 mod tests {
@@ -192,7 +209,8 @@ mod tests {
             ..Default::default()
         };
         let slots = futures::executor::block_on(async {
-            let mut stream = super::load_files(&target, |i, t| {
+            let dirty = Default::default();
+            let mut stream = super::load_files(&target, &dirty, |i, t| {
                 let (tx, rx) = futures::channel::oneshot::channel();
                 std::thread::spawn(move || tx.send((i, t.load_slot())).ok());
                 async move { rx.await.unwrap() }

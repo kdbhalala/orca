@@ -179,7 +179,7 @@ impl Review {
                     }
                     Err(e) => v.message = e,
                 }
-                if std::mem::take(&mut v.dirty) {
+                if !v.dirty.is_empty() {
                     v.reload(None, cx)
                 }
                 cx.notify()
