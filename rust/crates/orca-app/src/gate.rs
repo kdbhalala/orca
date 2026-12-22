@@ -15,13 +15,18 @@ use std::{
 
 mod diff;
 mod journeys;
+mod markdown;
 mod syntax_samples;
 
 const FRAME: Duration = Duration::from_micros(8_333);
 const HISTORY: usize = 50_000;
 
 struct Disk(PathBuf);
+impl orca_editor::markdown::Resources for Disk {}
 impl Storage for Disk {
+    fn path(&self) -> Option<&std::path::Path> {
+        Some(&self.0)
+    }
     fn read(&self) -> Result<Vec<u8>, String> {
         std::fs::read(&self.0).map_err(|e| e.to_string())
     }
@@ -183,6 +188,11 @@ impl Gate {
         self.frame(cx)?;
         mark("ready");
         match mode {
+            "md-perf" | "md-shots" => {
+                self.markdown(mode == "md-shots", cx).await?;
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
             "diff" => {
                 self.diff(cx).await?;
                 cx.update(|cx| cx.quit());
@@ -644,6 +654,11 @@ impl Gate {
         self.tab("perf.rs".into(), WorkbenchTabKind::Editor, build, cx)
             .await?;
         let editor = editor.ok_or_else(|| anyhow::anyhow!("No editor"))?;
+        // Markdown opens in preview; these keys type into the source while the parser runs.
+        self.window.update(cx, |_, w, cx| {
+            editor.update(cx, |e, cx| e.set_rendered(false, w, cx))
+        })?;
+        self.frame(cx)?;
         self.click_center(cx)?;
         self.frame(cx)?;
         let (keys, cpu) = self.type_keys(markdown, cx).await?;

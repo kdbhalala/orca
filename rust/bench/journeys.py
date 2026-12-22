@@ -9,6 +9,8 @@ import argparse
 import json
 import os
 import shutil
+import struct
+import zlib
 import subprocess as sp
 import sys
 import tempfile
@@ -42,6 +44,7 @@ JOURNEYS = [
     "golden-worktree-remove-dirty",
     "golden-agent-status",
     "golden-review-checks",
+    "golden-markdown-preview",
 ]
 
 REAL_HOME = Path.home()
@@ -246,11 +249,27 @@ def fake_gh(folder: Path) -> Path:
     return bin_dir
 
 
+def tiny_png(width: int, height: int) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + bytes((40, 120, 200)) * width) * height
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows))
+            + chunk(b"IEND", b""))
+
+
 def seed_repo(folder: Path, journey: str) -> Path:
     repo = folder / "repo"
     (repo / "src").mkdir(parents=True)
     (repo / "README.md").write_text("# Orca E2E Test Repo\n\nSynthetic fixture.\n")
     (repo / "src/index.ts").write_text('export const hello = "world"\n')
+    if journey == "golden-markdown-preview":
+        filler = "".join(f"Filler line {i}.\n\n" for i in range(60))
+        (repo / "guide.md").write_text(
+            "# Guide\n\n[Jump to the end](#the-end)\n\n[Other page](other.md)\n\n"
+            f"{filler}## The End\n\n{filler}")
+        (repo / "other.md").write_text("# Other\n\nSecond page.\n")
+        (repo / "pic.png").write_bytes(tiny_png(64, 48))
     git_env = {
         "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
         "HOME": str(folder / "home"),
@@ -323,6 +342,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 "golden-source-control-open-diff",
                 "golden-worktree-remove-dirty",
                 "golden-review-checks",
+                "golden-markdown-preview",
             )
             else None
         )

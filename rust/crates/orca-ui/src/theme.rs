@@ -456,6 +456,18 @@ impl OrcaTheme {
         orca_rgba_to_hsla(self.rgba_foreground().mix(base, self.pill_hover_mix))
     }
 
+    #[must_use]
+    pub fn callout_note(&self) -> Hsla {
+        orca_rgba_to_hsla(self.resolved(self.tokens.colors.callout_note, self.rgba_foreground()))
+    }
+
+    #[must_use]
+    pub fn callout_important(&self) -> Hsla {
+        orca_rgba_to_hsla(
+            self.resolved(self.tokens.colors.callout_important, self.rgba_foreground()),
+        )
+    }
+
     /// Selection highlight derived from `--callout-note` mixed with the surface polarity,
     /// matching the contrast used in the terminal selection palette.
     #[must_use]

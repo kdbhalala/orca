@@ -4,6 +4,7 @@ use orca_ui::{AppStore, OrcaAssets, WindowRegistry};
 use orca_workbench::review::Review;
 use std::{path::PathBuf, process::Command, sync::Arc, time::Instant};
 struct Fixture;
+impl orca_editor::markdown::Resources for Fixture {}
 impl Storage for Fixture {
     fn read(&self) -> Result<Vec<u8>, String> {
         Err("fixture".into())

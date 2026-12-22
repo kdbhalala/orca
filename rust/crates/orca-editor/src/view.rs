@@ -1,19 +1,34 @@
-use super::{Buffer, syntax};
+use super::{Buffer, markdown, picture, syntax};
+use gpui::prelude::FluentBuilder;
 use gpui::*;
+use markdown::{MarkdownView, Resources};
 use orca_ui::OrcaTheme;
 use orca_ui::buffer::Indent;
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, path::Path, sync::Arc};
 mod bar;
 mod find;
 mod input;
 mod layout;
+mod preview;
 mod tabs;
+mod viewer;
 
-pub trait Storage: Send + Sync {
+pub trait Storage: Resources {
     fn read(&self) -> Result<Vec<u8>, String>;
     fn save(&self, expected: &[u8], bytes: &[u8]) -> Result<bool, String>;
+    /// The open file and its workspace folder; previews need them.
+    fn path(&self) -> Option<&Path> {
+        None
+    }
+    fn root(&self) -> Option<&Path> {
+        None
+    }
 }
 pub struct Editor {
+    viewer: viewer::Viewer,
+    preview: Option<Entity<MarkdownView>>,
+    /// Whether the rendered view (Markdown or SVG) replaces the source.
+    rendered: bool,
     storage: Arc<dyn Storage>,
     ext: String,
     buffer: Option<Buffer>,
@@ -55,7 +70,13 @@ pub struct Editor {
 impl Editor {
     pub fn open(storage: Arc<dyn Storage>, ext: String, cx: &mut Context<Self>) -> Self {
         let mut this = Self::empty(storage, ext, cx);
-        if orca_fs::ops::has_binary_file_extension(&format!("file.{}", this.ext)) {
+        this.add_preview(cx);
+        this.rendered = this.preview.is_some() || picture::supported(&this.ext);
+        if this.ext == "svg" {
+            this.read(cx);
+        } else if picture::supported(&this.ext) {
+            this.load_picture(cx)
+        } else if orca_fs::ops::has_binary_file_extension(&format!("file.{}", this.ext)) {
             this.error = "Cannot edit binary files".into()
         } else {
             this.read(cx);
@@ -77,6 +98,8 @@ impl Editor {
     }
     pub fn find_text(&mut self, query: String, cx: &mut Context<Self>) {
         self.find = Some(false);
+        self.rendered = false;
+        self.changed(cx);
         self.query.clone_from(&query);
         self.ensure_find_fields(cx);
         if let Some(f) = &self.find_field {
@@ -85,7 +108,16 @@ impl Editor {
         cx.notify();
     }
     fn empty(storage: Arc<dyn Storage>, ext: String, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|this, cx| {
+            if let Some(old) = this.viewer.picture.take() {
+                cx.drop_image(old.image, None)
+            }
+        })
+        .detach();
         Self {
+            viewer: Default::default(),
+            preview: None,
+            rendered: false,
             storage,
             ext,
             buffer: None,
@@ -152,7 +184,11 @@ impl Editor {
                         this.syntax = None;
                         this.parsed = None;
                         this.marked = None;
-                        this.changed(cx)
+                        this.changed(cx);
+                        // Editable SVG shows the picture of what was just read.
+                        if picture::supported(&this.ext) {
+                            this.load_picture(cx)
+                        }
                     }
                     Err(e) => this.error = e,
                 }
@@ -211,6 +247,14 @@ impl Editor {
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
+        self.update_preview(cx);
+        // The source is not on screen, so its syntax tree would only hold memory.
+        if self.rendered && self.preview.is_some() {
+            self.syntax = None;
+            self.parse_task = None;
+            self.parsed = None;
+            return;
+        }
         let Some(b) = &self.buffer else { return };
         let rev = b.state.revision;
         if b.text().len_bytes() > 10_000_000 {
@@ -219,7 +263,8 @@ impl Editor {
             self.parsed = None;
             return;
         }
-        if self.parsed == Some(rev) {
+        // Restarting a first parse on every key would pile up full parses.
+        if self.parsed == Some(rev) || (self.syntax.is_none() && self.parse_task.is_some()) {
             return;
         }
         let rope = b.text().clone();
@@ -242,7 +287,16 @@ impl Editor {
                 if syntax.is_some() {
                     this.syntax = syntax;
                 }
-                cx.notify()
+                this.parse_task = None;
+                cx.notify();
+                // Catch up with what was typed during a first parse.
+                if this
+                    .buffer
+                    .as_ref()
+                    .is_some_and(|b| b.state.revision != rev)
+                {
+                    this.changed(cx);
+                }
             });
         }));
     }
@@ -266,13 +320,21 @@ impl Render for Editor {
             .text_size(px(theme.styleguide.subtext_font_px))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .child(self.bar(cx));
+            .when(!self.picture_only(), |d| d.child(self.bar(cx)));
         if !self.error.is_empty() {
             root = root.child(
                 div()
                     .text_color(theme.destructive())
                     .child(self.error.clone()),
             )
+        }
+        if self.picture_only() || (self.rendered && picture::supported(&self.ext)) {
+            return root.child(self.picture_view(cx));
+        }
+        if self.rendered
+            && let Some(preview) = &self.preview
+        {
+            return root.child(div().flex_1().min_h_0().child(preview.clone()));
         }
         if self.buffer.is_some() {
             root = root.child(self.surface(cx));
@@ -303,6 +365,19 @@ impl Editor {
                 if !events
                     .iter()
                     .any(|e| paths_equal_clean(&path, std::path::Path::new(&e.absolute_path)))
+                {
+                    continue;
+                }
+                if this
+                    .update(cx, |this, cx| {
+                        if this.picture_only() {
+                            this.load_picture(cx);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(true)
                 {
                     continue;
                 }

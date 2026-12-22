@@ -283,6 +283,14 @@ impl Editor {
         } else {
             m.control
         };
+        if cmd && m.shift && key == "v" && (self.preview.is_some() || self.ext == "svg") {
+            self.set_rendered(!self.rendered, w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.rendered && !matches!((cmd, key), (true, "s")) {
+            return;
+        }
         // Keys bubbling out of a bar field must not edit the document.
         if !self.focus.is_focused(w)
             && !matches!((cmd, key), (true, "f" | "s") | (_, "escape" | "tab"))
