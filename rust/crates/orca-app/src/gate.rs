@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod diff;
 mod journeys;
 mod syntax_samples;
 
@@ -182,6 +183,11 @@ impl Gate {
         self.frame(cx)?;
         mark("ready");
         match mode {
+            "diff" => {
+                self.diff(cx).await?;
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
             "journey" => {
                 let name = std::env::var("GATE_JOURNEY")
                     .map_err(|_| anyhow::anyhow!("Missing GATE_JOURNEY"))?;

@@ -43,6 +43,10 @@ impl Diff {
     pub fn truncated(&self) -> bool {
         self.truncated
     }
+    pub fn hunk_header(&self, file: usize, index: usize) -> Option<&[u8]> {
+        let h = self.files.get(file)?.hunks.get(index)?;
+        self.data.get(h.raw.start..h.body)
+    }
     pub fn header(&self, file: usize) -> Option<&[u8]> {
         self.data.get(self.files.get(file)?.header.clone())
     }

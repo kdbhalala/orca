@@ -103,6 +103,14 @@ impl Gate {
     }
 
     fn click_at(&self, position: Point<gpui::Pixels>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        self.drag(position, position, cx)
+    }
+    fn drag(
+        &self,
+        position: Point<gpui::Pixels>,
+        end: Point<gpui::Pixels>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
         let win = AnyWindowHandle::from(self.window);
         win.update(cx, |_, w, cx| {
             let _ = w.dispatch_event(
@@ -123,6 +131,17 @@ impl Gate {
                 }),
                 cx,
             );
+            if end != position {
+                let _ = w.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: end,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+            }
+            let position = end;
             let _ = w.dispatch_event(
                 PlatformInput::MouseUp(MouseUpEvent {
                     button: MouseButton::Left,
@@ -886,13 +905,9 @@ async fn source_control_open_diff(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Res
         .ok_or_else(|| anyhow::anyhow!("no parent"))?
         .join(wt_name);
     let changed = wt_path.join("src/index.ts");
-    let original = std::fs::read_to_string(&changed)?;
     std::fs::write(
         &changed,
-        original.replace(
-            r#"export const hello = "world""#,
-            r#"export const hello = "golden daily loop""#,
-        ),
+        "export const hello = \"golden daily loop\"\nconst limit = 3;\nconst retry = true;\n",
     )?;
 
     gate.click("rsb-tab-Git", cx).await?;
@@ -913,6 +928,65 @@ async fn source_control_open_diff(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Res
                 })
                 .unwrap_or(false)
         },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    let review = |cx: &mut AsyncApp| {
+        gate.window
+            .update(cx, |shell, _, cx| {
+                shell
+                    .tab_groups
+                    .read(cx)
+                    .active_review_text(cx)
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    };
+    gate.wait_for(
+        "colored code",
+        |cx| review(cx).contains("[colored]") && review(cx).contains("[ready]"),
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.click("review-collapse", cx).await?;
+    anyhow::ensure!(!review(cx).contains("golden daily loop"));
+    gate.click("review-collapse", cx).await?;
+    let bounds = gate_bounds::get("review-text").ok_or_else(|| anyhow::anyhow!("missing text"))?;
+    let left = Point::new(
+        bounds.origin.x + gpui::px(0.1),
+        bounds.origin.y + gpui::px(5.),
+    );
+    gate.drag(
+        left,
+        Point::new(bounds.origin.x + bounds.size.width - gpui::px(0.1), left.y),
+        cx,
+    )?;
+    gate.press_spec(
+        if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        },
+        cx,
+    )?;
+    anyhow::ensure!(
+        review(cx).contains("[copied:const retry = true;]"),
+        "wrong selection {}",
+        review(cx)
+    );
+    let plus = |n| {
+        gate_bounds::get(&format!("review-note-{n}"))
+            .map(|b| b.center())
+            .ok_or_else(|| anyhow::anyhow!("missing gutter {n}"))
+    };
+    gate.drag(plus(1)?, plus(2)?, cx)?;
+    gate.type_text("range", cx).await?;
+    gate.press_spec("enter", cx)?;
+    gate.wait_for(
+        "range saved",
+        |cx| review(cx).contains("[note:1-2]"),
         WAIT_TIMEOUT,
         cx,
     )
@@ -948,6 +1022,98 @@ async fn source_control_open_diff(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Res
         gate.press_spec("escape", cx)?;
         gate.frame(cx)?;
     }
+    std::fs::write(
+        &changed,
+        "// outside change\nexport const hello = \"golden daily loop\"\nconst limit = 3;\nconst retry = true;\n",
+    )?;
+    gate.wait_for(
+        "review updates after external edit",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .tab_groups
+                        .read(cx)
+                        .active_review_text(cx)
+                        .is_some_and(|t| {
+                            t.contains("outside change")
+                                && t.contains("[note:2-3]")
+                                && t.contains("[ready]")
+                        })
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.click("review-Stage", cx).await?;
+    gate.wait_for(
+        "hunk staged",
+        |_| {
+            git_output(
+                &wt_path,
+                &["-c", "core.fsmonitor=false", "show", ":src/index.ts"],
+            )
+            .is_ok_and(|text| text.starts_with("// outside change"))
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    let context = (0..20)
+        .map(|i| format!("// unchanged {i}\n"))
+        .collect::<String>();
+    let base = format!("// original\n{context}// bottom\n");
+    std::fs::write(&changed, &base)?;
+    git_output(
+        &wt_path,
+        &["-c", "core.fsmonitor=false", "add", "--", "src/index.ts"],
+    )?;
+    let long = format!(
+        "// top edit\n{context}// second hunk\n{}",
+        "// added\n".repeat(90)
+    );
+    std::fs::write(&changed, long)?;
+    gate.wait_for(
+        "two hunks ready",
+        |cx| {
+            let text = review(cx);
+            text.contains("[ready]") && text.contains("second hunk") && text.contains("- // bottom")
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    anyhow::ensure!(review(cx).starts_with("[top:0]"));
+    gate.click("↓ Change", cx).await?;
+    gate.wait_for(
+        "next change moved the scroll offset",
+        |cx| !review(cx).starts_with("[top:0]"),
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.click("review-note-25", cx).await?;
+    gate.type_text("survives removal", cx).await?;
+    gate_bounds::remove("review-pinned");
+    gate_bounds::remove("review-Cancel");
+    std::fs::write(&changed, base.replace("original", "first only"))?;
+    gate.wait_for(
+        "removed line keeps the draft editor pinned",
+        |cx| {
+            let text = review(cx);
+            text.contains("first only")
+                && text.contains("[ready]")
+                && text.contains("[draft:survives removal]")
+                && gate_bounds::get("review-pinned").is_some()
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.click("review-Cancel", cx).await?;
+    anyhow::ensure!(!review(cx).contains("[draft:"));
     Ok(())
 }
 

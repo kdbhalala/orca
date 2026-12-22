@@ -7,6 +7,9 @@ pub(super) struct Document {
     pub staged: bool,
     pub diff: diff::Diff,
     pub bytes: Option<Vec<u8>>,
+    pub error: Option<String>,
+    pub unterminated: bool,
+    pub counts: (usize, usize),
     rows: Vec<Row>,
     lines: Vec<Range<usize>>,
     syntax: Option<syntax::Syntax>,
@@ -14,8 +17,11 @@ pub(super) struct Document {
 }
 #[derive(Clone)]
 pub(super) struct Line {
+    pub offset: usize,
+    pub colors: Arc<std::sync::OnceLock<Vec<u8>>>,
+    pub old: usize,
     pub n: usize,
-    pub text: String,
+    pub text: Arc<str>,
     pub sign: char,
     original_offset: Option<usize>,
     pub marks: Vec<Range<usize>>,
@@ -23,12 +29,16 @@ pub(super) struct Line {
 #[derive(Clone)]
 pub(super) enum Row {
     File,
+    Note(usize),
     Hunk(usize),
     Gap(Range<usize>),
     Code(Option<Line>, Option<Line>),
 }
 fn flush(rows: &mut Vec<Row>, old: &mut Vec<Line>, new: &mut Vec<Line>) {
     for (a, b) in old.iter_mut().zip(new.iter_mut()) {
+        if a.text.len().max(b.text.len()) > 10000 {
+            continue;
+        }
         diff::highlight(
             a.text.as_bytes(),
             b.text.as_bytes(),
@@ -58,12 +68,13 @@ impl Document {
         }
         let syntax = if source.len() <= 1_000_000 {
             std::str::from_utf8(source).ok().and_then(|s| {
-                syntax::parse(Path::new(&path).extension()?.to_str()?, s.to_owned(), None)
+                syntax::parse(&orca_editor::file_key(Path::new(&path)), s.to_owned(), None)
             })
         } else {
             None
         };
         let mut original_source = String::new();
+        let mut unterminated = false;
         let mut next = 1;
         if let Some(f) = diff.files().first() {
             for (i, h) in f.hunks.iter().enumerate() {
@@ -78,9 +89,16 @@ impl Document {
                     let Some((&prefix, body)) = raw.split_first() else {
                         continue;
                     };
+                    if prefix == b'\\' {
+                        unterminated = true;
+                        continue;
+                    }
                     let mut line = Line {
                         n: b,
+                        old: a,
+                        colors: Default::default(),
                         original_offset: None,
+                        offset: 0,
                         text: String::from_utf8_lossy(body)
                             .trim_end_matches(['\n', '\r'])
                             .into(),
@@ -121,12 +139,23 @@ impl Document {
         let original = if original_source.is_empty() || original_source.len() > 1_000_000 {
             None
         } else {
-            Path::new(&path)
-                .extension()
-                .and_then(|e| e.to_str())
-                .and_then(|ext| syntax::parse(ext, original_source, None))
+            syntax::parse(
+                &orca_editor::file_key(Path::new(&path)),
+                original_source,
+                None,
+            )
         };
+        let mut counts = (0, 0);
+        for row in &rows {
+            if let Row::Code(a, b) = row {
+                counts.0 += usize::from(b.as_ref().is_some_and(|l| l.sign == '+'));
+                counts.1 += usize::from(a.is_some());
+            }
+        }
         Self {
+            unterminated,
+            error: None,
+            counts,
             original,
             path,
             staged,
@@ -138,15 +167,27 @@ impl Document {
         }
     }
     pub fn append(&self, id: usize, side: bool, out: &mut Vec<(usize, Row)>) {
+        let mut additions = vec![];
         for r in &self.rows {
-            match r {
-                Row::Code(Some(a), Some(b)) if !side => {
-                    out.push((id, Row::Code(Some(a.clone()), None)));
-                    out.push((id, Row::Code(None, Some(b.clone()))))
+            if !side
+                && let Row::Code(a, b) = r
+                && !b.as_ref().is_some_and(|l| l.sign == ' ')
+            {
+                if let Some(l) = a {
+                    out.push((id, Row::Code(Some(l.clone()), None)))
                 }
-                _ => out.push((id, r.clone())),
+                if let Some(l) = b {
+                    additions.push((id, Row::Code(None, Some(l.clone()))))
+                }
+            } else {
+                out.append(&mut additions);
+                out.push((id, r.clone()))
             }
         }
+        out.append(&mut additions)
+    }
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
     }
     pub fn context(&self, n: usize) -> Row {
         let text = String::from_utf8_lossy(
@@ -158,14 +199,30 @@ impl Document {
             None,
             Some(Line {
                 n,
+                old: self
+                    .diff
+                    .files()
+                    .first()
+                    .map(|f| {
+                        f.hunks
+                            .iter()
+                            .take_while(|h| h.new.end <= n as u64)
+                            .fold(n, |line, h| {
+                                line.saturating_add((h.old.end - h.old.start) as usize)
+                                    .saturating_sub((h.new.end - h.new.start) as usize)
+                            })
+                    })
+                    .unwrap_or(n),
+                colors: Default::default(),
                 text,
                 sign: ' ',
                 original_offset: None,
+                offset: 0,
                 marks: vec![],
             }),
         )
     }
-    pub fn styled(&self, l: &Line, t: &OrcaTheme) -> StyledText {
+    pub fn styled(&self, l: &Line, t: &OrcaTheme, selection: Option<Range<usize>>) -> StyledText {
         let mut styles = vec![];
         let base =
             l.n.checked_sub(1)
@@ -176,33 +233,21 @@ impl Document {
         } else {
             (&self.syntax, base)
         };
+        let palette = syntax::palette(t);
+        let colors = l.colors.get_or_init(|| match (tree, base) {
+            (Some(s), Some(start)) if l.text.len() <= 10000 => {
+                s.colors(start + l.offset..start + l.offset + l.text.len())
+            }
+            _ => vec![],
+        });
         let mut i = 0;
         while i < l.text.len() {
-            let mut end = l.text.ceil_char_boundary(i + 1);
             let mut style = HighlightStyle::default();
-            if let (Some(s), Some(start)) = (tree, base)
-                && let Some(n) = s
-                    .tree
-                    .root_node()
-                    .descendant_for_byte_range(start + i, start + end)
-            {
-                let k = n.kind();
-                style.color = if k.contains("comment") {
-                    Some(t.muted_foreground())
-                } else if k.contains("string") || k.contains("number") {
-                    Some(t.status_success())
-                } else if !n.is_named() || k.contains("type") {
-                    Some(t.status_warning_text())
-                } else {
-                    None
-                };
-                if n.child_count() == 0 {
-                    end = l.text.ceil_char_boundary(
-                        n.end_byte()
-                            .saturating_sub(start)
-                            .min(l.text.len())
-                            .max(end),
-                    )
+            let mut end = l.text.len();
+            if let Some(&id) = colors.get(i) {
+                style.color = Some(palette[id as usize]);
+                if let Some(delta) = colors[i..].iter().position(|&c| c != id) {
+                    end = i + delta;
                 }
             }
             if let Some(m) = l.marks.iter().find(|m| m.end > i) {
@@ -220,12 +265,45 @@ impl Document {
                     end = end.min(m.start)
                 }
             }
+            if let Some(range) = &selection {
+                if i < range.start {
+                    end = end.min(range.start)
+                } else if i < range.end {
+                    style.background_color = Some(t.selection_bg());
+                    end = end.min(range.end)
+                }
+            }
             end = l.text.ceil_char_boundary(end);
             if style.color.is_some() || style.background_color.is_some() {
                 styles.push((i..end, style))
             }
             i = end;
         }
-        StyledText::new(l.text.clone()).with_highlights(styles)
+        StyledText::new(l.text.to_string()).with_highlights(styles)
+    }
+}
+impl Document {
+    pub fn status(&self) -> String {
+        let Some(data) = self.diff.header(0) else {
+            return String::new();
+        };
+        let raw = String::from_utf8_lossy(data);
+        if raw.contains("\nnew file mode ") {
+            return "Added".into();
+        }
+        if raw.contains("\ndeleted file mode ") {
+            return "Deleted".into();
+        }
+        if let Some(old) = raw.lines().find_map(|l| l.strip_prefix("rename from ")) {
+            return format!("Renamed from {old}");
+        }
+        if raw.contains("\nold mode ") {
+            return raw
+                .lines()
+                .filter(|l| l.starts_with("old mode ") || l.starts_with("new mode "))
+                .collect::<Vec<_>>()
+                .join(" → ");
+        }
+        "Modified".into()
     }
 }

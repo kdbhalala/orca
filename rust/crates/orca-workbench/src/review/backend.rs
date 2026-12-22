@@ -18,7 +18,7 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 impl Target {
-    fn file(&self, path: &str) -> File {
+    pub(super) fn file(&self, path: &str) -> File {
         File {
             path: if self.host.is_some() {
                 format!("{}/{}", self.root, path).into()
@@ -115,6 +115,22 @@ impl Target {
         }
         Ok(Some(parser.finish()))
     }
+    pub fn load_slot(&self) -> Document {
+        let error = match self.load() {
+            Ok(mut docs) => {
+                if let Some(doc) = docs.pop() {
+                    return doc;
+                } else {
+                    None
+                }
+            }
+            Err(e) => Some(e),
+        };
+        let (path, staged) = &self.paths[0];
+        let mut doc = Document::new(path.clone(), *staged, Default::default(), None);
+        doc.error = error;
+        doc
+    }
     pub fn load(&self) -> Result<Vec<Document>, String> {
         let rt = catalog::runtime()?;
         let runner = GitRunner::default();
@@ -168,9 +184,7 @@ impl Target {
             if diff.truncated() {
                 return Err("Diff exceeds size limit".into());
             }
-            if !diff.files().is_empty() {
-                docs.push(Document::new(path.clone(), *staged, diff, bytes))
-            }
+            docs.push(Document::new(path.clone(), *staged, diff, bytes));
         }
         Ok(docs)
     }
@@ -193,7 +207,7 @@ impl Target {
             let patch = doc.diff.patch(0, h).ok_or("Incomplete hunk")?;
             let text = std::str::from_utf8(&patch).map_err(err)?;
             catalog::runtime()?.block_on(self.ssh(&format!(
-                "printf '%s' {} | git apply --cached --whitespace=nowarn {}",
+                "printf '%s' {} | git -c core.fsmonitor=false apply --cached --whitespace=nowarn {}",
                 quote(text),
                 if doc.staged { "--reverse" } else { "" }
             )))?;
