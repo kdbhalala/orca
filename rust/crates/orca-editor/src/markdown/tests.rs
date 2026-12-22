@@ -49,7 +49,7 @@ fn html_is_text() {
     assert!(
         blocks
             .iter()
-            .all(|b| b.links.is_empty() && b.image.is_none())
+            .all(|b| b.links.is_empty() && b.images.is_empty())
     );
     assert_eq!(blocks.len(), 2);
 }
@@ -57,7 +57,7 @@ fn html_is_text() {
 #[test]
 fn deep_nesting_and_long_text_stay_bounded() {
     let deep = parse(&("> ".repeat(10_000) + "end"));
-    assert_eq!((deep[0].text.as_str(), deep[0].quote), ("end", 8));
+    assert_eq!((deep[0].text.as_str(), deep[0].quotes.len()), ("end", 8));
     let list: String = (0..2000).map(|i| "  ".repeat(i) + "- x\n").collect();
     assert!(parse(&list).iter().all(|b| b.indent <= 8));
     let long = parse(&"é".repeat(500_000));
@@ -70,4 +70,31 @@ fn deep_nesting_and_long_text_stay_bounded() {
         (code[0].first, code[0].last, code[2].last),
         (true, false, true)
     );
+}
+
+#[test]
+fn images_of_a_paragraph_share_a_block() {
+    let blocks = parse("[![one](a.png)](x.md)\n![two](b.png) tail\n\n![three](c.png)");
+    let rows: Vec<_> = blocks
+        .iter()
+        .map(|b| {
+            let images = b.images.iter().map(|i| (i.url.as_str(), i.link.as_deref()));
+            (b.text.as_str(), images.collect::<Vec<_>>())
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("one two", vec![("a.png", Some("x.md")), ("b.png", None)]),
+            (" tail", vec![]),
+            ("three", vec![("c.png", None)]),
+        ]
+    );
+}
+
+#[test]
+fn only_lists_without_blank_lines_are_tight() {
+    let tight = |text| parse(text).iter().map(|b| b.tight).collect::<Vec<_>>();
+    assert_eq!(tight("Intro\n\n- a\n- b"), [false, true, true]);
+    assert_eq!(tight("- a\n\n- b"), [false, false]);
 }

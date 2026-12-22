@@ -21,7 +21,7 @@ pub enum Open {
 /// A block and a byte offset in its text.
 pub type At = (usize, usize);
 
-pub(super) enum Image {
+pub(super) enum Loaded {
     Loading,
     Ready(Picture),
     Failed,
@@ -37,7 +37,9 @@ pub struct MarkdownView {
     pub(super) width: Pixels,
     source: Option<Rope>,
     parse_task: Option<Task<()>>,
-    pub(super) images: HashMap<String, Image>,
+    /// Whether the blocks lag behind the source.
+    stale: bool,
+    pub(super) images: HashMap<String, Loaded>,
     pub(super) focus: FocusHandle,
     pub(super) selection: Option<(At, At)>,
     pub(super) dragging: bool,
@@ -56,7 +58,7 @@ impl MarkdownView {
     pub fn new(files: Arc<dyn Resources>, root: PathBuf, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this, cx| {
             for (_, image) in this.images.drain() {
-                if let Image::Ready(p) = image {
+                if let Loaded::Ready(p) = image {
                     cx.drop_image(p.image, None);
                 }
             }
@@ -71,6 +73,7 @@ impl MarkdownView {
             width: px(0.),
             source: None,
             parse_task: None,
+            stale: false,
             images: HashMap::new(),
             focus: cx.focus_handle(),
             selection: None,
@@ -93,6 +96,7 @@ impl MarkdownView {
         let wait = if self.source.is_none() { 0 } else { 100 };
         self.source = Some(text.clone());
         self.base = base;
+        self.stale = true;
         // Replacing the task drops a parse that has not started yet.
         self.parse_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -129,14 +133,19 @@ impl MarkdownView {
             self.list.splice(old, blocks.len() - tail - head);
         }
         self.blocks = blocks;
+        self.stale = false;
+        // A block's bottom gap depends on the block after it.
+        if head > 0 {
+            self.list.remeasure_items(head - 1..head);
+        }
         let used: std::collections::HashSet<&str> = self
             .blocks
             .iter()
-            .filter_map(|b| b.image.as_deref())
+            .flat_map(|b| b.images.iter().map(|i| i.url.as_str()))
             .collect();
         self.images.retain(|url, image| {
             let keep = used.contains(url.as_str());
-            if !keep && let Image::Ready(p) = image {
+            if !keep && let Loaded::Ready(p) = image {
                 cx.drop_image(p.image.clone(), None);
             }
             keep
@@ -150,7 +159,7 @@ impl MarkdownView {
 
     /// Scrolls to a heading, now or once the document is parsed.
     pub fn reveal_anchor(&mut self, anchor: &str, cx: &mut Context<Self>) {
-        if self.blocks.is_empty() {
+        if self.blocks.is_empty() || self.stale {
             self.anchor = Some(anchor.to_owned());
         } else if let Some(i) = self.blocks.iter().position(|b| b.anchor == anchor) {
             self.list.scroll_to(ListOffset {
@@ -188,13 +197,13 @@ impl MarkdownView {
     pub fn failed_images(&self) -> usize {
         self.images
             .values()
-            .filter(|i| matches!(i, Image::Failed))
+            .filter(|i| matches!(i, Loaded::Failed))
             .count()
     }
 
     /// True once every image on screen is decoded or has failed.
     pub fn settled(&self) -> bool {
-        !self.images.values().any(|i| matches!(i, Image::Loading))
+        !self.images.values().any(|i| matches!(i, Loaded::Loading))
     }
 
     pub fn open_url(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -223,10 +232,10 @@ impl MarkdownView {
             _ => None,
         };
         if !remote && path.is_none() {
-            self.images.insert(url.to_owned(), Image::Failed);
+            self.images.insert(url.to_owned(), Loaded::Failed);
             return;
         }
-        self.images.insert(url.to_owned(), Image::Loading);
+        self.images.insert(url.to_owned(), Loaded::Loading);
         let files = self.files.clone();
         let url = url.to_owned();
         let source = url.clone();
@@ -247,18 +256,18 @@ impl MarkdownView {
                     .images
                     .values()
                     .filter_map(|i| match i {
-                        Image::Ready(p) => Some(u64::from(p.width) * u64::from(p.height)),
+                        Loaded::Ready(p) => Some(u64::from(p.width) * u64::from(p.height)),
                         _ => None,
                     })
                     .sum();
                 let image = match result {
                     Ok(p) if used + u64::from(p.width) * u64::from(p.height) <= IMAGE_PIXELS => {
-                        Image::Ready(p)
+                        Loaded::Ready(p)
                     }
-                    _ => Image::Failed,
+                    _ => Loaded::Failed,
                 };
                 for (i, block) in this.blocks.iter().enumerate() {
-                    if block.image.as_deref() == Some(&url) {
+                    if block.images.iter().any(|i| i.url == url) {
                         this.list.remeasure_items(i..i + 1);
                     }
                 }

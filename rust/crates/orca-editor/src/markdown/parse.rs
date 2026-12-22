@@ -8,6 +8,7 @@ const CHUNK_BYTES: usize = 2000;
 const CHUNK_LINES: usize = 40;
 const HIGHLIGHT_BYTES: usize = 256 * 1024;
 const MAX_COLUMNS: usize = 32;
+const MAX_ROW_IMAGES: usize = 32;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Style {
@@ -31,6 +32,27 @@ pub enum Kind {
     },
     Rule,
     Image,
+    /// A callout's title line, with its kind.
+    Title(Callout),
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Callout {
+    #[default]
+    None,
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Image {
+    pub url: String,
+    /// Its alternative text within the block's text.
+    pub alt: Range<usize>,
+    pub link: Option<String>,
 }
 
 #[derive(Default, Clone, PartialEq, Debug)]
@@ -38,7 +60,14 @@ pub struct Block {
     pub kind: Kind,
     pub text: String,
     pub indent: u8,
-    pub quote: u8,
+    /// The enclosing quotes, outermost first.
+    pub quotes: Vec<Callout>,
+    /// How many of those quotes the block above is also inside.
+    pub joined: u8,
+    /// Part of a list item written without blank lines.
+    pub tight: bool,
+    /// A task item's checkbox.
+    pub task: Option<bool>,
     /// First and last block of a code, table or front matter run.
     pub first: bool,
     pub last: bool,
@@ -48,7 +77,7 @@ pub struct Block {
     pub anchor: String,
     pub links: Vec<(Range<usize>, String)>,
     pub spans: Vec<(Range<usize>, Style)>,
-    pub image: Option<String>,
+    pub images: Vec<Image>,
 }
 
 pub fn parse(source: &str) -> Vec<Arc<Block>> {
@@ -75,7 +104,10 @@ struct State {
     block: Block,
     style: Style,
     lists: Vec<Option<u64>>,
-    quotes: usize,
+    quotes: Vec<Callout>,
+    /// Quote levels still open since the last block.
+    joined: usize,
+    paragraph: bool,
     language: String,
     link: Option<(usize, String)>,
     cell: usize,
@@ -97,6 +129,15 @@ impl State {
     }
 
     fn event(&mut self, event: Event<'_>) {
+        // Only space and links may stand between the images of one row.
+        if self.block.kind == Kind::Image && !self.in_image {
+            match &event {
+                Event::SoftBreak | Event::HardBreak => return,
+                Event::Text(t) if t.trim().is_empty() => return,
+                Event::Text(_) | Event::Code(_) | Event::InlineHtml(_) => self.flush(),
+                _ => {}
+            }
+        }
         match event {
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
@@ -125,7 +166,7 @@ impl State {
                 if self.block.text.ends_with("• ") {
                     self.block.text.truncate(self.block.text.len() - "• ".len());
                 }
-                self.append(if done { "☑ " } else { "☐ " }, self.style);
+                self.block.task = Some(done);
             }
             Event::Rule => {
                 self.flush();
@@ -160,6 +201,7 @@ impl State {
 
     fn start(&mut self, tag: Tag<'_>) {
         match tag {
+            Tag::Paragraph => self.paragraph = true,
             Tag::Heading { level, .. } => {
                 self.flush();
                 self.block.kind = Kind::Heading(level as u8);
@@ -184,22 +226,18 @@ impl State {
             }
             Tag::BlockQuote(kind) => {
                 self.flush();
-                self.quotes += 1;
-                let title = kind.map(|k| match k {
-                    BlockQuoteKind::Note => "Note",
-                    BlockQuoteKind::Tip => "Tip",
-                    BlockQuoteKind::Important => "Important",
-                    BlockQuoteKind::Warning => "Warning",
-                    BlockQuoteKind::Caution => "Caution",
-                });
-                if let Some(title) = title {
-                    self.append(
-                        title,
-                        Style {
-                            bold: true,
-                            ..Style::default()
-                        },
-                    );
+                let (callout, title) = match kind {
+                    None => (Callout::None, ""),
+                    Some(BlockQuoteKind::Note) => (Callout::Note, "Note"),
+                    Some(BlockQuoteKind::Tip) => (Callout::Tip, "Tip"),
+                    Some(BlockQuoteKind::Important) => (Callout::Important, "Important"),
+                    Some(BlockQuoteKind::Warning) => (Callout::Warning, "Warning"),
+                    Some(BlockQuoteKind::Caution) => (Callout::Caution, "Caution"),
+                };
+                self.quotes.push(callout);
+                if callout != Callout::None {
+                    self.block.kind = Kind::Title(callout);
+                    self.append(title, Style::default());
                     self.flush();
                 }
             }
@@ -218,10 +256,30 @@ impl State {
                 self.link = Some((self.block.text.len(), dest_url.into_string()));
             }
             Tag::Image { dest_url, .. } if !self.in_table => {
-                self.flush();
+                if self.block.kind != Kind::Image || self.block.images.len() >= MAX_ROW_IMAGES {
+                    // A link that opens right here moves to the new block with the image.
+                    if let Some((start, _)) = &mut self.link
+                        && *start == self.block.text.len()
+                    {
+                        *start = 0;
+                    }
+                    self.flush();
+                    self.block.kind = Kind::Image;
+                } else {
+                    self.block.text.push(' ');
+                    if let Some((start, _)) = &mut self.link
+                        && *start + 1 == self.block.text.len()
+                    {
+                        *start += 1;
+                    }
+                }
                 self.in_image = true;
-                self.block.kind = Kind::Image;
-                self.block.image = Some(dest_url.into_string());
+                let at = self.block.text.len();
+                self.block.images.push(Image {
+                    url: dest_url.into_string(),
+                    alt: at..at,
+                    link: None,
+                });
             }
             Tag::MetadataBlock(_) => {
                 self.flush();
@@ -263,7 +321,8 @@ impl State {
             }
             TagEnd::BlockQuote(_) => {
                 self.flush();
-                self.quotes = self.quotes.saturating_sub(1);
+                self.quotes.pop();
+                self.joined = self.joined.min(self.quotes.len());
             }
             TagEnd::TableCell => {
                 self.block.cells.push(self.cell..self.block.text.len());
@@ -281,15 +340,15 @@ impl State {
                 self.close_table();
             }
             TagEnd::Image if self.in_image => {
-                if let Some((start, url)) = &self.link
-                    && *start == 0
-                {
-                    self.block
-                        .links
-                        .push((0..self.block.text.len(), url.clone()));
-                }
                 self.in_image = false;
-                self.flush();
+                if let Some(image) = self.block.images.last_mut() {
+                    image.alt.end = self.block.text.len();
+                    image.link = self
+                        .link
+                        .as_ref()
+                        .filter(|(start, _)| *start == image.alt.start)
+                        .map(|(_, url)| url.clone());
+                }
             }
             TagEnd::Paragraph
             | TagEnd::Item
@@ -357,7 +416,7 @@ impl State {
         }
         let mut block = std::mem::take(&mut self.block);
         // A table row or image that is still open keeps collecting.
-        let empty = block.text.is_empty() && block.cells.is_empty();
+        let empty = block.text.is_empty() && block.cells.is_empty() && block.task.is_none();
         if empty && !matches!(block.kind, Kind::Rule | Kind::Image | Kind::Code) {
             self.block.kind = block.kind;
             return;
@@ -369,7 +428,17 @@ impl State {
             block.anchor = self.anchor(&block.text);
         }
         block.indent = self.lists.len().saturating_sub(1).min(8) as u8;
-        block.quote = self.quotes.min(8) as u8;
+        block.quotes = self.quotes.iter().copied().take(8).collect();
+        block.joined = self.joined.min(block.quotes.len()) as u8;
+        self.joined = self.quotes.len();
+        let paragraph = std::mem::take(&mut self.paragraph);
+        block.tight = !self.lists.is_empty() && !paragraph;
+        if block.kind == Kind::Image {
+            block.first = true;
+            block.last = true;
+            self.out.push(Arc::new(block));
+            return;
+        }
         if matches!(block.kind, Kind::Row { .. })
             && block.cells.len() <= MAX_COLUMNS
             && block.text.len() <= CHUNK_BYTES * 2
@@ -468,7 +537,14 @@ fn split(block: Block, out: &mut Vec<Arc<Block>>) {
             } else {
                 String::new()
             },
-            image: block.image.clone(),
+            images: Vec::new(),
+            quotes: block.quotes.clone(),
+            joined: if start == 0 {
+                block.joined
+            } else {
+                block.quotes.len() as u8
+            },
+            task: block.task.filter(|_| start == 0),
             columns: block.columns.clone(),
             cells: Vec::new(),
             ..block

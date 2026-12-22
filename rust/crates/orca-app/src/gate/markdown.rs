@@ -147,10 +147,12 @@ impl Gate {
             image::Rgba([(x / 2) as u8, 90, (y + 60) as u8, 255])
         })
         .save(root.join("chart.png"))?;
+        image::RgbaImage::from_pixel(90, 20, image::Rgba([60, 140, 80, 255]))
+            .save(root.join("badge.png"))?;
         std::fs::write(root.join("broken.png"), b"\x89PNG\r\n\x1a\nnot an image")?;
         std::fs::write(
             root.join("sample.md"),
-            "---\ntitle: Release notes\n---\n\n# Release notes\n\nPreview with **bold**, *italic*, ~~struck~~, `inline code` and a [link](other.md).\n\n| Platform | Status | Note |\n|---|---|---|\n| macOS | ready | default |\n| Linux | ready | glibc 2.31 |\n| Windows | testing | WSL |\n\n- [x] Parser\n- [ ] Export\n  1. Nested item\n\n> [!WARNING]\n> Back up before you upgrade.\n\n```rs\nfn main() {\n    println!(\"hello\");\n}\n```\n\n![Sample chart](chart.png)\n\n![A missing picture](broken.png)\n",
+            "---\ntitle: Release notes\n---\n\n# Release notes\n\nPreview with **bold**, *italic*, ~~struck~~, `inline code` and a [link](other.md).\n\n| Platform | Status | Note |\n|---|---|---|\n| macOS | ready | default |\n| Linux | ready | glibc 2.31 |\n| Windows | testing | WSL |\n\n- [x] Parser\n- [ ] Export\n  1. Nested item\n\nThen a loose list:\n\n- Loose item\n\n- Second loose item\n\n[![one](badge.png)](other.md)\n![two](badge.png)\n![three](badge.png)\n\n> [!WARNING]\n> Back up before you upgrade.\n>\n> The second paragraph of the same callout.\n\n> Outer quote\n>\n> > Nested quote\n>\n> Outer again\n\n> [!NOTE]\n> Note.\n\n> [!TIP]\n> Tip.\n\n> [!IMPORTANT]\n> Important.\n\n> [!CAUTION]\n> Caution.\n\n```rs\nfn main() {\n    println!(\"hello\");\n}\n```\n\n![Sample chart](chart.png)\n\n![A missing picture](broken.png)\n",
         )?;
         let id = self.open(&root.join("sample.md"), cx).await?;
         let start = Instant::now();
@@ -165,6 +167,14 @@ impl Gate {
             self.pause(Duration::from_millis(5), cx).await;
         }
         self.themed("markdown-top", cx).await?;
+        if let Some(view) = self.preview(cx) {
+            view.update(cx, |v, cx| {
+                let at = v.blocks().iter().position(|b| b.text == "Loose item");
+                v.scroll_to_block(at.unwrap_or(0));
+                cx.notify()
+            });
+        }
+        self.themed("markdown-quotes", cx).await?;
         if let Some(view) = self.preview(cx) {
             view.update(cx, |v, cx| {
                 v.scroll_to_block(v.blocks().len() - 3);

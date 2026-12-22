@@ -7,7 +7,7 @@ mod target;
 mod tests;
 mod view;
 
-pub use parse::{Block, Kind, parse};
+pub use parse::{Block, Callout, Image, Kind, parse};
 pub use target::{Target, target};
 pub use view::{MarkdownView, Open};
 

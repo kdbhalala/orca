@@ -1,7 +1,7 @@
 //! One list item per block; only visible blocks are shaped.
 
-use super::view::{Image, MarkdownView};
-use super::{Block, Kind};
+use super::view::{Loaded, MarkdownView};
+use super::{Block, Callout, Image, Kind};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use orca_ui::OrcaTheme;
@@ -9,6 +9,44 @@ use std::ops::Range;
 
 const MEASURE: f32 = 780.;
 const PAD: f32 = 24.;
+
+/// Border and title colors, as today's callout component.
+fn callout_colors(callout: Callout, theme: &OrcaTheme) -> (Hsla, Hsla) {
+    match callout {
+        Callout::None => (theme.border(), theme.muted_foreground()),
+        Callout::Note => (theme.callout_note(), theme.callout_note()),
+        Callout::Tip => (theme.status_success(), theme.status_success()),
+        Callout::Important => (theme.callout_important(), theme.callout_important()),
+        Callout::Warning => (theme.status_warning(), theme.status_warning_text()),
+        Callout::Caution => (theme.destructive(), theme.destructive()),
+    }
+}
+
+fn checkbox(done: bool, theme: &OrcaTheme) -> Div {
+    div()
+        .flex_none()
+        .size(px(14.))
+        .mt(px(3.))
+        .mr(px(7.))
+        .rounded(px(4.))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|d| {
+            if done {
+                d.bg(theme.primary())
+                    .border_color(theme.primary())
+                    .child(orca_ui::icons::icon(
+                        orca_ui::LucideIcon::Check,
+                        px(11.),
+                        theme.primary_foreground(),
+                    ))
+            } else {
+                d.border_color(theme.foreground().opacity(0.55))
+            }
+        })
+}
 
 fn mono() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -104,7 +142,7 @@ impl MarkdownView {
         }
         edges.sort_unstable();
         edges.dedup();
-        let heading = matches!(block.kind, Kind::Heading(_));
+        let heading = matches!(block.kind, Kind::Heading(_) | Kind::Title(_));
         let code = matches!(block.kind, Kind::Code | Kind::FrontMatter);
         edges
             .windows(2)
@@ -137,8 +175,12 @@ impl MarkdownView {
                 } else {
                     style.code.then(|| theme.muted())
                 };
-                let muted = block.kind == Kind::FrontMatter || (block.quote > 0 && !code);
-                let color = if muted {
+                // Plain quotes are muted; a callout's body is ordinary text.
+                let muted = block.kind == Kind::FrontMatter
+                    || (block.quotes.last() == Some(&Callout::None) && !code);
+                let color = if let Kind::Title(callout) = block.kind {
+                    callout_colors(callout, theme).1
+                } else if muted {
                     theme.muted_foreground()
                 } else {
                     palette[usize::from(style.color & 7)]
@@ -229,8 +271,28 @@ impl MarkdownView {
             .child(styled)
     }
 
-    fn picture(&mut self, i: usize, url: &str, cx: &mut Context<Self>) -> AnyElement {
-        self.load(url, cx);
+    /// The images of one paragraph, in a row that wraps.
+    fn pictures(&mut self, i: usize, images: &[Image], cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .children(images.iter().enumerate().map(|(n, image)| {
+                let alt = self.blocks[i].text[image.alt.clone()].to_owned();
+                self.picture((i, n), image, alt, cx)
+            }))
+            .into_any_element()
+    }
+
+    fn picture(
+        &mut self,
+        (i, n): (usize, usize),
+        image: &Image,
+        alt: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.load(&image.url, cx);
         let theme = OrcaTheme::from_app(cx);
         let viewport = self.width;
         let width = if viewport > px(0.) {
@@ -238,18 +300,16 @@ impl MarkdownView {
         } else {
             MEASURE
         };
-        let block = &self.blocks[i];
-        let link = block.links.first().map(|l| l.1.clone());
-        let alt = block.text.clone();
-        let content = match self.images.get(url) {
-            Some(Image::Ready(p)) => {
+        let link = image.link.clone();
+        let content = match self.images.get(&image.url) {
+            Some(Loaded::Ready(p)) => {
                 let scale = (width / p.width as f32).min(1.);
                 img(ImageSource::Render(p.image.clone()))
                     .w(px(p.width as f32 * scale))
                     .h(px(p.height as f32 * scale))
                     .into_any_element()
             }
-            Some(Image::Loading) => div().h(px(18.)).into_any_element(),
+            Some(Loaded::Loading) => div().h(px(18.)).into_any_element(),
             _ => div()
                 .px(px(8.))
                 .py(px(4.))
@@ -265,8 +325,7 @@ impl MarkdownView {
                 .into_any_element(),
         };
         div()
-            .id(("image", i))
-            .flex()
+            .id(("image", i * 64 + n))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(url) = &link {
                     this.open_url(url, cx);
@@ -292,10 +351,7 @@ impl MarkdownView {
                 .w_full()
                 .bg(theme.border())
                 .into_any_element(),
-            Kind::Image => {
-                let url = block.image.clone().unwrap_or_default();
-                self.picture(i, &url, cx)
-            }
+            Kind::Image => self.pictures(i, &block.images, cx),
             Kind::Heading(level) => {
                 let scale = [1.85, 1.4, 1.2, 1.05, 1., 0.95][usize::from(level.clamp(1, 6) - 1)];
                 self.text(i, all, &theme, cx)
@@ -346,28 +402,50 @@ impl MarkdownView {
                         .border_color(theme.border())
                 }))
                 .into_any_element(),
-            Kind::Text => self.text(i, all, &theme, cx).into_any_element(),
+            Kind::Text | Kind::Title(_) => self.text(i, all, &theme, cx).into_any_element(),
         };
-        // Blocks of one run touch; everything else gets a paragraph gap.
-        let gap = if last || !matches!(kind, Kind::Code | Kind::FrontMatter | Kind::Row { .. }) {
-            10.
-        } else {
+        let body = match block.task {
+            Some(done) => div()
+                .flex()
+                .child(checkbox(done, &theme))
+                .child(div().flex_1().min_w_0().child(body))
+                .into_any_element(),
+            None => body,
+        };
+        // Blocks of one run touch; tight list items sit close; the rest get a paragraph gap.
+        let next = self.blocks.get(i + 1);
+        let gap = if !last && matches!(kind, Kind::Code | Kind::FrontMatter | Kind::Row { .. }) {
             0.
+        } else if block.tight && next.is_some_and(|b| b.tight) {
+            base * 0.25
+        } else {
+            10.
         };
+        // The gap goes inside the quotes that continue below, so their borders do not break.
+        let shared = next.map_or(0, |b| usize::from(b.joined));
         let mut body = div().child(body);
-        for _ in 0..block.quote {
-            body = div()
-                .pl(px(12.))
-                .border_l_2()
-                .border_color(theme.border())
-                .child(body);
+        for (level, callout) in block.quotes.iter().enumerate().rev() {
+            if level + 1 == shared {
+                body = body.pb(px(gap));
+            }
+            let opens = level >= usize::from(block.joined);
+            body = div().child(
+                div()
+                    .pl(px(12.))
+                    .border_l(px(3.))
+                    .border_color(callout_colors(*callout, &theme).0)
+                    .when(opens, |d| d.pt(px(3.)))
+                    .when(level >= shared, |d| d.pb(px(3.)))
+                    .child(body),
+            );
         }
+        let outside = if shared == 0 { gap } else { 0. };
         div()
             .w_full()
             .flex()
             .justify_center()
             .px(px(PAD))
-            .pb(px(gap))
+            .pb(px(outside))
             .when(i == 0, |d| d.pt(px(16.)))
             .child(
                 div()
