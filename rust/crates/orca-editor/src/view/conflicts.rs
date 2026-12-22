@@ -1,5 +1,5 @@
 use super::*;
-use orca_git::source_control::conflict::{Choice, blocks};
+pub use orca_git::source_control::conflict::{Choice, blocks};
 
 pub(super) struct Review {
     width: Option<usize>,
@@ -55,7 +55,7 @@ impl Editor {
         self.refresh_blocks();
         cx.notify()
     }
-    fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
+    pub fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
         let (Some(review), Some(buffer)) = (&self.review, &mut self.buffer) else {
             return;
         };

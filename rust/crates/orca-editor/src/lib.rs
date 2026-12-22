@@ -88,3 +88,4 @@ mod view;
 pub use view::{Editor, Storage, text_run};
 pub mod markdown;
 pub mod picture;
+pub use view::Choice;

@@ -41,6 +41,13 @@ fn decode(bytes: Option<Vec<u8>>) -> Pane {
     picture::decode(&bytes, false).map_err(|_| "Image preview unavailable")
 }
 impl Images {
+    #[cfg(feature = "gate")]
+    pub(super) fn ready(&self) -> bool {
+        self.pair
+            .as_ref()
+            .is_some_and(|pair| pair.iter().any(Result::is_ok))
+    }
+
     pub(super) fn clear(&mut self, cx: &mut App) {
         self.task = None;
         if let Some(pair) = self.pair.take() {

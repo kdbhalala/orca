@@ -7,6 +7,7 @@ use orca_ui::buffer::Indent;
 use std::{ops::Range, path::Path, sync::Arc};
 mod bar;
 mod conflicts;
+pub use conflicts::Choice;
 mod find;
 mod input;
 mod layout;

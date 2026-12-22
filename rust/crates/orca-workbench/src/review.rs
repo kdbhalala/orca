@@ -107,6 +107,9 @@ impl Review {
         if !self.test_copy.is_empty() {
             out.push_str(&format!("[copied:{}]", self.test_copy))
         }
+        if self.images.ready() {
+            out.push_str("[image]")
+        }
         if !self.busy {
             out.push_str("[ready]")
         }
@@ -529,6 +532,8 @@ impl Render for Review {
                     .child(
                         div()
                             .id("mode")
+                            .relative()
+                            .children(probe("diff-mode"))
                             .cursor_pointer()
                             .child(control(
                                 if self.side { "Unified" } else { "Side by side" },

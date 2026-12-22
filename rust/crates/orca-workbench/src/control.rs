@@ -1,4 +1,14 @@
 use super::*;
+fn conflict_probe(_name: String) -> Option<AnyElement> {
+    #[cfg(feature = "gate")]
+    {
+        Some(crate::gate_bounds::probe(_name))
+    }
+    #[cfg(not(feature = "gate"))]
+    {
+        None
+    }
+}
 impl RightSidebarView {
     pub(super) fn render_source_control(
         &self,
@@ -166,6 +176,8 @@ impl RightSidebarView {
             header = header.child(
                 div()
                     .id("review")
+                    .relative()
+                    .children(conflict_probe("all-diff".into()))
                     .cursor_pointer()
                     .flex_shrink_0()
                     .text_size(px(theme.fonts().xs2.px))
@@ -200,6 +212,8 @@ impl RightSidebarView {
                 sections = sections.child(
                     div()
                         .id(SharedString::from(format!("conflict-{path}")))
+                        .relative()
+                        .children(conflict_probe(format!("conflict-{path}")))
                         .cursor_pointer()
                         .flex()
                         .justify_between()
@@ -215,6 +229,8 @@ impl RightSidebarView {
                         .child(
                             div()
                                 .id("mark-resolved")
+                                .relative()
+                                .children(conflict_probe(format!("resolve-{path}")))
                                 .child(if kind.starts_with("deleted by") {
                                     "Keep file"
                                 } else {

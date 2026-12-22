@@ -189,7 +189,7 @@ impl Gate {
 }
 
 /// Physical footprint, the figure macOS memory tools report.
-fn footprint_mib() -> anyhow::Result<f64> {
+pub(super) fn footprint_mib() -> anyhow::Result<f64> {
     // SAFETY: the struct is plain data, written only by the call below.
     let mut info: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
     let pid = i32::try_from(std::process::id())?;
