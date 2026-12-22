@@ -52,13 +52,9 @@ pub struct EnvOptions {
     pub offline: bool,
 }
 
-/// Build the env delta for one git child from the inherited environment.
-pub fn build_env(inherited: &HashMap<String, String>, options: &EnvOptions) -> EnvDelta {
+/// Disable interactive Git prompts while preserving configured askpass programs.
+pub fn prompt_guards(inherited: &HashMap<String, String>) -> Vec<(String, String)> {
     let mut delta = EnvDelta::default();
-    for (k, v) in UNTRANSLATED_OUTPUT.iter().chain(PATHSPEC_RESET.iter()) {
-        delta.put(k, *v);
-    }
-
     // `git-credential-prompt-env.ts:62-72`: scalar guards only; keep caller askpass programs.
     delta.put("GIT_TERMINAL_PROMPT", "0");
     delta.put(
@@ -70,6 +66,17 @@ pub fn build_env(inherited: &HashMap<String, String>, options: &EnvOptions) -> E
         inherited.get("SSH_ASKPASS").cloned().unwrap_or_default(),
     );
     delta.put("GCM_INTERACTIVE", "never");
+
+    delta.set
+}
+
+pub fn build_env(inherited: &HashMap<String, String>, options: &EnvOptions) -> EnvDelta {
+    let mut delta = EnvDelta::default();
+    for (k, v) in UNTRANSLATED_OUTPUT.iter().chain(PATHSPEC_RESET.iter()) {
+        delta.put(k, *v);
+    }
+
+    delta.set.extend(prompt_guards(inherited));
 
     // `git-process-env.ts:104-110`: never hang on ssh host-key or password prompts.
     if !inherited.contains_key("GIT_SSH_COMMAND") && !inherited.contains_key("GIT_SSH") {

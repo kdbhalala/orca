@@ -69,16 +69,13 @@ impl Host {
             ("GLAB_CHECK_UPDATE", "false"),
             ("GLAB_SEND_TELEMETRY", "false"),
             ("GH_NO_UPDATE_NOTIFIER", "1"),
-            ("GIT_CONFIG_NOSYSTEM", "1"),
-            (
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            ),
-            ("GIT_CONFIG_COUNT", "0"),
-            ("GIT_OPTIONAL_LOCKS", "0"),
             ("LC_ALL", "C"),
         ] {
             spec.env.push((key.into(), value.into()));
+        }
+        if cwd.is_some() {
+            doctor::guard(&mut spec);
+            spec.keep_tail = true;
         }
         spec.max_stdout_bytes = 16384;
         spec.max_stderr_bytes = 16384;

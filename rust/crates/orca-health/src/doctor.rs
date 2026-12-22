@@ -155,35 +155,38 @@ impl Host {
         }
         let git = self.find("git");
         let mut common = None;
-        let mut checkout_error = false;
+        let mut checkout_error = None;
         if let Some(bin) = &git {
             r.add("tools", "tool.git", "pass", "git is installed.", "");
-            let out = self.run(
-                bin,
-                &[
-                    "-c",
-                    "core.fsmonitor=false",
-                    "rev-parse",
-                    "--is-inside-work-tree",
-                    "--show-toplevel",
-                    "--git-common-dir",
-                ],
-                Some(path),
-            );
-            if let Some(o) = out.filter(|o| o.exit_code == Some(0) && !o.stdout_truncated) {
-                let text = String::from_utf8_lossy(&o.stdout);
+            let out = self
+                .run(
+                    bin,
+                    &[
+                        "rev-parse",
+                        "--is-inside-work-tree",
+                        "--show-toplevel",
+                        "--show-prefix",
+                        "--git-common-dir",
+                    ],
+                    Some(path),
+                )
+                .unwrap_or_default();
+            if out.exit_code == Some(0) && !out.stdout_truncated {
+                let text = String::from_utf8_lossy(&out.stdout);
                 let mut lines = text.lines();
-                if let (Some("true"), Some(top), Some(dir)) =
-                    (lines.next(), lines.next(), lines.next())
+                if let (Some("true"), Some(top), Some(prefix), Some(dir)) =
+                    (lines.next(), lines.next(), lines.next(), lines.next())
                     && Path::new(top).is_absolute()
-                    && (path.starts_with(top)
-                        || path.canonicalize().is_ok_and(|p| p.starts_with(top)))
+                    && !dir.is_empty()
                 {
                     r.worktree_path = top.into();
-                    common = Some(path.join(dir));
+                    common = Some(Path::new(top).join(prefix).join(dir));
                 }
-            } else {
-                checkout_error = path.ancestors().any(|p| p.join(".git").exists())
+            } else if !String::from_utf8_lossy(&out.stderr)
+                .to_ascii_lowercase()
+                .contains("not a git repository")
+            {
+                checkout_error = Some(out)
             }
         } else {
             r.add(
@@ -273,13 +276,13 @@ impl Host {
         }
         let mut launched = false;
         if let Some(bin) = git {
-            if checkout_error {
+            if let Some(error) = checkout_error {
                 r.add(
                     "git",
                     "git.repo",
                     "fail",
                     "Git cannot read this checkout.",
-                    "Fix the repository before agents use it.",
+                    &tail("Fix the repository before agents use it.", &error),
                 )
             } else if common.is_none() {
                 r.add(
@@ -350,6 +353,7 @@ impl Host {
                         "Setup script did not finish in time.".to_owned()
                     } else {
                         let code = result
+                            .as_ref()
                             .and_then(|o| o.exit_code)
                             .map_or("unknown".into(), |c| c.to_string());
                         format!("Setup script exited with code {code}.")
@@ -359,7 +363,10 @@ impl Host {
                         "setup.run",
                         "fail",
                         &msg,
-                        "Fix scripts.setup in orca.yaml, then re-run.",
+                        &tail(
+                            "Fix scripts.setup in orca.yaml, then re-run.",
+                            &result.unwrap_or_default(),
+                        ),
                     );
                 }
             }
@@ -432,8 +439,6 @@ impl Host {
         let name = root.file_name()?.to_str()?;
         for (key, value) in [
             ("PATH", self.path.to_str()?),
-            ("GIT_TERMINAL_PROMPT", "0"),
-            ("GCM_INTERACTIVE", "Never"),
             ("ORCA_ROOT_PATH", primary.to_str()?),
             ("CONDUCTOR_ROOT_PATH", primary.to_str()?),
             ("GHOSTX_ROOT_PATH", primary.to_str()?),
@@ -444,6 +449,8 @@ impl Host {
         ] {
             spec.env.push((key.into(), value.into()))
         }
+        guard(&mut spec);
+        spec.keep_tail = true;
         spec.timeout = Some(Duration::from_secs(1800));
         spec.new_session = true;
         spec.max_stdout_bytes = 256 * 1024;
@@ -463,8 +470,9 @@ impl Host {
             let text = text.trim();
             (!text.is_empty() && text != ".").then(|| text.to_owned())
         };
-        let config = |key: &str| local(&["config", "--local", "--no-includes", "--get", key]);
-        let branch = local(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        let config = |key: &str| local(&["config", "--get", key]);
+        let branch = local(&["symbolic-ref", "--quiet", "HEAD"])
+            .and_then(|r| r.strip_prefix("refs/heads/").map(str::to_owned));
         let branch_key = |key: &str| config(&format!("branch.{}.{key}", branch.as_ref()?));
         let remote = branch_key("pushRemote")
             .or_else(|| config("remote.pushDefault"))
@@ -487,57 +495,27 @@ impl Host {
             );
             return;
         };
-        let label = match name.as_str() {
-            "origin" | "upstream" => &name,
-            _ => "configured remote",
-        };
-        let safe = |url: &str| {
-            url.starts_with("https://")
-                && !url.contains(['@', '?', '#', '%', '\\'])
-                && orca_git::review::parse_remote_url(url).is_some()
-        };
-        let Some(url) = config(&format!("remote.{name}.url")).filter(|v| safe(v)) else {
-            r.add(
-                "git",
-                "git.fetch",
-                "warn",
-                "Remote access was not checked.",
-                "Use an HTTPS remote without embedded credentials.",
-            );
-            return;
-        };
-        // Git never sees checkout config, hooks or helpers during a network operation.
-        let network = |args: &[&str], objects: Option<&str>| {
-            let mut spec = self.spec(bin, args, None)?;
-            spec.clear_env = true;
-            for key in ["SystemRoot", "TEMP", "TMP", "TMPDIR", "LANG"] {
-                if let Ok(v) = std::env::var(key) {
-                    spec.env.push((key.into(), v))
-                }
-            }
-            spec.env
-                .push(("HOME".into(), self.cwd.path().to_str()?.into()));
-            spec.env.push(("GIT_ALLOW_PROTOCOL".into(), "https".into()));
-            spec.env.push((
-                "GIT_CEILING_DIRECTORIES".into(),
-                self.cwd.path().parent()?.to_str()?.into(),
-            ));
-            if let Some(objects) = objects {
-                spec.env
-                    .push(("GIT_OBJECT_DIRECTORY".into(), objects.into()))
-            }
+        let network = |args: &[&str]| {
+            let mut spec = self.spec(bin, args, Some(root))?;
             spec.timeout = Some(Duration::from_secs(20));
-            run_bounded_blocking(spec)
-                .ok()
-                .filter(|o| o.exit_code == Some(0) && !o.timed_out)
+            run_bounded_blocking(spec).ok()
         };
-        if network(&["ls-remote", "--end-of-options", &url, "HEAD"], None).is_none() {
+        let (fetch, head) = std::thread::scope(|scope| {
+            let fetch = scope.spawn(|| network(&["ls-remote", "--end-of-options", &name, "HEAD"]));
+            let head = local(&["rev-parse", "--verify", "--quiet", "HEAD"]);
+            (fetch.join().ok().flatten().unwrap_or_default(), head)
+        });
+        let label = redact(&name);
+        if fetch.exit_code != Some(0) {
             r.add(
                 "git",
                 "git.fetch",
                 "fail",
                 &format!("Cannot reach remote \"{label}\"."),
-                "Check network access and Git credentials for this environment.",
+                &tail(
+                    "Check network access and Git credentials for this environment.",
+                    &fetch,
+                ),
             );
             return;
         }
@@ -548,9 +526,7 @@ impl Host {
             &format!("Remote \"{label}\" is reachable."),
             "",
         );
-        let Some(head) = local(&["rev-parse", "--verify", "--quiet", "HEAD"])
-            .filter(|h| matches!(h.len(), 40 | 64) && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        else {
+        if head.is_none() {
             r.add(
                 "git",
                 "git.push",
@@ -559,29 +535,18 @@ impl Host {
                 "Commit once, then re-run the doctor.",
             );
             return;
-        };
-        let push = config(&format!("remote.{name}.pushurl")).unwrap_or(url);
-        let objects = local(&["rev-parse", "--git-path", "objects"]).map(|p| root.join(p));
-        let success = safe(&push)
-            && network(&["init", "--bare", "--template=", "."], None).is_some()
-            && objects
-                .as_deref()
-                .and_then(Path::to_str)
-                .and_then(|dir| {
-                    network(
-                        &[
-                            "push",
-                            "--dry-run",
-                            "--porcelain",
-                            "--end-of-options",
-                            &push,
-                            &format!("{head}:refs/heads/orca-env-doctor-push-probe"),
-                        ],
-                        Some(dir),
-                    )
-                })
-                .is_some();
-        if success {
+        }
+        let push = network(&[
+            "push",
+            "--dry-run",
+            "--no-verify",
+            "--porcelain",
+            "--end-of-options",
+            &name,
+            "HEAD:refs/heads/orca-env-doctor-push-probe",
+        ])
+        .unwrap_or_default();
+        if push.exit_code == Some(0) {
             r.add(
                 "git",
                 "git.push",
@@ -595,8 +560,114 @@ impl Host {
                 "git.push",
                 "fail",
                 &format!("A dry-run push to \"{label}\" was refused."),
-                "Give this environment a Git credential with write access to the repo.",
+                &tail(
+                    "Give this environment a Git credential with write access to the repo.",
+                    &push,
+                ),
             )
         }
+    }
+}
+
+pub(super) fn guard(spec: &mut ProcessSpec) {
+    let inherited = ["GIT_ASKPASS", "SSH_ASKPASS"]
+        .into_iter()
+        .filter_map(|k| std::env::var(k).ok().map(|v| (k.into(), v)))
+        .collect();
+    spec.env.extend(orca_git::env::prompt_guards(&inherited));
+}
+
+fn tail(advice: &str, out: &ProcessOutput) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let (text, cut) = if stderr.trim().is_empty() {
+        (String::from_utf8_lossy(&out.stdout), out.stdout_truncated)
+    } else {
+        (stderr, out.stderr_truncated)
+    };
+    let text = if cut {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        &text
+    };
+    let clean = redact(text.trim());
+    if clean.is_empty() {
+        return advice.into();
+    }
+    let start = clean.char_indices().rev().nth(1499).map_or(0, |(i, _)| i);
+    format!("{advice}\n{}", &clean[start..])
+}
+
+fn redact(text: &str) -> String {
+    let mut private = false;
+    text.lines()
+        .map(|line| {
+            let lower = line.to_ascii_lowercase();
+            private |= lower.contains("-----begin") && lower.contains("private key");
+            let secret = private
+                || [
+                    "authorization:",
+                    "bearer ",
+                    "token=",
+                    "token ",
+                    "token\"",
+                    "ghu_",
+                    "ghr_",
+                    "private-key",
+                    "logged in to",
+                    "ssh-rsa ",
+                    "eyj",
+                    "token:",
+                    "password",
+                    "passwd",
+                    "secret",
+                    "api_key",
+                    "api-key",
+                    "apikey",
+                    "ghp_",
+                    "gho_",
+                    "ghs_",
+                    "github_pat_",
+                    "glpat-",
+                    "sk-",
+                    "xoxb-",
+                    "access_key",
+                ]
+                .iter()
+                .any(|s| lower.contains(s))
+                || line
+                    .split(|c: char| !c.is_ascii_alphanumeric() && !"_-+=".contains(c))
+                    .any(|word| word.len() >= 32 && word.contains(|c: char| c.is_ascii_digit()));
+            if lower.contains("-----end") {
+                private = false
+            }
+            if secret {
+                return "[redacted]".into();
+            }
+            let mut safe = String::new();
+            for word in line.split_inclusive(char::is_whitespace) {
+                if let Some((scheme, rest)) = word.split_once("://")
+                    && let Some((_, host)) = rest.rsplit_once('@')
+                {
+                    safe.push_str(&format!("{scheme}://[redacted]@{host}"));
+                } else {
+                    safe.push_str(word)
+                }
+            }
+            safe
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn credentials_are_removed_before_shortening() {
+        let out=ProcessOutput{stderr:format!("https://user:{}@example.invalid/path\nAuthorization: Bearer hidden\nghp_private\nfailed","x".repeat(2000)).into_bytes(),..Default::default()};
+        assert_eq!(
+            tail("Retry", &out),
+            "Retry\nhttps://[redacted]@example.invalid/path\n[redacted]\n[redacted]\nfailed"
+        );
     }
 }
