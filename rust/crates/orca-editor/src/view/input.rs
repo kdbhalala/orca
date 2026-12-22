@@ -44,7 +44,7 @@ impl Editor {
         }
     }
 
-    fn indent(&self) -> Indent {
+    pub(super) fn indent(&self) -> Indent {
         self.indent.unwrap_or(Indent {
             tabs: false,
             width: 2,
@@ -153,7 +153,14 @@ impl Editor {
             })
             .collect();
         if let Some(b) = &mut self.buffer {
+            let columns: std::collections::HashMap<_, _> =
+                moved.iter().map(|&(_, h)| h).zip(goals).collect();
             b.select_cursors(moved);
+            goals = b
+                .cursors()
+                .iter()
+                .map(|(_, h)| columns.get(h).copied().flatten())
+                .collect();
         }
         self.goal = goals;
         self.reveal_caret();
@@ -171,6 +178,15 @@ impl Editor {
                     return r.clone();
                 }
                 let caret = r.end;
+                if matches!(motion, Motion::Char(false)) {
+                    let start = b.text().line_to_char(b.text().char_to_line(caret));
+                    if caret > start
+                        && b.text().char(caret - 1) == ' '
+                        && b.text().slice(start..caret).chars().all(|c| c == ' ')
+                    {
+                        return caret - 1 - (caret - start - 1) % self.indent().width..caret;
+                    }
+                }
                 let mut to = match motion {
                     Motion::Word(right) => b.word_delete_target(caret, right),
                     _ => self.target(caret, motion, &mut None, w, cx),
@@ -185,8 +201,14 @@ impl Editor {
             })
             .collect();
         let Some(b) = &mut self.buffer else { return };
-        b.select(ranges);
-        b.insert("", false);
+        b.delete_ranges(
+            ranges,
+            if let Motion::Char(right) = motion {
+                Some(right)
+            } else {
+                None
+            },
+        );
         self.edited(cx);
     }
 
@@ -281,6 +303,25 @@ impl Editor {
     ) -> bool {
         let indent = self.indent();
         match (cmd, key) {
+            (true, "up" | "down") if m.alt => {
+                if let Some(b) = &self.buffer {
+                    let mut all = b.cursors();
+                    let n = if key == "up" { -1 } else { 1 };
+                    let added: Vec<_> = all
+                        .iter()
+                        .map(|&(_, h)| {
+                            let p = self.target(h, Motion::Rows(n), &mut None, w, cx);
+                            (p, p)
+                        })
+                        .collect();
+                    all.extend(added);
+                    if let Some(b) = &mut self.buffer {
+                        b.select_cursors(all);
+                    }
+                    self.goal.clear();
+                    self.reveal_caret();
+                }
+            }
             (true, "f") => self.open_find(false, w, cx),
             (true, "s") => self.save(false, cx),
             (_, "escape") => {
@@ -303,7 +344,10 @@ impl Editor {
             (_, "tab") if self.goto_field.is_some() => {}
             (false, "tab") if m.shift => self.edit(cx, |b| b.outdent_lines(indent)),
             (false, "tab") => self.edit(cx, |b| b.tab(indent)),
-            (false, "enter") => self.edit(cx, Buffer::newline_keeping_indent),
+            (false, "enter") => {
+                let python = self.ext == "py";
+                self.edit(cx, |b| b.newline_code(indent, python))
+            }
             (true, "v") => self.paste(cx),
             (true, "c") => self.copy(false, cx),
             (true, "x") => self.copy(true, cx),
@@ -443,7 +487,7 @@ impl EntityInputHandler for Editor {
             if !select_utf16(b, r) {
                 return;
             }
-            b.type_text(s);
+            b.type_code(s);
         }
         self.marked = None;
         self.edited(cx);

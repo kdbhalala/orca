@@ -35,6 +35,7 @@ pub struct Buffer {
     redo: Vec<BufferState>,
     next: u64,
     grouping: bool,
+    deleting: Option<bool>,
     last_typed: Option<Instant>,
     /// State before the current IME composition.
     preedit: Option<BufferState>,
@@ -73,6 +74,7 @@ impl Buffer {
             redo: Vec::new(),
             next: 0,
             grouping: false,
+            deleting: None,
             last_typed: None,
             preedit: None,
             bom: false,
@@ -213,9 +215,10 @@ impl Buffer {
         if edits.iter().all(|(r, s)| r.is_empty() && s.is_empty()) {
             return;
         }
-        if !group || !self.grouping {
+        if !group || !self.grouping || self.deleting.take().is_some() {
             self.undo.push(self.state.clone());
         }
+        self.deleting = None;
         self.grouping = group;
         self.redo.clear();
         let cursors = self
@@ -264,6 +267,72 @@ impl Buffer {
         // Selecting the replaced text first leaves each caret after its insertion.
         self.apply(&edits, group);
         self.collapse_to_end();
+    }
+
+    pub fn delete_ranges(&mut self, ranges: Vec<Range<usize>>, direction: Option<bool>) {
+        let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+        for r in ranges.into_iter().filter(|r| !r.is_empty()) {
+            if let Some((last, _)) = edits.last_mut()
+                && last.end >= r.start
+            {
+                last.end = last.end.max(r.end);
+            } else {
+                edits.push((r, String::new()));
+            }
+        }
+        if edits.is_empty() {
+            return;
+        }
+        self.grouping &= self.deleting == direction
+            && self
+                .last_typed
+                .is_some_and(|t| t.elapsed() <= UNDO_GROUP_PAUSE);
+        self.deleting = None;
+        self.apply(&edits, direction.is_some());
+        self.deleting = direction;
+        self.last_typed = Some(Instant::now());
+    }
+
+    pub fn type_code(&mut self, s: &str) {
+        let close = match s {
+            "(" => ")",
+            "[" => "]",
+            "{" => "}",
+            "\"" | "'" | "`" => s,
+            _ => "",
+        };
+        if close.is_empty() && !matches!(s, ")" | "]" | "}") {
+            return self.type_text(s);
+        }
+        let mut edits = Vec::new();
+        let mut cursors = Vec::new();
+        let mut delta = 0;
+        for (a, h) in self.cursors() {
+            let r = a.min(h)..a.max(h);
+            let next = self.text().get_char(r.end);
+            let quote = close == s;
+            if r.is_empty() && (quote || close.is_empty()) && next.is_some_and(|c| s.starts_with(c))
+            {
+                cursors.push((h + delta + 1, h + delta + 1));
+                continue;
+            }
+            if close.is_empty()
+                || (r.is_empty()
+                    && (next.is_some_and(|c| !c.is_whitespace() && !";:.,=)}]>".contains(c))
+                        || (quote
+                            && h > 0
+                            && (self.text().char(h - 1).is_alphanumeric()
+                                || self.text().char(h - 1) == '\\'))))
+            {
+                return self.type_text(s);
+            }
+            let value = format!("{s}{}{close}", self.text().slice(r.clone()));
+            edits.push((r, value));
+            cursors.push((a + delta + 1, h + delta + 1));
+            delta += 2;
+        }
+        self.apply(&edits, false);
+        self.select_cursors(cursors);
     }
 
     /// Keyboard input: consecutive letters of a word share one undo step.
@@ -490,13 +559,11 @@ impl Buffer {
         let pos = pos.min(rope.len_chars());
         let line = rope.char_to_line(pos);
         let start = rope.line_to_char(line);
-        let content_len = rope
-            .line(line)
-            .to_string()
-            .trim_end_matches(LINE_BREAKS)
-            .chars()
-            .count();
-        (start, start + content_len)
+        let mut end = start + rope.line(line).len_chars();
+        while end > start && LINE_BREAKS.contains(&rope.char(end - 1)) {
+            end -= 1;
+        }
+        (start, end)
     }
 
     #[must_use]
@@ -661,5 +728,36 @@ mod tests {
         assert_eq!(b.text().to_string(), "");
         assert!(!b.undo());
         assert!(!b.redo());
+    }
+}
+
+#[cfg(test)]
+mod code_edits {
+    use super::*;
+    #[test]
+    fn pairs_and_delete_history() {
+        let mut b = Buffer::new("abc");
+        b.select_one(0..3);
+        b.type_code("(");
+        assert_eq!(b.text().to_string(), "(abc)");
+        b.select_one(4..4);
+        b.type_code(")");
+        assert_eq!(b.cursors(), [(5, 5)]);
+        b.delete_ranges(Vec::from([4..5]), Some(false));
+        b.delete_ranges(Vec::from([3..4]), Some(false));
+        assert_eq!(b.text().to_string(), "(ab");
+        assert!(b.undo());
+        assert_eq!(b.cursors(), [(5, 5)]);
+        assert_eq!(b.text().to_string(), "(abc)");
+    }
+    #[test]
+    fn edit_beyond_draw_limit() {
+        let original = "a".repeat(1 << 20);
+        let mut b = Buffer::new(&original);
+        b.select_one(900000..900001);
+        b.type_code("x");
+        let mut expected = original.into_bytes();
+        expected[900000] = b'x';
+        assert_eq!(b.encode(&b.state), expected);
     }
 }

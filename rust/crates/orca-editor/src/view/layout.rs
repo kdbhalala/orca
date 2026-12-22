@@ -150,7 +150,8 @@ impl Editor {
                 break;
             }
             let start = rope.line_to_byte(row);
-            let text = b.line_content(row);
+            let (lo, hi) = b.line_bounds(row);
+            let text = rope.slice(lo..hi.min(lo + 10_000)).to_string();
             let runs = self.colored_runs(start..start + text.len(), &theme);
             let line = window
                 .text_system()

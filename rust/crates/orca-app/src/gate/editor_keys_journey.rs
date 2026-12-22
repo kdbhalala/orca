@@ -144,6 +144,18 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
         "Home toggle: {indented:?}, {column_0:?}, typed from {start:?}"
     );
 
+    gate.press_spec(key("cmd-a", "ctrl-a"), cx)?;
+    gate.type_text("x", cx).await?;
+    gate.type_text("{", cx).await?;
+    expect_end(&editor, "x{}", "pair", cx)?;
+    gate.press_spec("enter", cx)?;
+    let doc = text(&editor, cx);
+    anyhow::ensure!(
+        doc.starts_with("x{\n")
+            && doc.ends_with('}')
+            && !doc[3..doc.len() - 1].is_empty()
+            && doc[3..doc.len() - 1].trim().is_empty()
+    );
     // Leave the file as the rest of the journey expects it.
     gate.press_spec(key("cmd-a", "ctrl-a"), cx)?;
     let undo = key("cmd-z", "ctrl-z");
