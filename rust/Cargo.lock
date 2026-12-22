@@ -5971,6 +5971,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-workbench"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "orca-core",
+ "orca-keymap",
+ "orca-state",
+ "orca-terminal-view",
+ "orca-theme",
+ "orca-ui",
+ "serde_json",
+]
+
+[[package]]
 name = "orca-wsl"
 version = "0.1.0"
 dependencies = [

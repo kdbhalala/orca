@@ -1,0 +1,230 @@
+//! Full Orca workbench shell (T74 slice 1):
+//! header + app rail + virtualized left sidebar + tab groups + status bar.
+
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
+    Render, SharedString, Styled as _, Window, div, px,
+};
+use orca_terminal_view::SplitTerminalView;
+use orca_ui::platform::traffic_light_pad;
+use orca_ui::primitives::{Button, ButtonSize};
+use orca_ui::{LucideIcon, OrcaTheme};
+
+use crate::app_rail::{ActiveRailItem, AppRailConfig, AppRailView};
+use crate::data_source::WorkspaceDataSource;
+use crate::sidebar::LeftSidebarView;
+use crate::sidebar_state::SidebarModel;
+use crate::status_bar::{StatusBarState, StatusBarView, UpdateStatus};
+use crate::tab_bar::TabGroupTreeView;
+use crate::tab_groups::TabGroupLayout;
+
+/// Top-level workbench shell composing slice 1 components.
+pub struct WorkbenchShell {
+    pub sidebar_model: Entity<SidebarModel>,
+    pub rail: Entity<AppRailView>,
+    pub sidebar: Entity<LeftSidebarView>,
+    pub tab_groups: Entity<TabGroupTreeView>,
+    pub status_bar: Entity<StatusBarView>,
+    sidebar_open: bool,
+    zoom_factor: f32,
+}
+
+impl WorkbenchShell {
+    #[must_use]
+    pub fn new(
+        source: &dyn WorkspaceDataSource,
+        tab_layout: TabGroupLayout,
+        rail_config: AppRailConfig,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let sidebar_model = cx.new(|cx| SidebarModel::from_source(source, cx));
+        let initial_status = status_from_model(sidebar_model.read(cx), cx);
+        let status_bar = cx.new(|_| StatusBarView::new(initial_status));
+
+        let model_for_select = sidebar_model.clone();
+        let status_for_select = status_bar.clone();
+        let on_select = Rc::new(move |ws_id: SharedString, _w: &mut Window, cx: &mut App| {
+            let next_status = model_for_select.update(cx, |model, cx| {
+                model.select_workspace(ws_id, cx);
+                status_from_model(model, cx)
+            });
+            status_for_select.update(cx, |sb, cx| sb.set_state(next_status, cx));
+        });
+
+        let sidebar = cx.new(|cx| LeftSidebarView::new(sidebar_model.clone(), Some(on_select), cx));
+        let rail = cx.new(|_| AppRailView::new(rail_config, None));
+        let tab_groups = cx.new(|_| TabGroupTreeView::new(tab_layout));
+
+        Self {
+            sidebar_model,
+            rail,
+            sidebar,
+            tab_groups,
+            status_bar,
+            sidebar_open: true,
+            zoom_factor: 1.0,
+        }
+    }
+
+    pub fn attach_terminal_split(
+        &mut self,
+        group_id: u64,
+        split: Entity<SplitTerminalView>,
+        cx: &mut Context<Self>,
+    ) {
+        self.tab_groups.update(cx, |tg, cx| {
+            tg.attach_terminal_view(group_id, split);
+            cx.notify();
+        });
+    }
+
+    pub fn set_sidebar_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.sidebar_open = open;
+        self.rail.update(cx, |r, cx| r.set_list_visible(open, cx));
+        cx.notify();
+    }
+
+    pub fn set_active_rail_item(&mut self, item: ActiveRailItem, cx: &mut Context<Self>) {
+        self.rail.update(cx, |r, cx| r.set_active(item, cx));
+    }
+
+    pub fn set_update_status(&mut self, status: UpdateStatus, cx: &mut Context<Self>) {
+        self.status_bar.update(cx, |sb, cx| {
+            sb.state.update_status = status;
+            cx.notify();
+        });
+    }
+
+    fn render_header(&self, theme: &OrcaTheme) -> AnyElement {
+        let sp = theme.spacing();
+        let tl_pad = traffic_light_pad(self.zoom_factor);
+
+        let header = div()
+            .flex()
+            .w_full()
+            .h(px(sp.app_header_height))
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .bg(theme.shell_frame())
+            .px(px(8.0))
+            .gap(px(8.0));
+
+        let mut left = div().flex().items_center().gap(px(8.0));
+        if tl_pad > 0.0 {
+            left = left.child(div().w(px(tl_pad)).h_full().flex_shrink_0());
+        }
+        left = left
+            .child(
+                Button::icon("wb-toggle-sidebar", LucideIcon::PanelLeft)
+                    .size(ButtonSize::IconSm)
+                    .build(theme),
+            )
+            .child(
+                div()
+                    .text_size(px(theme.styleguide.sidebar_row_font_px))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.worktree_sidebar_foreground())
+                    .child("Orca"),
+            );
+
+        let theme_icon = if theme.is_dark() {
+            LucideIcon::Sun
+        } else {
+            LucideIcon::Moon
+        };
+
+        let right = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                Button::icon("wb-search", LucideIcon::Search)
+                    .size(ButtonSize::IconSm)
+                    .build(theme),
+            )
+            .child(
+                Button::icon("wb-theme", theme_icon)
+                    .size(ButtonSize::IconSm)
+                    .build(theme),
+            );
+
+        header.child(left).child(right).into_any_element()
+    }
+}
+
+impl Render for WorkbenchShell {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = OrcaTheme::from_app(cx);
+        let sp = theme.spacing();
+
+        let mut body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(self.rail.clone());
+
+        if self.sidebar_open {
+            body = body.child(self.sidebar.clone());
+        }
+
+        let card = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .rounded(px(theme.radii().shell_card))
+            .border_1()
+            .border_color(theme.sidebar_border())
+            .overflow_hidden()
+            .bg(theme.background())
+            .child(self.tab_groups.clone());
+
+        let center = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .pr(px(sp.shell_card_inset))
+            .pb(px(sp.shell_card_inset))
+            .pl(if self.sidebar_open {
+                px(0.0)
+            } else {
+                px(sp.shell_card_inset)
+            })
+            .child(card);
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.shell_frame())
+            .text_color(theme.foreground())
+            .child(self.render_header(&theme))
+            .child(body.child(center))
+            .child(self.status_bar.clone())
+    }
+}
+
+fn status_from_model(model: &SidebarModel, cx: &App) -> StatusBarState {
+    let running_agents = model.running_agent_count();
+    match model.active_workspace_record(cx) {
+        Some(ws) => StatusBarState {
+            host_kind: ws.host_kind,
+            host_label: ws.host_kind.display_label().into(),
+            is_folder_workspace: ws.kind.is_folder(),
+            branch: ws.branch,
+            git_summary: ws.git_summary,
+            running_agents,
+            background_tasks: 1,
+            update_status: UpdateStatus::UpToDate,
+        },
+        None => StatusBarState {
+            running_agents,
+            ..StatusBarState::default()
+        },
+    }
+}

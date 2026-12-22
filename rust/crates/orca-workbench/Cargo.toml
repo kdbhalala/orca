@@ -1,0 +1,38 @@
+[package]
+name = "orca-workbench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+headless-render = ["orca-ui/headless-render", "orca-terminal-view/headless-render", "gpui/test-support"]
+
+[dependencies]
+# Same Zed commit as orca-ui, orca-terminal-view, and orca-app so gpui types unify across crates.
+gpui = { git = "https://github.com/zed-industries/zed", rev = "6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610", default-features = false, features = ["font-kit"] }
+orca-core = { path = "../orca-core" }
+orca-keymap = { path = "../orca-keymap" }
+orca-state = { path = "../orca-state" }
+orca-terminal-view = { path = "../orca-terminal-view" }
+orca-theme = { path = "../orca-theme" }
+orca-ui = { path = "../orca-ui" }
+serde_json.workspace = true
+
+[[example]]
+name = "bench_workbench"
+required-features = ["headless-render"]
+
+[[example]]
+name = "shot_workbench"
+required-features = ["headless-render"]
+
+[dev-dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610", default-features = false, features = ["font-kit", "test-support", "runtime_shaders"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610", default-features = false, features = ["wayland", "x11"] }
+
+[lints]
+workspace = true
