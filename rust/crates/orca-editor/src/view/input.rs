@@ -1,32 +1,252 @@
+//! Keys (Monaco's defaults) and the platform text input.
+
 use super::*;
+use orca_ui::buffer::Indent;
+
+/// Marks a clipboard entry made from whole lines.
+const LINES: &str = "orca-line";
+
+#[derive(Clone, Copy)]
+enum Motion {
+    Char(bool),
+    Word(bool),
+    /// Start or end of the visual row.
+    Row(bool),
+    /// Down by this many visual rows (negative: up).
+    Rows(isize),
+    Document(bool),
+}
+
+fn comment_tokens(ext: &str) -> Option<(&'static str, &'static str)> {
+    Some(match ext {
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "json" | "jsonc" | "c" | "h"
+        | "cc" | "cpp" | "hpp" | "java" | "go" | "swift" | "kt" | "scss" | "less" | "dart"
+        | "proto" | "php" => ("//", ""),
+        "py" | "sh" | "bash" | "zsh" | "toml" | "yaml" | "yml" | "rb" => ("#", ""),
+        "sql" | "lua" => ("--", ""),
+        "css" => ("/*", "*/"),
+        "html" | "htm" | "md" | "xml" | "svg" | "vue" => ("<!--", "-->"),
+        _ => return None,
+    })
+}
+
 impl Editor {
-    fn insert(&mut self, range: Option<Range<usize>>, s: &str, mark: bool, cx: &mut Context<Self>) {
-        let Some(b) = &mut self.buffer else { return };
-        if let Some(r) = range.or(self.marked.take()) {
-            let rope = b.text();
-            if r.end > rope.len_utf16_cu() || r.start > r.end {
-                return;
-            }
-            b.select(
-                std::iter::once(rope.utf16_cu_to_char(r.start)..rope.utf16_cu_to_char(r.end))
-                    .collect(),
-            );
-        }
-        let start = b.text().char_to_utf16_cu(b.state.selections[0].start);
-        b.insert(s, !s.contains('\n'));
-        self.anchor = None;
-        if mark {
-            self.marked = Some(start..b.text().char_to_utf16_cu(b.state.selections[0].end))
-        }
-        if self.wrap && self.wrapped.item_count() == b.text().len_lines() {
-            self.wrapped.scroll_to_reveal_item(rope_line(b));
-        }
-        self.scroll.scroll_to_item(
-            b.text().char_to_line(b.state.selections[0].end),
-            ScrollStrategy::Nearest,
-        );
-        self.changed(cx)
+    /// After any change to the text.
+    pub(super) fn edited(&mut self, cx: &mut Context<Self>) {
+        self.goal.clear();
+        self.reveal_caret();
+        self.changed(cx);
     }
+
+    pub(super) fn reveal_caret(&mut self) {
+        if let Some(b) = &self.buffer {
+            self.reveal = Some((b.cursors()[0].1, false));
+        }
+    }
+
+    fn indent(&self) -> Indent {
+        self.indent.unwrap_or(Indent {
+            tabs: false,
+            width: 2,
+        })
+    }
+
+    /// Where `motion` takes a caret at `pos`; `goal` is the column vertical moves aim for.
+    fn target(
+        &self,
+        pos: usize,
+        motion: Motion,
+        goal: &mut Option<Pixels>,
+        w: &mut Window,
+        cx: &App,
+    ) -> usize {
+        let Some(b) = &self.buffer else { return pos };
+        let rope = b.text();
+        match motion {
+            Motion::Char(right) => b.step(pos, right),
+            Motion::Word(right) => b.step_word(pos, right),
+            Motion::Document(end) => {
+                if end {
+                    rope.len_chars()
+                } else {
+                    0
+                }
+            }
+            Motion::Row(end) => {
+                let line = rope.char_to_line(pos);
+                let Some((layout, base)) = self.shape(line, |n, _| n == 1, w, cx) else {
+                    return pos;
+                };
+                let byte = rope.char_to_byte(pos) - base;
+                let Some((start, stop)) = layout.visual_row_bounds_for_byte(byte) else {
+                    return pos;
+                };
+                if end {
+                    return rope.byte_to_char(base + stop);
+                }
+                let row_start = rope.byte_to_char(base + start);
+                if start > 0 {
+                    return row_start;
+                }
+                // Home toggles between the first non-blank and column 0.
+                let blanks = b
+                    .line_content(line)
+                    .chars()
+                    .take_while(|c| *c == ' ' || *c == '\t')
+                    .count();
+                if pos == row_start + blanks {
+                    row_start
+                } else {
+                    row_start + blanks
+                }
+            }
+            Motion::Rows(n) => {
+                let line = rope.char_to_line(pos);
+                let span = n.unsigned_abs();
+                let first = line.saturating_sub(span);
+                let count = line - first + span + 1;
+                let Some((layout, base)) = self.shape(first, |l, _| l == count, w, cx) else {
+                    return pos;
+                };
+                let mut byte = rope.char_to_byte(pos) - base;
+                for _ in 0..span {
+                    let Some((next, x)) = layout.visual_move_vertical(byte, n > 0, *goal) else {
+                        break;
+                    };
+                    byte = next;
+                    *goal = Some(x);
+                }
+                rope.byte_to_char((base + byte).min(rope.len_bytes()))
+            }
+        }
+    }
+
+    fn move_carets(&mut self, motion: Motion, extend: bool, w: &mut Window, cx: &App) {
+        let Some(b) = &self.buffer else { return };
+        let cursors = b.cursors();
+        let vertical = matches!(motion, Motion::Rows(_));
+        let mut goals = std::mem::take(&mut self.goal);
+        goals.resize(cursors.len(), None);
+        if !vertical {
+            goals.fill(None);
+        }
+        let moved: Vec<(usize, usize)> = cursors
+            .iter()
+            .zip(&mut goals)
+            .map(|(&(anchor, head), goal)| {
+                let (low, high) = (anchor.min(head), anchor.max(head));
+                // Without Shift, a selection collapses toward the direction of travel.
+                let to = match motion {
+                    Motion::Char(right) if !extend && low != high => {
+                        if right {
+                            high
+                        } else {
+                            low
+                        }
+                    }
+                    Motion::Rows(n) if !extend && low != high => {
+                        self.target(if n > 0 { high } else { low }, motion, goal, w, cx)
+                    }
+                    _ => self.target(head, motion, goal, w, cx),
+                };
+                (if extend { anchor } else { to }, to)
+            })
+            .collect();
+        if let Some(b) = &mut self.buffer {
+            b.select_cursors(moved);
+        }
+        self.goal = goals;
+        self.reveal_caret();
+    }
+
+    /// Deletes each selection, or from each caret to where `motion` goes.
+    fn delete(&mut self, motion: Motion, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = &self.buffer else { return };
+        let ranges: Vec<Range<usize>> = b
+            .state
+            .selections
+            .iter()
+            .map(|r| {
+                if !r.is_empty() {
+                    return r.clone();
+                }
+                let caret = r.end;
+                let mut to = match motion {
+                    Motion::Word(right) => b.word_delete_target(caret, right),
+                    _ => self.target(caret, motion, &mut None, w, cx),
+                };
+                // At the row edge already: take the line break.
+                if let Motion::Row(end) = motion
+                    && (to == caret || (!end && to > caret))
+                {
+                    to = b.step(caret, end);
+                }
+                caret.min(to)..caret.max(to)
+            })
+            .collect();
+        let Some(b) = &mut self.buffer else { return };
+        b.select(ranges);
+        b.insert("", false);
+        self.edited(cx);
+    }
+
+    fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        let Some(b) = &mut self.buffer else { return };
+        let lines = b.state.selections.iter().all(Range::is_empty);
+        let item = if lines {
+            ClipboardItem::new_string_with_metadata(b.copied_lines(), LINES.into())
+        } else {
+            let text: Vec<String> = b
+                .state
+                .selections
+                .iter()
+                .filter(|r| !r.is_empty())
+                .map(|r| b.text().slice(r.clone()).to_string())
+                .collect();
+            ClipboardItem::new_string(text.join("\n"))
+        };
+        cx.write_to_clipboard(item);
+        if cut {
+            if lines {
+                b.delete_lines();
+            } else {
+                b.insert("", false);
+            }
+            self.edited(cx);
+        }
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let (Some(text), Some(b)) = (item.text(), &mut self.buffer) else {
+            return;
+        };
+        if item.metadata().is_some_and(|m| m == LINES) {
+            b.paste_lines(&text);
+        } else {
+            // One line per caret when the counts match, as Monaco spreads them.
+            let parts: Vec<&str> = text.lines().collect();
+            let carets = b.state.selections.len();
+            if carets > 1 && parts.len() == carets {
+                b.insert_each(&parts, false);
+            } else {
+                b.insert(&text, false);
+            }
+        }
+        self.edited(cx);
+    }
+
+    /// Runs a buffer edit and follows the caret.
+    fn edit(&mut self, cx: &mut Context<Self>, run: impl FnOnce(&mut Buffer)) {
+        if let Some(b) = &mut self.buffer {
+            run(b);
+            self.marked = None;
+            self.edited(cx);
+        }
+    }
+
     pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
@@ -35,199 +255,138 @@ impl Editor {
         } else {
             m.control
         };
-        // Keys bubbling out of a find field must not edit the document.
+        // Keys bubbling out of a bar field must not edit the document.
         if !self.focus.is_focused(w)
             && !matches!((cmd, key), (true, "f" | "s") | (_, "escape" | "tab"))
         {
             return;
         }
-        let Some(b) = &mut self.buffer else { return };
-        match (cmd, key) {
-            (true, "f") => {
-                self.find = Some(false);
-                self.ensure_find_fields(cx);
-                if let Some(f) = &self.find_field {
-                    orca_ui::text_field::focus_field(f, w, cx);
-                }
-            }
-            (true, "s") => self.save(false, cx),
-            (_, "escape") => {
-                self.close_find(Some(w), cx);
-                self.closing = false;
-            }
-            (true, "v") => {
-                if let Some(s) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    self.insert(None, &s, false, cx)
-                }
-            }
-            (_, "tab") if self.find.is_some() => {
-                let next = !self.find.unwrap_or(false);
-                self.find = Some(next);
-                let target = if next {
-                    &self.replace_field
-                } else {
-                    &self.find_field
-                };
-                if let Some(f) = target {
-                    orca_ui::text_field::focus_field(f, w, cx);
-                }
-            }
-            (true, "a") => b.select(std::iter::once(0..b.text().len_chars()).collect()),
-            (true, "z") => {
-                if m.shift {
-                    b.redo();
-                } else {
-                    b.undo();
-                }
-                self.changed(cx)
-            }
-            (true, "c" | "x") => {
-                let s = b
-                    .state
-                    .selections
-                    .iter()
-                    .map(|r| b.text().slice(r.clone()).to_string())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                cx.write_to_clipboard(ClipboardItem::new_string(s));
-                if key == "x" {
-                    self.insert(None, "", false, cx)
-                }
-            }
-            (true, "up" | "down" | "home" | "end")
-                if (cfg!(target_os = "macos") && matches!(key, "up" | "down"))
-                    || (!cfg!(target_os = "macos") && matches!(key, "home" | "end")) =>
-            {
-                let to_start = matches!(key, "up" | "home");
-                let target = if to_start { 0 } else { b.text().len_chars() };
-                let range = if m.shift {
-                    let anchor = self.anchor.unwrap_or_else(|| {
-                        if to_start {
-                            b.state.selections[0].end
-                        } else {
-                            b.state.selections[0].start
-                        }
-                    });
-                    self.anchor = Some(anchor);
-                    anchor.min(target)..anchor.max(target)
-                } else {
-                    self.anchor = None;
-                    target..target
-                };
-                b.select(std::iter::once(range).collect());
-                if self.wrap {
-                    self.wrapped.scroll_to_reveal_item(rope_line(b));
-                }
-                self.scroll
-                    .scroll_to_item(rope_line(b), ScrollStrategy::Nearest);
-            }
-            (false, "home" | "end") => {
-                let rope = b.text();
-                let mut ranges = Vec::new();
-                for r in &b.state.selections {
-                    let a = self
-                        .anchor
-                        .filter(|a| m.shift && (*a == r.start || *a == r.end))
-                        .unwrap_or(if key == "end" { r.end } else { r.start });
-                    let p = if a == r.end { r.start } else { r.end };
-                    let line = rope.char_to_line(p);
-                    let line_start = rope.line_to_char(line);
-                    let next = if key == "home" {
-                        line_start
-                    } else {
-                        line_start
-                            + rope
-                                .line(line)
-                                .to_string()
-                                .trim_end_matches(['\r', '\n'])
-                                .chars()
-                                .count()
-                    };
-                    if m.shift {
-                        ranges.push(a.min(next)..a.max(next));
-                        self.anchor = Some(a);
-                    } else {
-                        ranges.push(next..next);
-                    }
-                }
-                if !m.shift {
-                    self.anchor = None;
-                }
-                b.select(ranges);
-                if self.wrap {
-                    self.wrapped.scroll_to_reveal_item(rope_line(b));
-                }
-                self.scroll
-                    .scroll_to_item(rope_line(b), ScrollStrategy::Nearest);
-            }
-            (false, "enter") => self.insert(None, "\n", false, cx),
-            (false, "tab") => self.insert(None, "\t", false, cx),
-            (false, "left" | "right" | "up" | "down" | "backspace" | "delete") => {
-                let delete = matches!(key, "backspace" | "delete");
-                let right = matches!(key, "right" | "delete" | "down");
-                let rope = b.text();
-                let mut ranges = Vec::new();
-                for r in &b.state.selections {
-                    let a = self
-                        .anchor
-                        .filter(|a| m.shift && (*a == r.start || *a == r.end))
-                        .unwrap_or(if right { r.end } else { r.start });
-                    let p = if a == r.end { r.start } else { r.end };
-                    let next = if matches!(key, "up" | "down") {
-                        let l = rope.char_to_line(p);
-                        let col = p - rope.line_to_char(l);
-                        let line = if right {
-                            (l + 1).min(rope.len_lines() - 1)
-                        } else {
-                            l.saturating_sub(1)
-                        };
-                        rope.line_to_char(line)
-                            + col.min(
-                                rope.line(line)
-                                    .to_string()
-                                    .trim_end_matches(['\r', '\n'])
-                                    .chars()
-                                    .count(),
-                            )
-                    } else if !r.is_empty() && !m.shift {
-                        a
-                    } else {
-                        b.step(p, right)
-                    };
-                    if delete && !r.is_empty() {
-                        ranges.push(r.clone())
-                    } else if m.shift || delete {
-                        ranges.push(a.min(next)..a.max(next))
-                    } else {
-                        ranges.push(next..next)
-                    }
-                    if m.shift {
-                        self.anchor = Some(a)
-                    }
-                }
-                if !m.shift {
-                    self.anchor = None
-                }
-                b.select(ranges);
-                if self.wrap {
-                    self.wrapped.scroll_to_reveal_item(rope_line(b));
-                }
-                self.scroll
-                    .scroll_to_item(rope_line(b), ScrollStrategy::Nearest);
-                if delete {
-                    b.insert("", false);
-                    self.changed(cx)
-                }
-            }
-            _ => return,
+        if self.buffer.is_none() {
+            return;
+        }
+        if !self.command(cmd, key, m, w, cx) && !self.motion(cmd, key, m, w, cx) {
+            return;
         }
         cx.stop_propagation();
         cx.notify()
     }
+
+    fn command(
+        &mut self,
+        cmd: bool,
+        key: &str,
+        m: Modifiers,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let indent = self.indent();
+        match (cmd, key) {
+            (true, "f") => self.open_find(false, w, cx),
+            (true, "s") => self.save(false, cx),
+            (_, "escape") => {
+                if self.find.is_some() || self.goto_field.is_some() {
+                    self.close_find(Some(w), cx);
+                } else if let Some(b) = &mut self.buffer {
+                    let (anchor, head) = b.cursors()[0];
+                    let keep = if b.state.selections.len() > 1 {
+                        (anchor, head)
+                    } else {
+                        (head, head)
+                    };
+                    b.select_cursors(vec![keep]);
+                }
+                self.closing = false;
+            }
+            (_, "tab") if self.find.is_some() && !self.focus.is_focused(w) => {
+                self.open_find(!self.find.unwrap_or(false), w, cx);
+            }
+            (_, "tab") if self.goto_field.is_some() => {}
+            (false, "tab") if m.shift => self.edit(cx, |b| b.outdent_lines(indent)),
+            (false, "tab") => self.edit(cx, |b| b.tab(indent)),
+            (false, "enter") => self.edit(cx, Buffer::newline_keeping_indent),
+            (true, "v") => self.paste(cx),
+            (true, "c") => self.copy(false, cx),
+            (true, "x") => self.copy(true, cx),
+            (true, "a") => {
+                if let Some(b) = &mut self.buffer {
+                    b.select(std::iter::once(0..b.text().len_chars()).collect());
+                }
+            }
+            (true, "z") if m.shift => self.edit(cx, |b| {
+                b.redo();
+            }),
+            (true, "z") => self.edit(cx, |b| {
+                b.undo();
+            }),
+            (true, "y") if !cfg!(target_os = "macos") => self.edit(cx, |b| {
+                b.redo();
+            }),
+            (true, "d") if !m.shift && !m.alt => self.add_next_occurrence(cx),
+            (true, "k") if m.shift => self.edit(cx, Buffer::delete_lines),
+            (true, "/") => {
+                if let Some((open, close)) = comment_tokens(&self.ext) {
+                    self.edit(cx, |b| b.toggle_comment(open, close));
+                }
+            }
+            (_, "g") if m.control && !m.shift && !m.alt => self.open_go_to_line(w, cx),
+            (false, "up" | "down") if m.alt && !m.control => {
+                let down = key == "down";
+                if m.shift {
+                    self.edit(cx, |b| b.copy_lines(down));
+                } else {
+                    self.edit(cx, |b| b.move_lines(down));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn motion(
+        &mut self,
+        cmd: bool,
+        key: &str,
+        m: Modifiers,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mac = cfg!(target_os = "macos");
+        let word = if mac { m.alt } else { m.control };
+        let line = mac && m.platform;
+        let forward = matches!(key, "right" | "down" | "end" | "pagedown" | "delete");
+        // The last row drawn stays on screen after a page move.
+        let page = (self.view.area.size.height / self.view.line_height) as isize - 1;
+        let motion = match key {
+            "left" | "right" if line => Motion::Row(forward),
+            "left" | "right" if word => Motion::Word(forward),
+            "left" | "right" => Motion::Char(forward),
+            "up" | "down" if line => Motion::Document(forward),
+            "up" | "down" => Motion::Rows(if forward { 1 } else { -1 }),
+            "pageup" | "pagedown" => {
+                let rows = if forward { page } else { -page }.clamp(-500, 500);
+                self.view.top_px += self.view.line_height * rows as f32;
+                Motion::Rows(rows)
+            }
+            "home" | "end" if cmd && !mac => Motion::Document(forward),
+            "home" | "end" => Motion::Row(forward),
+            "backspace" | "delete" => {
+                let by = if line {
+                    Motion::Row(forward)
+                } else if word {
+                    Motion::Word(forward)
+                } else {
+                    Motion::Char(forward)
+                };
+                self.delete(by, w, cx);
+                return true;
+            }
+            _ => return false,
+        };
+        self.move_carets(motion, m.shift, w, cx);
+        true
+    }
 }
-fn rope_line(b: &Buffer) -> usize {
-    b.text().char_to_line(b.state.selections[0].end)
-}
+
 impl EntityInputHandler for Editor {
     fn text_for_range(
         &mut self,
@@ -242,6 +401,7 @@ impl EntityInputHandler for Editor {
         *adjust = Some(t.char_to_utf16_cu(a)..t.char_to_utf16_cu(z));
         Some(t.get_slice(a..z)?.to_string())
     }
+
     fn selected_text_range(
         &mut self,
         _: bool,
@@ -249,18 +409,26 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         let b = self.buffer.as_ref()?;
-        let r = &b.state.selections[0];
+        let (anchor, head) = b.cursors()[0];
+        let at = |c| b.text().char_to_utf16_cu(c);
         Some(UTF16Selection {
-            range: b.text().char_to_utf16_cu(r.start)..b.text().char_to_utf16_cu(r.end),
-            reversed: false,
+            range: at(anchor.min(head))..at(anchor.max(head)),
+            reversed: head < anchor,
         })
     }
+
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         self.marked.clone()
     }
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.marked = None
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = &mut self.buffer {
+            b.end_compose();
+        }
+        self.marked = None;
+        cx.notify();
     }
+
     fn replace_text_in_range(
         &mut self,
         r: Option<Range<usize>>,
@@ -268,33 +436,95 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.insert(r, s, false, cx)
+        let Some(b) = &mut self.buffer else { return };
+        if b.composing() {
+            b.commit_compose(s);
+        } else {
+            if !select_utf16(b, r) {
+                return;
+            }
+            b.type_text(s);
+        }
+        self.marked = None;
+        self.edited(cx);
     }
+
     fn replace_and_mark_text_in_range(
         &mut self,
         r: Option<Range<usize>>,
         s: &str,
-        _: Option<Range<usize>>,
+        selected: Option<Range<usize>>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.insert(r, s, true, cx)
+        let Some(b) = &mut self.buffer else { return };
+        if s.is_empty() {
+            b.cancel_compose();
+            self.marked = None;
+            return self.edited(cx);
+        }
+        if !b.composing() && !select_utf16(b, r) {
+            return;
+        }
+        b.compose(s);
+        let rope = b.text();
+        let end = rope.char_to_utf16_cu(b.state.selections[0].end);
+        let start = end.saturating_sub(s.encode_utf16().count());
+        self.marked = Some(start..end);
+        // The IME may keep its caret inside the preedit text.
+        if let Some(sel) = selected
+            && b.state.selections.len() == 1
+        {
+            let at = |n: usize| rope.utf16_cu_to_char((start + n).min(end));
+            let inner = (at(sel.start), at(sel.end));
+            b.select_cursors(vec![inner]);
+        }
+        self.edited(cx);
     }
+
     fn bounds_for_range(
         &mut self,
-        _: Range<usize>,
-        b: Bounds<Pixels>,
+        r: Range<usize>,
+        element: Bounds<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        Some(b)
+        let (Some((layout, base)), Some(b)) = (&self.view.layout, &self.buffer) else {
+            return Some(element);
+        };
+        let rope = b.text();
+        let byte = |n: usize| {
+            let at = rope.char_to_byte(rope.utf16_cu_to_char(n.min(rope.len_utf16_cu())));
+            at.checked_sub(*base)
+        };
+        match (byte(r.start), byte(r.end)) {
+            (Some(start), Some(end)) => Some(layout.bounds_for_bytes(start..end.max(start))),
+            _ => Some(element),
+        }
     }
+
     fn character_index_for_point(
         &mut self,
-        _: Point<Pixels>,
+        point: Point<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        None
+        let at = self.char_at(point)?;
+        Some(self.buffer.as_ref()?.text().char_to_utf16_cu(at))
     }
+}
+
+/// Selects an IME-given range unless it already is the primary selection, which keeps
+/// the other carets. `false` when the range is not in the document.
+fn select_utf16(b: &mut Buffer, r: Option<Range<usize>>) -> bool {
+    let Some(r) = r else { return true };
+    let rope = b.text();
+    if r.end > rope.len_utf16_cu() || r.start > r.end {
+        return false;
+    }
+    let range = rope.utf16_cu_to_char(r.start)..rope.utf16_cu_to_char(r.end);
+    if range != b.state.selections[0] {
+        b.select(std::iter::once(range).collect());
+    }
+    true
 }

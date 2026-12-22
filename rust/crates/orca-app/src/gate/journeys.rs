@@ -712,6 +712,7 @@ async fn file_open_edit_save(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<(
         "Escape in Find did not return focus to the text"
     );
     gate.press_spec("backspace", cx)?;
+    editor_keys::run(gate, cx).await?;
     gate.press_spec(
         if cfg!(target_os = "macos") {
             "cmd-s"
@@ -957,6 +958,8 @@ use workspace_journeys::{
 };
 #[path = "checks_journey.rs"]
 mod checks;
+#[path = "editor_keys_journey.rs"]
+mod editor_keys;
 #[path = "restart.rs"]
 mod restart;
 #[path = "settings_journey.rs"]

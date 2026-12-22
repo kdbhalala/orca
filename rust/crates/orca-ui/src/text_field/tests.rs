@@ -197,8 +197,7 @@ fn typing_through_input_handler_groups_word_and_breaks_on_move_paste_or_pause() 
 
                     // A typing pause starts a new undo group.
                     f.replace_text_in_range(None, "1", window, cx);
-                    f.last_edit_at =
-                        Some(Instant::now() - UNDO_GROUP_PAUSE - Duration::from_millis(10));
+                    f.buffer.expire_typing_pause();
                     f.replace_text_in_range(None, "2", window, cx);
                     assert_eq!(f.value(), "hello12");
                     f.undo(cx);

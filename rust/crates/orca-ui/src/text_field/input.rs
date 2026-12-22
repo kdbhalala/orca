@@ -1,7 +1,6 @@
 //! Keyboard, mouse, scroll, and IME (`EntityInputHandler`) handling for `TextField`.
 
 use std::ops::Range;
-use std::time::Instant;
 
 use gpui::{
     Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -9,7 +8,7 @@ use gpui::{
     UTF16Selection, Window, px,
 };
 
-use super::{TextField, TextFieldEvent, UNDO_GROUP_PAUSE};
+use super::{TextField, TextFieldEvent};
 
 impl TextField {
     pub(super) fn move_caret(&mut self, target: usize, extend: bool, cx: &mut Context<Self>) {
@@ -18,7 +17,6 @@ impl TextField {
     }
 
     fn move_caret_keep_col(&mut self, target: usize, extend: bool, cx: &mut Context<Self>) {
-        self.last_edit_at = None;
         let len = self.buffer.text().len_chars();
         let target = target.min(len);
         if extend {
@@ -60,7 +58,6 @@ impl TextField {
         let anchor = self.anchor.unwrap_or(self.buffer.state.selections[0].start);
         self.anchor = Some(anchor);
         self.preferred_x = None;
-        self.last_edit_at = None;
         self.buffer
             .select_one(anchor.min(char_idx)..anchor.max(char_idx));
         self.scroll_to_caret = true;
@@ -249,7 +246,7 @@ impl TextField {
             }
             "escape" => {
                 if self.marked.take().is_some() {
-                    self.preedit_before = None;
+                    self.buffer.end_compose();
                     cx.notify();
                     cx.stop_propagation();
                 } else {
@@ -287,9 +284,7 @@ impl TextField {
 
         if mark {
             if cleaned.is_empty() {
-                if let Some((before, _)) = self.preedit_before.take() {
-                    self.buffer.state = before;
-                }
+                self.buffer.cancel_compose();
                 self.marked = None;
                 self.anchor = None;
                 self.scroll_to_caret = true;
@@ -297,10 +292,10 @@ impl TextField {
                 cx.notify();
                 return;
             }
-            if self.preedit_before.is_none() {
-                self.preedit_before = Some((self.buffer.state.clone(), start_u16..end_u16));
+            if !self.buffer.composing() {
+                self.buffer.select_one(start_char..end_char);
             }
-            self.buffer.replace_no_undo(start_char..end_char, &cleaned);
+            self.buffer.compose(&cleaned);
             let marked_end_u16 = start_u16 + cleaned.encode_utf16().count();
             self.marked = Some(start_u16..marked_end_u16);
             if let Some(rel) = new_selected_range {
@@ -312,39 +307,17 @@ impl TextField {
                 self.buffer.select_one(sc..ec);
                 self.anchor = (sc != ec).then_some(sc);
             } else {
-                let r = self.buffer.text();
-                let ec = r.utf16_cu_to_char(marked_end_u16);
-                self.buffer.select_one(ec..ec);
                 self.anchor = None;
             }
         } else {
-            let now = Instant::now();
-            let breaks_group = cleaned.chars().any(char::is_whitespace);
-            let pause_expired = self
-                .last_edit_at
-                .is_some_and(|t| now.saturating_duration_since(t) > UNDO_GROUP_PAUSE);
-            let group = !breaks_group && !pause_expired && cleaned.chars().count() == 1;
-            if let Some((before, orig_range)) = self.preedit_before.take() {
-                self.buffer.state = before;
-                let r = self.buffer.text();
-                let len = r.len_utf16_cu();
-                let s = orig_range.start.min(len);
-                let e = orig_range.end.min(len).max(s);
-                let sc = r.utf16_cu_to_char(s);
-                let ec = r.utf16_cu_to_char(e);
-                self.buffer.select_one(sc..ec);
-                self.buffer.insert(&cleaned, false);
-                self.buffer.break_undo_group();
+            if self.buffer.composing() {
+                self.buffer.commit_compose(&cleaned);
             } else {
-                if !group {
-                    self.buffer.break_undo_group();
-                }
                 if (start_char..end_char) != self.buffer.state.selections[0] {
                     self.buffer.select_one(start_char..end_char);
                 }
-                self.buffer.insert(&cleaned, group);
+                self.buffer.type_text(&cleaned);
             }
-            self.last_edit_at = (!breaks_group).then_some(now);
             self.preferred_x = None;
             self.marked = None;
             self.anchor = None;
@@ -493,25 +466,7 @@ impl EntityInputHandler for TextField {
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.marked.take().is_some() {
-            if let Some((before, orig_range)) = self.preedit_before.take() {
-                let committed = self.buffer.text().to_string();
-                let sel = self.buffer.state.selections.clone();
-                let marked_text = {
-                    let r = self.buffer.text();
-                    let s = r.utf16_cu_to_char(orig_range.start.min(r.len_utf16_cu()));
-                    let e = sel[0].end.max(s).min(r.len_chars());
-                    r.slice(s..e).to_string()
-                };
-                self.buffer.state = before;
-                let r = self.buffer.text();
-                let len = r.len_utf16_cu();
-                let s = r.utf16_cu_to_char(orig_range.start.min(len));
-                let e = r.utf16_cu_to_char(orig_range.end.min(len).max(orig_range.start.min(len)));
-                self.buffer.select_one(s..e);
-                self.buffer.insert(&marked_text, false);
-                self.buffer.state.text = ropey::Rope::from_str(&committed);
-                self.buffer.state.selections = sel;
-            }
+            self.buffer.end_compose();
             cx.notify();
         }
     }
