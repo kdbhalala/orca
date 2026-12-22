@@ -627,6 +627,7 @@ impl Gate {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let markdown = ext == "md";
         let mut editor = None;
         let slot = &mut editor;
         let build = move |cx: &mut App| {
@@ -639,11 +640,11 @@ impl Gate {
         let editor = editor.ok_or_else(|| anyhow::anyhow!("No editor"))?;
         self.click_center(cx)?;
         self.frame(cx)?;
-        let (keys, cpu) = self.type_keys(cx).await?;
+        let (keys, cpu) = self.type_keys(markdown, cx).await?;
         println!("typing {keys:?}\ntyping_cpu {cpu}");
         cx.update(|cx| editor.update(cx, |e, cx| e.find_text("value".into(), cx)));
         self.frame(cx)?;
-        let (keys, cpu) = self.type_keys(cx).await?;
+        let (keys, cpu) = self.type_keys(markdown, cx).await?;
         println!("find {keys:?}\nfind_cpu {cpu}");
         self.pause(Duration::from_millis(250), cx).await;
         let before = cpu_seconds()?;
@@ -652,7 +653,11 @@ impl Gate {
         Ok(())
     }
 
-    async fn type_keys(&self, cx: &mut AsyncApp) -> anyhow::Result<(Vec<f64>, f64)> {
+    async fn type_keys(
+        &self,
+        markdown: bool,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<(Vec<f64>, f64)> {
         let key = Keystroke::parse("x")?;
         let key = Keystroke {
             key_char: Some("x".into()),
@@ -661,7 +666,8 @@ impl Gate {
         let before = cpu_seconds()?;
         let mut times = vec![];
         for _ in 0..100 {
-            self.pause(Duration::from_millis(8), cx).await;
+            self.pause(Duration::from_millis(if markdown { 60 } else { 8 }), cx)
+                .await;
             let start = Instant::now();
             AnyWindowHandle::from(self.window)
                 .update(cx, |_, w, cx| w.dispatch_keystroke(key.clone(), cx))?;

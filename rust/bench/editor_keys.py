@@ -26,7 +26,14 @@ def fixtures(folder: Path) -> dict[str, Path]:
     big.write_text(text[: 1 << 20])
     single = folder / "single.json"
     single.write_text('{"value":"' + "a" * ((1 << 20) - 12) + '"}')
-    return {"5000 lines": small, "1 MiB": big, "1 MiB single line": single}
+    markdown = folder / "inline.md"
+    # Each of 200 blocks has 22 list items and a three-line Rust fence.
+    markdown.write_text("".join(
+        "".join(f"- **Item {i}.{j}** with [link](https://example.org) and *emphasis*.\n" for j in range(22))
+        + f"~~~rust\nfn f_{i}() {{ let value = 42; }}\n~~~\n"
+        for i in range(200)
+    ))
+    return {"Markdown": markdown, "5000 lines": small, "1 MiB": big, "1 MiB single line": single}
 
 
 def run(binary: Path, file: Path) -> dict[str, float]:
