@@ -57,6 +57,10 @@ impl Target {
     }
 
     fn delete(&self, path: &str) -> Result<(), String> {
+        // A stale row must not remove a file that is no longer in conflict.
+        if self.git(&["ls-files", "-u", "-z", "--", path])?.is_empty() {
+            return Err("This path has no conflict. Refresh and try again.".into());
+        }
         if self.host.is_some() {
             catalog::runtime()?
                 .block_on(self.ssh(&format!("git --literal-pathspecs rm -f -- {}", quote(path))))?;
@@ -110,9 +114,9 @@ impl WorkbenchShell {
         work: impl FnOnce(&Target) -> Result<(), String> + Send + 'static,
     ) {
         let workspace = target.workspace.clone();
-        let job = cx.background_spawn(async move { work(&target) });
+        let job = cx.background_spawn(async move { (work(&target), target) });
         cx.spawn(async move |weak, cx| {
-            let result = job.await;
+            let (result, target) = job.await;
             let _ = weak.update(cx, |s, cx| {
                 if s.sidebar_model.read(cx).active_workspace_id.as_deref() != Some(&workspace) {
                     return;
@@ -120,7 +124,12 @@ impl WorkbenchShell {
                 match result {
                     // A step that stops on new conflicts exits non-zero; show the conflicts.
                     Err(e) if !e.contains("CONFLICT") => s.stage_error(e, cx),
-                    _ => s.right.update(cx, |r, cx| r.run(ScAction::Refresh, cx)),
+                    result => {
+                        if result.is_ok() {
+                            s.conflicts_resolved(&target, cx);
+                        }
+                        s.right.update(cx, |r, cx| r.run(ScAction::Refresh, cx))
+                    }
                 }
             });
         })

@@ -36,14 +36,26 @@ impl Editor {
         self.refresh_blocks();
         cx.notify()
     }
+    /// Drops resolved paths from the review; no paths means the whole operation ended.
+    pub fn conflicts_resolved(&mut self, paths: &[String], cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            self.review = None;
+        } else if let Some(review) = &mut self.review {
+            review.list.files.retain(|(p, _)| !paths.contains(p));
+        }
+        cx.notify()
+    }
     pub fn file_path(&self) -> Option<&Path> {
         self.storage.path()
     }
     pub fn save_for_stage(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.busy || self.conflict.is_some() {
+        if self.conflict.is_some() {
             return false;
         }
-        self.save(false, cx);
+        // A save already in flight is waited for, not refused.
+        if !self.busy {
+            self.save(false, cx);
+        }
         self.busy
     }
     pub fn saving(&self) -> bool {
@@ -99,14 +111,17 @@ impl Editor {
             .files
             .iter()
             .find(|(path, _)| *path == list.current)
-            .map_or("", |(_, kind)| kind);
+            .map(|(_, kind)| *kind);
         let mut bar = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(6.))
             .px(px(8.))
-            .child(format!("Unresolved conflict · {kind}"));
+            .child(match kind {
+                Some(kind) => format!("Unresolved conflict · {kind}"),
+                None => "Conflict resolved locally".to_owned(),
+            });
         if review.count > 0 {
             bar = bar.child(format!("Conflict {} of {}", review.index + 1, review.count));
             for (label, next) in [("Previous conflict", false), ("Next conflict", true)] {

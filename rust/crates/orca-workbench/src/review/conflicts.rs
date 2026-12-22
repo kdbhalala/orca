@@ -184,6 +184,25 @@ impl WorkbenchShell {
             cx.notify()
         })
     }
+    pub(super) fn conflicts_resolved(&self, target: &Target, cx: &mut Context<Self>) {
+        let paths = target
+            .paths
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect::<Vec<_>>();
+        let tabs = self.tab_groups.read(cx);
+        let editors = tabs
+            .layout
+            .groups
+            .values()
+            .flat_map(|g| &g.tabs)
+            .filter(|t| t.workspace_id.as_ref() == target.workspace)
+            .filter_map(|t| tabs.editors.get(&t.id).cloned())
+            .collect::<Vec<_>>();
+        for editor in editors {
+            editor.update(cx, |e, cx| e.conflicts_resolved(&paths, cx))
+        }
+    }
     pub(crate) fn request_stage(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
         let Some(target) = self.conflict_target(paths, cx) else {
             return;
@@ -261,6 +280,7 @@ impl WorkbenchShell {
                 match result {
                     Err(e) => s.stage_error(e, cx),
                     Ok(marked) if marked.is_empty() => {
+                        s.conflicts_resolved(&target, cx);
                         s.right.update(cx, |r, cx| r.run(ScAction::Refresh, cx))
                     }
                     Ok(marked) => {

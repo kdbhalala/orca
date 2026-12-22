@@ -65,7 +65,9 @@ pub struct RightSidebarView {
 impl RightSidebarView {
     pub(crate) fn open_conflict(&self, path: &str, w: &mut Window, cx: &mut gpui::App) {
         if let Some(shell) = w.root::<crate::WorkbenchShell>().flatten() {
-            shell.update(cx, |s, cx| s.review_conflict(path.to_owned(), cx))
+            // Deferred: the shell reads this panel, which may be mid-update.
+            let path = path.to_owned();
+            cx.defer(move |cx| shell.update(cx, |s, cx| s.review_conflict(path, cx)))
         }
     }
     pub(crate) fn stage(paths: Vec<String>, w: &mut Window, cx: &mut gpui::App) {
