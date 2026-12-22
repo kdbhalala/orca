@@ -139,7 +139,17 @@ pub fn quote_path(path: &str, shell: TargetShell) -> Option<String> {
             Some(out)
         }
         TargetShell::Posix if is_plain(path, "") => Some(path.to_owned()),
-        TargetShell::Posix => Some(format!("'{}'", path.replace('\'', "'\\''"))),
+        // fish reads `\\` and `\'` inside single quotes, so both go outside them.
+        TargetShell::Posix => Some(format!(
+            "'{}'",
+            path.chars()
+                .map(|c| match c {
+                    '\\' => r"'\\'".to_owned(),
+                    '\'' => r"'\''".to_owned(),
+                    c => c.to_string(),
+                })
+                .collect::<String>()
+        )),
     }
 }
 
@@ -283,6 +293,7 @@ mod tests {
         assert_eq!(posix("/a b'; rm -rf ~ #"), r#"'/a b'\''; rm -rf ~ #'"#);
         assert_eq!(posix("/x\n\x1b[201~'y"), r"$'/x\n\x1b[201~\'y'");
         assert_eq!(posix("$(id)"), "'$(id)'");
+        assert_eq!(posix(r"a\';id"), r"'a'\\''\'';id'");
         assert_eq!(
             quote_path(r"C:\a & calc", TargetShell::Windows).unwrap(),
             r#""C:\a & calc""#
