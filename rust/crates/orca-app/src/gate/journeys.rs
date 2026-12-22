@@ -287,6 +287,7 @@ pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::R
         "golden-workspace-terminals" => workspace_terminals(gate, cx).await,
         "golden-tab-bar-new-and-agent" => tab_bar_new_and_agent(gate, cx).await,
         "golden-worktree-remove-dirty" => worktree_remove_dirty(gate, cx).await,
+        "golden-agent-status" => agent_status(gate, cx).await,
         other => anyhow::bail!("Unknown journey: {other}"),
     }
 }
@@ -1051,5 +1052,215 @@ async fn worktree_remove_dirty(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result
         keep_file.exists() && std::fs::read_to_string(&keep_file)? == "keep me",
         "Removing folder workspace deleted files on disk!"
     );
+    Ok(())
+}
+
+async fn agent_status(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let base = std::env::current_dir()?;
+    let dir_a = base.join("ws-status-a");
+    let dir_b = base.join("ws-status-b");
+    let ctrl = base.join("stub-ctrl");
+    std::fs::create_dir_all(&dir_a)?;
+    std::fs::create_dir_all(&dir_b)?;
+    std::fs::create_dir_all(&ctrl)?;
+    let canon_a = dir_a.canonicalize()?;
+    let canon_b = dir_b.canonicalize()?;
+
+    for p in [&canon_a, &canon_b] {
+        gate.click("add-workspace", cx).await?;
+        gate.click("field-0", cx).await?;
+        gate.type_text(&p.display().to_string(), cx).await?;
+        gate.click("create", cx).await?;
+        let target_id = format!("local::{}", p.display());
+        gate.wait_for(
+            &format!("workspace {target_id} active"),
+            |cx| {
+                gate.window
+                    .update(cx, |shell, _, cx| {
+                        shell.dialog.is_none()
+                            && shell
+                                .sidebar_model
+                                .read(cx)
+                                .active_workspace_record(cx)
+                                .is_some_and(|w| w.id.as_ref() == target_id)
+                    })
+                    .unwrap_or(false)
+            },
+            WAIT_TIMEOUT,
+            cx,
+        )
+        .await?;
+    }
+    let id_a = format!("local::{}", canon_a.display());
+    let id_b = format!("local::{}", canon_b.display());
+
+    // Start stub agent in ws-status-a.
+    gate.click(&format!("ws-row-{id_a}"), cx).await?;
+    gate.wait_term_contains("%", WAIT_TIMEOUT, cx).await?;
+    let term_a = gate.active_term(cx);
+    gate.window.update(cx, |shell, _, _| {
+        shell.agent_status.set_window_focused_override(Some(true));
+    })?;
+    gate.run_shell_command(&format!("stub-agent-status {}", ctrl.display()), cx)
+        .await?;
+    gate.wait_term_contains("STUB_STATE_WORKING", WAIT_TIMEOUT, cx)
+        .await?;
+    gate.wait_for(
+        "ws-status-a Working + running_agents=1 + tab activity",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    let status = shell
+                        .sidebar_model
+                        .read(cx)
+                        .row_entity(&id_a)
+                        .map(|e| e.read(cx).record.agent_status);
+                    let running = shell.status_bar.read(cx).state.running_agents;
+                    let tab_act = shell
+                        .tab_groups
+                        .read(cx)
+                        .layout
+                        .groups
+                        .values()
+                        .any(|g| g.tabs.iter().any(|t| t.has_activity));
+                    matches!(status, Some(AgentStatus::Working { .. })) && running == 1 && tab_act
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.frame(cx)?;
+    gate.shot("agent-status-working", cx)?;
+
+    // Switch to ws-status-b so ws-status-a is HIDDEN and unfocused.
+    gate.click(&format!("ws-row-{id_b}"), cx).await?;
+    gate.wait_term_contains("%", WAIT_TIMEOUT, cx).await?;
+    gate.window.update(cx, |shell, _, _| {
+        shell.agent_status.set_window_focused_override(Some(false));
+    })?;
+    anyhow::ensure!(
+        !cx.read_entity(&term_a, |t, _| t.is_visible()),
+        "Hidden workspace terminal must not be visible"
+    );
+
+    // Emit needs-input while hidden.
+    std::fs::write(ctrl.join("go-needs-input"), "1")?;
+    gate.wait_for(
+        "hidden ws-status-a NeedsAttention + unread=1 + Gate admitted",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    let row = shell
+                        .sidebar_model
+                        .read(cx)
+                        .row_entity(&id_a)
+                        .map(|e| e.read(cx).record.clone());
+                    let running = shell.status_bar.read(cx).state.running_agents;
+                    let admitted = shell.agent_status.admitted_notifications();
+                    row.is_some_and(|r| {
+                        r.agent_status == AgentStatus::NeedsAttention && r.unread_count == 1
+                    }) && running == 0
+                        && admitted
+                            .iter()
+                            .any(|(t, m)| t.workspace_id == id_a && m.title.contains("needs input"))
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.frame(cx)?;
+    gate.shot("agent-status-needs-input", cx)?;
+
+    // Emit done while still hidden.
+    std::fs::write(ctrl.join("go-done"), "1")?;
+    gate.wait_for(
+        "hidden ws-status-a Idle + unread=1 + finished Gate admitted",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    let row = shell
+                        .sidebar_model
+                        .read(cx)
+                        .row_entity(&id_a)
+                        .map(|e| e.read(cx).record.clone());
+                    let admitted = shell.agent_status.admitted_notifications();
+                    row.is_some_and(|r| r.agent_status == AgentStatus::Idle && r.unread_count == 1)
+                        && admitted
+                            .iter()
+                            .any(|(t, m)| t.workspace_id == id_a && m.title.contains("finished"))
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.frame(cx)?;
+    gate.shot("agent-status-done-unread", cx)?;
+
+    // Simulate notification click + focused window: clears unread.
+    gate.window.update(cx, |shell, window, cx| {
+        shell.agent_status.set_window_focused_override(Some(true));
+        let ok = shell.reveal(&id_a, Some(1), window, cx);
+        assert!(ok, "reveal ws-status-a must succeed");
+    })?;
+    gate.wait_for(
+        "focus clears unread on ws-status-a",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .sidebar_model
+                        .read(cx)
+                        .row_entity(&id_a)
+                        .is_some_and(|e| e.read(cx).record.unread_count == 0)
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.frame(cx)?;
+    gate.shot("agent-status-cleared", cx)?;
+
+    // Exit stub agent back to shell and confirm state stays cleared.
+    std::fs::write(ctrl.join("go-exit"), "1")?;
+    gate.wait_term_contains("STUB_EXITED", WAIT_TIMEOUT, cx)
+        .await?;
+    gate.wait_for(
+        "shell prompt after stub exit",
+        |cx| {
+            cx.read_entity(&term_a, |t, _| {
+                t.session().visible_text().trim_end().ends_with('%')
+            })
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.window.update(cx, |shell, _, cx| {
+        let row = shell
+            .sidebar_model
+            .read(cx)
+            .row_entity(&id_a)
+            .map(|e| e.read(cx).record.clone())
+            .expect("ws-status-a exists");
+        assert_eq!(row.agent_status, AgentStatus::Idle);
+        assert_eq!(row.unread_count, 0);
+        assert_eq!(shell.status_bar.read(cx).state.running_agents, 0);
+        let any_activity = shell
+            .tab_groups
+            .read(cx)
+            .layout
+            .groups
+            .values()
+            .any(|g| g.tabs.iter().any(|t| t.has_activity));
+        assert!(!any_activity, "tab activity should be clear after exit");
+    })?;
     Ok(())
 }

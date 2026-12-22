@@ -5,7 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -15,6 +15,7 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 use futures::channel::mpsc as futures_mpsc;
+use orca_agents::status::{TerminalStatusMachine, TerminalStatusSnapshot, TerminalStatusUpdate};
 use orca_pty::{PtyEnvOptions, PtyError, PtyOptions, PtySession, ShellRequest};
 use orca_terminal::{OscEvent, OscScanner};
 use thiserror::Error;
@@ -130,6 +131,86 @@ pub struct TerminalMetadata {
     pub cwd: Option<String>,
 }
 
+/// Callback invoked on the PTY reader thread (or caller thread of `feed_bytes`)
+/// whenever a terminal's agent status changes or clears. Must be non-blocking.
+pub type StatusSink = Arc<dyn Fn(TerminalStatusUpdate) + Send + Sync>;
+
+#[derive(Default)]
+struct StatusCell {
+    machine: TerminalStatusMachine,
+    sink: Option<StatusSink>,
+}
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn apply_osc_events(
+    events: &mut Vec<OscEvent>,
+    metadata: &Mutex<TerminalMetadata>,
+    status: &Mutex<StatusCell>,
+) {
+    if events.is_empty() {
+        return;
+    }
+    let has_status_event = events.iter().any(|ev| {
+        matches!(
+            ev,
+            OscEvent::Title(_)
+                | OscEvent::AgentStatus(_)
+                | OscEvent::ProgramStatus(_)
+                | OscEvent::PromptStart
+                | OscEvent::FullReset
+        )
+    });
+    if let Ok(mut meta) = metadata.lock() {
+        for ev in events.iter() {
+            match ev {
+                OscEvent::Title(t) => meta.title = Some(t.clone()),
+                OscEvent::Cwd(c) => meta.cwd = Some(c.clone()),
+                _ => {}
+            }
+        }
+    }
+    if has_status_event {
+        let now = now_unix_ms();
+        let mut to_emit = Vec::new();
+        let sink = if let Ok(mut cell) = status.lock() {
+            for ev in events.iter() {
+                if matches!(
+                    ev,
+                    OscEvent::Title(_)
+                        | OscEvent::AgentStatus(_)
+                        | OscEvent::ProgramStatus(_)
+                        | OscEvent::PromptStart
+                        | OscEvent::FullReset
+                ) {
+                    let upd = cell.machine.handle_osc_event(ev, now);
+                    if !upd.is_noop() {
+                        to_emit.push(upd);
+                    }
+                }
+            }
+            if to_emit.is_empty() {
+                None
+            } else {
+                cell.sink.clone()
+            }
+        } else {
+            None
+        };
+        if let Some(sink) = sink {
+            for upd in to_emit {
+                sink(upd);
+            }
+        }
+    }
+    events.clear();
+}
+
 /// Shared inline image texture cache and active placements anchored to grid coordinates.
 pub(crate) struct ImageState {
     pub(crate) cache: ImageTextureCache,
@@ -202,6 +283,7 @@ pub struct TerminalSession {
     image_state: Arc<Mutex<ImageState>>,
     event_proxy: TermEventProxy,
     metadata: Arc<Mutex<TerminalMetadata>>,
+    status: Arc<Mutex<StatusCell>>,
     write_tx: Option<tokio_mpsc::UnboundedSender<Vec<u8>>>,
     resize_tx: Option<tokio_mpsc::UnboundedSender<(u16, u16)>>,
     pty: Option<Arc<PtySession>>,
@@ -233,6 +315,7 @@ impl TerminalSession {
             image_state: Arc::new(Mutex::new(ImageState::default())),
             event_proxy,
             metadata: Arc::new(Mutex::new(TerminalMetadata::default())),
+            status: Arc::new(Mutex::new(StatusCell::default())),
             write_tx: None,
             resize_tx: None,
             pty: None,
@@ -329,6 +412,8 @@ impl TerminalSession {
         let term = Arc::clone(&session.term);
         let event_proxy = session.event_proxy.clone();
         let metadata = Arc::clone(&session.metadata);
+        let status = Arc::clone(&session.status);
+        let eof_status = Arc::clone(&session.status);
         let image_state = Arc::clone(&session.image_state);
         let bytes_received = Arc::clone(&session.bytes_received);
         let exited = Arc::clone(&session.exited);
@@ -361,17 +446,7 @@ impl TerminalSession {
                 };
                 bytes_received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 if !events.is_empty() {
-                    if let Ok(mut meta) = metadata.lock() {
-                        for ev in events.drain(..) {
-                            match ev {
-                                OscEvent::Title(t) => meta.title = Some(t),
-                                OscEvent::Cwd(c) => meta.cwd = Some(c),
-                                _ => {}
-                            }
-                        }
-                    } else {
-                        events.clear();
-                    }
+                    apply_osc_events(&mut events, &metadata, &status);
                 }
                 if !img_cmds.is_empty() {
                     let anchor = cursor_pt.unwrap_or_else(|| Point::new(Line(0), Column(0)));
@@ -392,6 +467,16 @@ impl TerminalSession {
             },
             move || {
                 exited.store(true, Ordering::Release);
+                let (cleared, sink) = if let Ok(mut cell) = eof_status.lock() {
+                    let mut upd = cell.machine.clear();
+                    upd.cleared = true;
+                    (Some(upd), cell.sink.clone())
+                } else {
+                    (None, None)
+                };
+                if let (Some(upd), Some(sink)) = (cleared, sink) {
+                    sink(upd);
+                }
                 if !eof_notify_pending.swap(true, Ordering::Relaxed) {
                     let _ = eof_notify_tx.try_send(());
                 }
@@ -456,16 +541,8 @@ impl TerminalSession {
         };
         self.bytes_received
             .fetch_add(data.len() as u64, Ordering::Relaxed);
-        if !events.is_empty()
-            && let Ok(mut meta) = self.metadata.lock()
-        {
-            for ev in events {
-                match ev {
-                    OscEvent::Title(t) => meta.title = Some(t),
-                    OscEvent::Cwd(c) => meta.cwd = Some(c),
-                    _ => {}
-                }
-            }
+        if !events.is_empty() {
+            apply_osc_events(&mut events, &self.metadata, &self.status);
         }
         if !img_cmds.is_empty()
             && let Ok(mut imgs) = self.image_state.lock()
@@ -571,6 +648,55 @@ impl TerminalSession {
     #[must_use]
     pub fn cwd(&self) -> Option<String> {
         self.metadata.lock().ok().and_then(|m| m.cwd.clone())
+    }
+
+    /// Registers a non-blocking callback for agent-status changes and exits.
+    /// Does not require the terminal view to be visible.
+    pub fn set_status_sink(&self, sink: StatusSink) {
+        if let Ok(mut cell) = self.status.lock() {
+            cell.sink = Some(sink);
+        }
+    }
+
+    #[must_use]
+    pub fn status_snapshot(&self) -> TerminalStatusSnapshot {
+        self.status
+            .lock()
+            .map(|c| c.machine.snapshot())
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn next_freshness_deadline_ms(&self) -> Option<i64> {
+        self.status
+            .lock()
+            .ok()
+            .and_then(|c| c.machine.next_freshness_deadline_ms())
+    }
+
+    pub fn expire_stale_status(&self, now_ms: i64) -> Option<TerminalStatusUpdate> {
+        let (upd, sink) = {
+            let mut cell = self.status.lock().ok()?;
+            let upd = cell.machine.expire_stale(now_ms)?;
+            (upd, cell.sink.clone())
+        };
+        if let Some(sink) = sink {
+            sink(upd.clone());
+        }
+        Some(upd)
+    }
+
+    pub fn clear_status(&self) {
+        let (upd, sink) = if let Ok(mut cell) = self.status.lock() {
+            let mut upd = cell.machine.clear();
+            upd.cleared = true;
+            (Some(upd), cell.sink.clone())
+        } else {
+            (None, None)
+        };
+        if let (Some(upd), Some(sink)) = (upd, sink) {
+            sink(upd);
+        }
     }
 
     pub fn scroll_display(&self, scroll: Scroll) {

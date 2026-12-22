@@ -37,6 +37,7 @@ JOURNEYS = [
     "golden-workspace-terminals",
     "golden-tab-bar-new-and-agent",
     "golden-worktree-remove-dirty",
+    "golden-agent-status",
 ]
 
 REAL_HOME = Path.home()
@@ -140,6 +141,26 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
         if not node:
             raise RuntimeError("node is required to run golden-stub-agent.js")
         path_parts = [str(STUB_AGENT_DIR), str(Path(node).parent), *path_parts]
+    if journey == "golden-agent-status":
+        stub_dir = folder / "bin"
+        stub_dir.mkdir(parents=True, exist_ok=True)
+        stub = stub_dir / "stub-agent-status"
+        stub.write_text(
+            "#!/bin/sh\n"
+            'ctrl="$1"\n'
+            'printf "\\033]7501;state=working:app=claude-code:msg=UnVubmluZyB0ZXN0cw==\\007"\n'
+            'printf "STUB_STATE_WORKING\\n"\n'
+            'while [ ! -f "$ctrl/go-needs-input" ]; do sleep 0.02; done\n'
+            'printf "\\033]7501;state=blocked:kind=permission:app=claude-code:msg=QWxsb3cgcm0/\\007"\n'
+            'printf "STUB_STATE_NEEDS_INPUT\\n"\n'
+            'while [ ! -f "$ctrl/go-done" ]; do sleep 0.02; done\n'
+            'printf "\\033]7501;state=done:app=claude-code:msg=QWxsIHRlc3RzIHBhc3NlZA==\\007"\n'
+            'printf "STUB_STATE_DONE\\n"\n'
+            'while [ ! -f "$ctrl/go-exit" ]; do sleep 0.02; done\n'
+            'printf "STUB_EXITED\\n"\n'
+        )
+        stub.chmod(0o755)
+        path_parts = [str(stub_dir), *path_parts]
     env = {
         "HOME": str(folder / "home"),
         "CFFIXED_USER_HOME": str(folder / "home"),

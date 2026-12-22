@@ -23,6 +23,11 @@ use crate::tab_groups::{
 
 pub type OnRequestCloseTab = std::rc::Rc<dyn Fn(PendingCloseTab, &mut App)>;
 pub type OnNewTerminal = std::rc::Rc<dyn Fn(GroupId, &mut Window, &mut App)>;
+pub type OnTerminalSession =
+    std::rc::Rc<dyn Fn(&TerminalSession, SharedString, TabId, orca_terminal_view::PaneId)>;
+pub type OnTabClosed = std::rc::Rc<dyn Fn(SharedString, TabId, &mut App)>;
+pub type OnWorkspaceRemoved = std::rc::Rc<dyn Fn(SharedString, &mut App)>;
+pub type OnSurfaceChanged = std::rc::Rc<dyn Fn(&mut App)>;
 
 #[derive(Clone, Debug)]
 pub struct PendingCloseTab {
@@ -173,6 +178,9 @@ impl TabGroupTreeView {
     ) {
         if ws.host_kind == HostKind::Ssh {
             let term = crate::remote::open(ws, right, cx);
+            if let Some(cb) = &self.on_terminal_session {
+                cb(term.read(cx).session(), ws.id.clone(), tab_id, 1);
+            }
             let split = cx.new(|cx| SplitTerminalView::new(term.clone(), cx));
             self.terminal_views.insert(tab_id, split);
             self.active_remote_sender = right.read(cx).remote.clone();
@@ -196,7 +204,13 @@ impl TabGroupTreeView {
             return;
         }
         self.active_missing_error = None;
-        let split = make_split_for_dir(path, cx);
+        let split = make_split_for_dir(
+            path,
+            ws.id.clone(),
+            tab_id,
+            self.on_terminal_session.clone(),
+            cx,
+        );
         self.terminal_views.insert(tab_id, split.clone());
         if let Some(view) = split.read(cx).active_view() {
             let handle = view.read(cx).focus_handle(cx);
@@ -227,7 +241,12 @@ impl TabGroupTreeView {
             self.spawn_into_tab(tab_id, &ws, right, window, cx);
         } else {
             let cwd = default_shell_dir();
-            let split = make_split_for_dir(cwd, cx);
+            let ws_id = self
+                .active_workspace
+                .clone()
+                .unwrap_or_else(|| "local".into());
+            let split =
+                make_split_for_dir(cwd, ws_id, tab_id, self.on_terminal_session.clone(), cx);
             self.terminal_views.insert(tab_id, split.clone());
             if let Some(view) = split.read(cx).active_view() {
                 let handle = view.read(cx).focus_handle(cx);
@@ -264,6 +283,7 @@ impl TabGroupTreeView {
             None => default_shell_dir(),
         };
         let label = SharedString::from(agent.spec.display_name);
+        let ws_id_for_session = ws_id.clone();
         let tab_id =
             self.layout
                 .add_tab(group_id, ws_id, label.clone(), WorkbenchTabKind::Terminal);
@@ -290,11 +310,21 @@ impl TabGroupTreeView {
                 fallback
             }
         };
+        if let Some(cb) = &self.on_terminal_session {
+            cb(&session, ws_id_for_session.clone(), tab_id, 1);
+        }
         let term = cx.new(|cx| TerminalView::new(session, cx));
         let split_cwd = cwd.clone();
+        let on_session = self.on_terminal_session.clone();
         let split = cx.new(|cx| {
-            let mut s = SplitTerminalView::new(term.clone(), cx)
-                .with_session_factory(move |_| spawn_shell_or_error(&split_cwd));
+            let mut s =
+                SplitTerminalView::new(term.clone(), cx).with_session_factory(move |pane_id| {
+                    let s = spawn_shell_or_error(&split_cwd);
+                    if let Some(cb) = &on_session {
+                        cb(&s, ws_id_for_session.clone(), tab_id, pane_id);
+                    }
+                    s
+                });
             s.set_pane_title(1, label.clone());
             s
         });
@@ -319,6 +349,22 @@ impl TabGroupTreeView {
 
     pub fn set_on_new_terminal(&mut self, cb: OnNewTerminal) {
         self.on_new_terminal = Some(cb);
+    }
+
+    pub fn set_on_terminal_session(&mut self, cb: OnTerminalSession) {
+        self.on_terminal_session = Some(cb);
+    }
+
+    pub fn set_on_tab_closed(&mut self, cb: OnTabClosed) {
+        self.on_tab_closed = Some(cb);
+    }
+
+    pub fn set_on_workspace_removed(&mut self, cb: OnWorkspaceRemoved) {
+        self.on_workspace_removed = Some(cb);
+    }
+
+    pub fn set_on_surface_changed(&mut self, cb: OnSurfaceChanged) {
+        self.on_surface_changed = Some(cb);
     }
 
     /// Requests closing a tab. Editors with unsaved changes prompt in-place; terminals
@@ -364,23 +410,33 @@ impl TabGroupTreeView {
 
     /// Immediately closes a tab and starts background retirement of its process trees.
     pub fn force_close_tab(&mut self, group_id: GroupId, tab_id: TabId, cx: &mut Context<Self>) {
+        let ws_id = self.active_workspace.clone();
         let is_agent = self.agent_labels.remove(&tab_id).is_some();
         if let Some(split) = self.terminal_views.remove(&tab_id) {
             let views = split.read(cx).all_views();
             for v in &views {
-                v.update(cx, |tv, cx| tv.set_visible(false, cx));
+                v.update(cx, |tv, cx| {
+                    tv.session().clear_status();
+                    tv.set_visible(false, cx);
+                });
             }
             split.read(cx).terminate_all_async(is_agent, cx);
         }
         if let Some(view) = self.custom_views.remove(&tab_id)
             && let Ok(term) = view.downcast::<TerminalView>()
         {
-            term.update(cx, |tv, cx| tv.set_visible(false, cx));
+            term.update(cx, |tv, cx| {
+                tv.session().clear_status();
+                tv.set_visible(false, cx);
+            });
             term.read(cx).session().terminate_async(is_agent);
         }
         self.editors.remove(&tab_id);
         self.layout.close_tab(group_id, tab_id);
         self.sync_terminal_visibility(cx);
+        if let (Some(ws_id), Some(cb)) = (ws_id, self.on_tab_closed.clone()) {
+            cb(ws_id, tab_id, cx);
+        }
         cx.notify();
     }
 
@@ -426,6 +482,9 @@ impl TabGroupTreeView {
                 let is_agent = state.agent_labels.contains_key(&tab_id);
                 split.read(cx).terminate_all_async(is_agent, cx);
             }
+        }
+        if let Some(cb) = self.on_workspace_removed.clone() {
+            cb(SharedString::from(workspace_id.to_owned()), cx);
         }
     }
 
@@ -624,7 +683,7 @@ impl TabGroupTreeView {
                         .unwrap_or_else(|| "local".into());
                     let id = this.layout.add_tab(
                         group_id,
-                        ws_id,
+                        ws_id.clone(),
                         "Terminal".into(),
                         WorkbenchTabKind::Terminal,
                     );
@@ -633,7 +692,8 @@ impl TabGroupTreeView {
                         .clone()
                         .filter(|p| p.is_dir())
                         .unwrap_or_else(default_shell_dir);
-                    let split = make_split_for_dir(cwd, cx);
+                    let split =
+                        make_split_for_dir(cwd, ws_id, id, this.on_terminal_session.clone(), cx);
                     this.terminal_views.insert(id, split);
                     this.sync_terminal_visibility(cx);
                     this.focus_active_terminal(window, cx);
@@ -769,12 +829,24 @@ fn spawn_shell_or_error(cwd: &Path) -> TerminalSession {
 
 fn make_split_for_dir(
     cwd: PathBuf,
+    ws_id: SharedString,
+    tab_id: TabId,
+    on_session: Option<OnTerminalSession>,
     cx: &mut Context<TabGroupTreeView>,
 ) -> Entity<SplitTerminalView> {
     let session = spawn_shell_or_error(&cwd);
+    if let Some(cb) = &on_session {
+        cb(&session, ws_id.clone(), tab_id, 1);
+    }
     let term = cx.new(|cx| TerminalView::new(session, cx));
     cx.new(|cx| {
-        SplitTerminalView::new(term, cx).with_session_factory(move |_| spawn_shell_or_error(&cwd))
+        SplitTerminalView::new(term, cx).with_session_factory(move |pane_id| {
+            let s = spawn_shell_or_error(&cwd);
+            if let Some(cb) = &on_session {
+                cb(&s, ws_id.clone(), tab_id, pane_id);
+            }
+            s
+        })
     })
 }
 

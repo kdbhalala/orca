@@ -33,6 +33,7 @@ pub use tab_groups::{
 };
 pub use workbench::WorkbenchShell;
 
+pub mod agent_status;
 pub mod agents;
 pub mod catalog;
 pub mod confirm;

@@ -5711,6 +5711,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "orca-agents"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "orca-terminal",
+ "regex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "orca-app"
 version = "0.1.0"
 dependencies = [
@@ -6045,6 +6056,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "orca-agents",
  "orca-keymap",
  "orca-os",
  "orca-pty",
@@ -6088,15 +6100,18 @@ dependencies = [
 name = "orca-workbench"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "gpui",
  "gpui_platform",
  "libc",
  "nucleo-matcher",
+ "orca-agents",
  "orca-core",
  "orca-editor",
  "orca-fs",
  "orca-git",
  "orca-keymap",
+ "orca-os",
  "orca-ssh",
  "orca-state",
  "orca-terminal-view",
