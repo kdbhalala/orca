@@ -8,6 +8,7 @@ pub(super) struct Document {
     pub diff: diff::Diff,
     pub bytes: Option<Vec<u8>>,
     pub error: Option<String>,
+    pub unterminated: bool,
     pub counts: (usize, usize),
     rows: Vec<Row>,
     lines: Vec<Range<usize>>,
@@ -73,6 +74,7 @@ impl Document {
             None
         };
         let mut original_source = String::new();
+        let mut unterminated = false;
         let mut next = 1;
         if let Some(f) = diff.files().first() {
             for (i, h) in f.hunks.iter().enumerate() {
@@ -87,6 +89,10 @@ impl Document {
                     let Some((&prefix, body)) = raw.split_first() else {
                         continue;
                     };
+                    if prefix == b'\\' {
+                        unterminated = true;
+                        continue;
+                    }
                     let mut line = Line {
                         n: b,
                         old: a,
@@ -147,6 +153,7 @@ impl Document {
             }
         }
         Self {
+            unterminated,
             error: None,
             counts,
             original,

@@ -98,3 +98,29 @@ impl Review {
         }
     }
 }
+impl Review {
+    pub(super) fn stage_file(&mut self, i: usize, cx: &mut Context<Self>) {
+        use crate::right_sidebar::ScAction;
+        if self.busy || self.target.host.is_some() {
+            return;
+        }
+        let Some(panel) = &self.panel else { return };
+        let root = std::path::Path::new(&self.target.root);
+        let doc = &self.docs[i];
+        let _ = panel.update(cx, |p, cx| {
+            if p.remote.is_none()
+                && p.explorer.root.as_deref() == Some(root)
+                && p.source_control.repo_root.as_deref() == Some(root)
+            {
+                p.run(
+                    if doc.staged {
+                        ScAction::UnstageFile(doc.path.clone())
+                    } else {
+                        ScAction::StageFile(doc.path.clone())
+                    },
+                    cx,
+                );
+            }
+        });
+    }
+}

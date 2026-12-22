@@ -9,6 +9,7 @@ impl Review {
             },
             cx,
         );
+        review.watch(cx);
         review.reload(None, cx);
         review
     }
@@ -22,6 +23,7 @@ impl Review {
         )
     }
     pub fn sample_comment(&mut self, cx: &mut Context<Self>) {
+        self.comments.clear();
         self.comments.push(json!({"filePath":self.docs[0].path,"source":"diff","lineNumber":1,"body":"Can we keep the retry limit configurable?"}));
         self.fixture_mode("comment", cx)
     }

@@ -32,17 +32,9 @@ impl Review {
         cx.spawn(async move |this, cx| {
             let result = async {
                 let target = task.await?;
-                let mut loads = futures::stream::iter(0..target.paths.len())
-                    .map(|i| {
-                        let one = Target {
-                            paths: vec![target.paths[i].clone()],
-                            root: target.root.clone(),
-                            host: target.host.clone(),
-                            workspace: target.workspace.clone(),
-                        };
-                        executor.spawn(async move { (i, one.load_slot()) })
-                    })
-                    .buffer_unordered(8);
+                let mut loads = load_files(&target, |i, one| {
+                    executor.spawn(async move { (i, one.load_slot()) })
+                });
                 while let Some((i, doc)) = loads.next().await {
                     this.update(cx, |v, cx| {
                         v.remap(i, &doc);
@@ -147,8 +139,66 @@ impl Review {
         }
     }
 }
+fn load_files<'a, F: std::future::Future<Output = (usize, Document)> + 'a>(
+    target: &'a Target,
+    mut spawn: impl FnMut(usize, Target) -> F + 'a,
+) -> impl futures::Stream<Item = (usize, Document)> + Unpin + 'a {
+    futures::stream::iter(target.paths.iter().enumerate())
+        .map(move |(i, path)| {
+            spawn(
+                i,
+                Target {
+                    paths: vec![path.clone()],
+                    root: target.root.clone(),
+                    host: target.host.clone(),
+                    workspace: target.workspace.clone(),
+                },
+            )
+        })
+        .buffer_unordered(8)
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn concurrent_files_keep_slots_after_one_error() {
+        use futures::StreamExt;
+        use std::process::Command;
+        let root = tempfile::tempdir().unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(root.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        for path in ["z", "a"] {
+            std::fs::write(root.path().join(path), path).unwrap();
+        }
+        let target = super::Target {
+            root: root.path().display().to_string(),
+            paths: ["z", "../invalid", "a"]
+                .map(|p| (p.to_owned(), false))
+                .into(),
+            ..Default::default()
+        };
+        let slots = futures::executor::block_on(async {
+            let mut stream = super::load_files(&target, |i, t| {
+                let (tx, rx) = futures::channel::oneshot::channel();
+                std::thread::spawn(move || tx.send((i, t.load_slot())).ok());
+                async move { rx.await.unwrap() }
+            });
+            let mut slots = [String::new(), String::new(), String::new()];
+            while let Some((i, d)) = stream.next().await {
+                slots[i] = d
+                    .error
+                    .unwrap_or_else(|| String::from_utf8(d.bytes.unwrap()).unwrap());
+            }
+            slots
+        });
+        assert_eq!(slots, ["z", "Invalid path", "a"]);
+    }
+
     #[test]
     fn inserted_lines_shift_a_range_without_changing_its_text() {
         let old = b"first\r\nsecond\r\nthird";

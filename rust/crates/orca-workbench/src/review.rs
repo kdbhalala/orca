@@ -255,7 +255,8 @@ impl Review {
                 .child(
                     div()
                         .whitespace_nowrap()
-                        .flex_shrink_0()
+                        .min_w_0()
+                        .truncate()
                         .child(doc.path.clone()),
                 )
                 .child(format!("+{} −{}", doc.counts.0, doc.counts.1))
@@ -267,7 +268,26 @@ impl Review {
                         })),
                     )
                 })
+                .when(
+                    self.panel.is_some() && self.target.host.is_none() && doc.error.is_none(),
+                    |bar| {
+                        bar.child(
+                            button(if doc.staged {
+                                "Unstage file"
+                            } else {
+                                "Stage file"
+                            })
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
+                                    cx.stop_propagation();
+                                    v.stage_file(i, cx)
+                                },
+                            )),
+                        )
+                    },
+                )
                 .child(doc.status())
+                .when(doc.unterminated, |b| b.child("No final newline"))
                 .child(doc.error.clone().unwrap_or_default())
                 .child(if doc.staged { "Staged" } else { "Changes" })
                 .child(if doc.diff.files().first().is_some_and(|f| f.binary) {
@@ -402,6 +422,13 @@ impl Review {
                     )
                 };
                 let mut bar = bar;
+                if !comment
+                    && (self.busy
+                        || self.draft.is_some()
+                        || new.as_ref().is_none_or(|l| l.offset != 0))
+                {
+                    bar = bar.child(div().w(px(20.)).flex_shrink_0());
+                }
                 if let Some(l) = new {
                     let n = l.n;
                     let text = self
@@ -645,6 +672,15 @@ impl Render for Review {
                                 cx.notify()
                             })),
                     )
+                    .when(!self.comments.is_empty(), |bar| {
+                        bar.child(
+                            div()
+                                .id("copy-notes")
+                                .child("Copy notes")
+                                .cursor_pointer()
+                                .on_click(cx.listener(|v, _, _, cx| v.copy_notes(cx))),
+                        )
+                    })
                     .child(self.message.clone()),
             )
             .when(self.show_files, |el| el.child(self.files(cx)))

@@ -123,3 +123,37 @@ impl Review {
         .detach();
     }
 }
+impl Review {
+    pub(super) fn copy_notes(&mut self, _cx: &mut Context<Self>) {
+        let text = self
+            .comments
+            .iter()
+            .filter_map(|c| {
+                if c["source"] == "markdown" {
+                    return None;
+                }
+                let (a, b) = self.range_for(c);
+                let lines = if a == b {
+                    a.to_string()
+                } else {
+                    format!("{a}-{b}")
+                };
+                Some(format!(
+                    "{}:{lines}\n{}",
+                    c["filePath"].as_str()?,
+                    c["body"].as_str()?
+                ))
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if text.is_empty() {
+            return;
+        }
+        #[cfg(not(feature = "gate"))]
+        _cx.write_to_clipboard(ClipboardItem::new_string(text));
+        #[cfg(feature = "gate")]
+        {
+            self.test_copy = text;
+        }
+    }
+}

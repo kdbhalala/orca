@@ -20,7 +20,13 @@ impl Review {
                         let mut root = orca_fs::ops::canonicalize_clean(&root);
                         let files = if index {
                             let git = root.join(".git");
+                            if git.symlink_metadata().ok()?.is_symlink() {
+                                return None;
+                            }
                             root = if git.is_file() {
+                                if git.metadata().ok()?.len() > 4096 {
+                                    return None;
+                                }
                                 let data = std::fs::read_to_string(git).ok()?;
                                 orca_fs::ops::canonicalize_clean(
                                     &root.join(data.strip_prefix("gitdir: ")?.trim()),
@@ -28,6 +34,9 @@ impl Review {
                             } else {
                                 git
                             };
+                            if !root.join("HEAD").is_file() {
+                                return None;
+                            }
                             vec![root.join("index")]
                         } else {
                             paths.into_iter().map(|(path, _)| root.join(path)).collect()

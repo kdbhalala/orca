@@ -209,7 +209,7 @@ impl Target {
             let patch = doc.diff.patch(0, h).ok_or("Incomplete hunk")?;
             let text = std::str::from_utf8(&patch).map_err(err)?;
             catalog::runtime()?.block_on(self.ssh(&format!(
-                "printf '%s' {} | git apply --cached --whitespace=nowarn {}",
+                "printf '%s' {} | git -c core.fsmonitor=false apply --cached --whitespace=nowarn {}",
                 quote(text),
                 if doc.staged { "--reverse" } else { "" }
             )))?;
