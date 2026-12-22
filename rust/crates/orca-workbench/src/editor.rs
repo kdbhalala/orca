@@ -110,6 +110,7 @@ impl TabGroupTreeView {
                         this.layout.close_tab(group, id);
                         this.editors.remove(&id);
                         this.custom_views.remove(&id);
+                        this.sync_terminal_visibility(cx);
                         cx.notify()
                     } else if tab.dirty != e.dirty() {
                         tab.dirty = e.dirty();
@@ -122,6 +123,7 @@ impl TabGroupTreeView {
         .detach();
         self.editors.insert(id, editor.clone());
         self.attach_tab_view(id, editor.into());
+        self.sync_terminal_visibility(cx);
         cx.notify()
     }
 }

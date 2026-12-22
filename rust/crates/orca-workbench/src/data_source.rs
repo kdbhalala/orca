@@ -342,7 +342,15 @@ fn project_catalog_to_tree(catalog: &WorkspaceCatalogSnapshot) -> WorkspaceTreeS
             Some(p) => (p.repo_id.as_str(), Some(p.worktree_path.as_str())),
             None => ("default", None),
         };
-        let (repo_name, repo_conn) = repo_map.get(repo_id).copied().unwrap_or((repo_id, None));
+        let (repo_name, repo_conn) = repo_map
+            .get(repo_id)
+            .map(|(n, c)| (n.to_string(), *c))
+            .unwrap_or_else(|| {
+                (
+                    file_name_tail(repo_id).unwrap_or_else(|| repo_id.to_owned()),
+                    None,
+                )
+            });
         let raw_host = str_field(meta, "hostId").unwrap_or_else(|| "local".to_owned());
         let (host_kind, host_label) = classify_host(&raw_host, repo_conn);
         let canonical_host_id = if matches!(host_kind, HostKind::Local) {
@@ -351,7 +359,7 @@ fn project_catalog_to_tree(catalog: &WorkspaceCatalogSnapshot) -> WorkspaceTreeS
             raw_host
         };
         let host_id = ensure_host(&canonical_host_id, host_kind, host_label);
-        ensure_project(&host_id, repo_id, repo_name, false);
+        ensure_project(&host_id, repo_id, &repo_name, false);
 
         let kind = if meta.get("ephemeralVmCheckoutMode").is_some() {
             WorkspaceEntryKind::EphemeralVm
@@ -378,7 +386,7 @@ fn project_catalog_to_tree(catalog: &WorkspaceCatalogSnapshot) -> WorkspaceTreeS
             name: SharedString::from(display_name),
             path: wt_path.map(|p| SharedString::from(p.to_owned())),
             kind,
-            branch: branch.map(SharedString::from),
+            branch: branch.map(|b| SharedString::from(short_branch(&b).to_owned())),
             git_summary: None,
             unread_count: usize::from(bool_field(meta, "isUnread")),
             pinned: bool_field(meta, "isPinned"),
@@ -398,7 +406,11 @@ fn project_catalog_to_tree(catalog: &WorkspaceCatalogSnapshot) -> WorkspaceTreeS
     }
 }
 
-fn file_name_tail(path: &str) -> Option<String> {
+pub(crate) fn short_branch(branch: &str) -> &str {
+    branch.strip_prefix("refs/heads/").unwrap_or(branch)
+}
+
+pub(crate) fn file_name_tail(path: &str) -> Option<String> {
     path.rsplit(['/', '\\'])
         .find(|seg| !seg.is_empty())
         .map(str::to_owned)

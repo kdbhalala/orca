@@ -39,6 +39,7 @@ impl RightSidebarView {
             .branch
             .branch
             .as_deref()
+            .map(crate::data_source::short_branch)
             .or(sc.branch.head.as_deref())
             .unwrap_or("HEAD");
 
@@ -161,6 +162,13 @@ impl RightSidebarView {
                 div()
                     .id("review")
                     .cursor_pointer()
+                    .flex_shrink_0()
+                    .text_size(px(theme.fonts().xs2.px))
+                    .text_color(theme.muted_foreground())
+                    .hover({
+                        let fg = theme.foreground();
+                        move |s| s.text_color(fg)
+                    })
                     .child("View all")
                     .on_click(move |_, _, cx| open(paths.clone(), cx)),
             );
@@ -315,7 +323,10 @@ impl RightSidebarView {
             .hover(move |s| s.bg(hover_bg))
             .child({
                 let el = div()
-                    .id("review-file")
+                    .id(SharedString::from(format!(
+                        "review-file-{}-{path}",
+                        if is_staged { "s" } else { "u" }
+                    )))
                     .relative()
                     .cursor_pointer()
                     .on_click(move |_, _, cx| {

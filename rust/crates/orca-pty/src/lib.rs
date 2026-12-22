@@ -17,7 +17,8 @@ pub use commands::{
 pub use env::{PtyEnvOptions, build_pty_env};
 pub use launch::{LaunchError, ShellLaunchPlan, ShellRequest, plan_shell_launch, safe_default_cwd};
 pub use session::{
-    PtyError, PtyExit, PtyOptions, PtyOutput, PtySession, spawn, spawn_async, spawn_with_sink,
+    PtyError, PtyExit, PtyOptions, PtyOutput, PtySession, TerminatePlan, retire_many, spawn,
+    spawn_async, spawn_with_sink,
 };
 pub use shell_integration::{StartupDelivery, install_shell_wrappers};
 pub use windows_shell::CapturedLoginCommand;

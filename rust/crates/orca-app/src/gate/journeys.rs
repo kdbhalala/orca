@@ -15,11 +15,16 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl Gate {
     pub(super) fn screen_text(&self, cx: &mut AsyncApp) -> String {
-        let term_text = cx.read_entity(&self.term, |t, _| t.session().visible_text());
+        let term = self.active_term(cx);
+        let term_text = cx.read_entity(&term, |t, _| t.session().visible_text());
         let extra = self
             .window
             .update(cx, |shell, _, cx| {
                 let tabs = shell.tab_groups.read(cx);
+                let missing = tabs
+                    .missing_folder_error()
+                    .map(|e| format!("\n--- MISSING ---\n{e}"))
+                    .unwrap_or_default();
                 let editor = tabs
                     .active_editor_text(cx)
                     .map(|s| format!("\n--- EDITOR ---\n{s}"))
@@ -47,7 +52,7 @@ impl Gate {
                     .active_workspace_record(cx)
                     .map(|r| format!("\n--- ACTIVE_WS ---\n{} ({:?})", r.name, r.path))
                     .unwrap_or_default();
-                format!("{ws}{sc_note}{sc_err}{editor}{review}")
+                format!("{ws}{missing}{sc_note}{sc_err}{editor}{review}")
             })
             .unwrap_or_default();
         format!("{term_text}{extra}")
@@ -191,9 +196,8 @@ impl Gate {
         self.wait_for(
             &format!("terminal containing '{needle}'"),
             |cx| {
-                cx.read_entity(&self.term, |t, _| {
-                    t.session().visible_text().contains(needle)
-                })
+                let term = self.active_term(cx);
+                cx.read_entity(&term, |t, _| t.session().visible_text().contains(needle))
             },
             timeout,
             cx,
@@ -211,7 +215,8 @@ impl Gate {
         self.wait_for(
             &format!("terminal containing '{needle}' >= {min_count} times"),
             |cx| {
-                cx.read_entity(&self.term, |t, _| {
+                let term = self.active_term(cx);
+                cx.read_entity(&term, |t, _| {
                     t.session().visible_text().matches(needle).count() >= min_count
                 })
             },
@@ -279,6 +284,9 @@ pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::R
         "golden-file-open-edit-save" => file_open_edit_save(gate, cx).await,
         "golden-source-control-commit" => source_control_commit(gate, cx).await,
         "golden-source-control-open-diff" => source_control_open_diff(gate, cx).await,
+        "golden-workspace-terminals" => workspace_terminals(gate, cx).await,
+        "golden-tab-bar-new-and-agent" => tab_bar_new_and_agent(gate, cx).await,
+        "golden-worktree-remove-dirty" => worktree_remove_dirty(gate, cx).await,
         other => anyhow::bail!("Unknown journey: {other}"),
     }
 }
@@ -515,8 +523,7 @@ async fn file_open_edit_save(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<(
     .await?;
     // Focus editor via mouse click inside the tab body.
     gate.click("tab-body-1", cx).await?;
-    // Move to end of first line (Editor has no End/Cmd+Down shortcut yet).
-    gate.press_spec("down", cx)?;
+    gate.press_spec("end", cx)?;
     gate.press_spec("enter", cx)?;
     gate.type_text(sentinel, cx).await?;
     gate.press_spec(
@@ -717,5 +724,332 @@ async fn source_control_open_diff(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Res
         cx,
     )
     .await?;
+    Ok(())
+}
+
+async fn workspace_terminals(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let base = std::env::current_dir()?;
+    let dir_a = base.join("ws-alpha");
+    let dir_b = base.join("ws-beta");
+    std::fs::create_dir_all(&dir_a)?;
+    std::fs::create_dir_all(&dir_b)?;
+    let canon_a = dir_a.canonicalize()?;
+    let canon_b = dir_b.canonicalize()?;
+
+    for p in [&canon_a, &canon_b] {
+        gate.click("add-workspace", cx).await?;
+        gate.click("field-0", cx).await?;
+        gate.type_text(&p.display().to_string(), cx).await?;
+        gate.click("create", cx).await?;
+        let target_id = format!("local::{}", p.display());
+        gate.wait_for(
+            &format!("workspace {target_id} active"),
+            |cx| {
+                gate.window
+                    .update(cx, |shell, _, cx| {
+                        shell.dialog.is_none()
+                            && shell
+                                .sidebar_model
+                                .read(cx)
+                                .active_workspace_record(cx)
+                                .is_some_and(|w| w.id.as_ref() == target_id)
+                    })
+                    .unwrap_or(false)
+            },
+            WAIT_TIMEOUT,
+            cx,
+        )
+        .await?;
+    }
+
+    let id_a = format!("local::{}", canon_a.display());
+    let id_b = format!("local::{}", canon_b.display());
+
+    // Open ws-alpha and check pwd + start a live marker variable.
+    gate.click(&format!("ws-row-{id_a}"), cx).await?;
+    gate.wait_term_contains("%", WAIT_TIMEOUT, cx).await?;
+    gate.run_shell_command("pwd; WS_KEEP=alpha-alive-42", cx)
+        .await?;
+    gate.wait_term_contains("ws-alpha", WAIT_TIMEOUT, cx)
+        .await?;
+
+    // Switch to ws-beta and check pwd + confirm it is a separate shell.
+    gate.click(&format!("ws-row-{id_b}"), cx).await?;
+    gate.wait_term_contains("%", WAIT_TIMEOUT, cx).await?;
+    gate.run_shell_command("pwd; echo \"val=$WS_KEEP\"", cx)
+        .await?;
+    gate.wait_term_contains("ws-beta", WAIT_TIMEOUT, cx).await?;
+    gate.wait_term_contains("val=", WAIT_TIMEOUT, cx).await?;
+    let beta_term = gate.active_term(cx);
+    let beta_text = cx.read_entity(&beta_term, |t, _| t.session().visible_text());
+    anyhow::ensure!(
+        !beta_text.contains("alpha-alive-42"),
+        "ws-beta unexpectedly inherited ws-alpha shell state: {beta_text}"
+    );
+
+    // Switch back to ws-alpha and verify its shell state stayed alive.
+    gate.click(&format!("ws-row-{id_a}"), cx).await?;
+    gate.run_shell_command("echo \"back=$WS_KEEP\"", cx).await?;
+    gate.wait_term_contains("back=alpha-alive-42", WAIT_TIMEOUT, cx)
+        .await?;
+
+    // Confirm a never-opened missing folder shows an error instead of a shell in another dir.
+    let missing_path = std::env::var_os("GATE_MISSING_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("Missing GATE_MISSING_DIR"))?;
+    let id_missing = format!("local::{}", missing_path.display());
+    gate.click(&format!("ws-row-{id_missing}"), cx).await?;
+    gate.wait_for(
+        "missing folder error shown in pane",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .tab_groups
+                        .read(cx)
+                        .missing_folder_error()
+                        .is_some_and(|e| e.contains("Folder not found"))
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    // Capture the missing-folder error view directly.
+    gate.frame(cx)?;
+    gate.shot("missing-folder-error", cx)?;
+    // Switch back to ws-alpha for the journey screenshot.
+    gate.click(&format!("ws-row-{id_a}"), cx).await?;
+    gate.frame(cx)?;
+    Ok(())
+}
+
+async fn tab_bar_new_and_agent(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    // Open a second live shell via `+` -> New Terminal.
+    gate.click("tab-new-1", cx).await?;
+    gate.click("new-tab-terminal", cx).await?;
+    gate.wait_for(
+        "second terminal tab added",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .tab_groups
+                        .read(cx)
+                        .layout
+                        .groups
+                        .get(&1)
+                        .is_some_and(|g| g.tabs.len() == 2)
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.wait_term_contains("%", WAIT_TIMEOUT, cx).await?;
+    gate.run_shell_command("echo second-shell-ok", cx).await?;
+    gate.wait_term_count("second-shell-ok", 2, WAIT_TIMEOUT, cx)
+        .await?;
+
+    // Launch stub agent via `+` -> Claude (from STUB_AGENT_DIR on PATH).
+    gate.click("tab-new-1", cx).await?;
+    gate.frame(cx)?;
+    gate.shot("new-tab-menu", cx)?;
+    gate.click("new-tab-agent-claude", cx).await?;
+    gate.wait_for(
+        "Claude tab labeled",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .tab_groups
+                        .read(cx)
+                        .layout
+                        .groups
+                        .get(&1)
+                        .and_then(|g| g.active_tab())
+                        .is_some_and(|t| t.title.as_ref() == "Claude")
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.wait_term_contains("GOLDEN_STUB_AGENT_READY", WAIT_TIMEOUT, cx)
+        .await?;
+
+    // Close the active Claude tab (confirm Stop since agent is running) and prove neighbour
+    // terminal stays live (not frozen hidden) by running a fresh command in it.
+    gate.click("pill-close-Claude", cx).await?;
+    gate.wait_for(
+        "close confirmation shown for running agent tab",
+        |_| orca_workbench::gate_bounds::get("confirm-accept").is_some(),
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.click("confirm-accept", cx).await?;
+    gate.wait_for(
+        "Claude tab closed leaving 2 shell tabs",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .tab_groups
+                        .read(cx)
+                        .layout
+                        .groups
+                        .get(&1)
+                        .is_some_and(|g| g.tabs.len() == 2)
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.run_shell_command("echo neighbour-live-ok", cx).await?;
+    gate.wait_term_count("neighbour-live-ok", 2, WAIT_TIMEOUT, cx)
+        .await?;
+    Ok(())
+}
+
+async fn worktree_remove_dirty(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let repo = repo_env()?;
+    let wt_name = "golden-dirty-rm";
+    let wt_id = gate
+        .create_worktree_via_ui(&repo, "main", wt_name, cx)
+        .await?;
+    let wt_path = repo
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("no parent"))?
+        .join(wt_name);
+    let dirty_file = wt_path.join("uncommitted.txt");
+    std::fs::write(&dirty_file, "do not lose")?;
+
+    // Open remove dialog and verify it warns about uncommitted changes and refuses normal Remove.
+    gate.click(&format!("ws-remove-{wt_id}"), cx).await?;
+    gate.wait_for(
+        "dirty warning shown with force button",
+        |_| orca_workbench::gate_bounds::get("confirm-force").is_some(),
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    anyhow::ensure!(
+        orca_workbench::gate_bounds::get("confirm-accept").is_none(),
+        "Normal Remove button must not be shown for a dirty worktree"
+    );
+    gate.shot("worktree-remove-dirty-dialog", cx)?;
+    gate.click("confirm-cancel", cx).await?;
+    gate.wait_for(
+        "remove dialog closed after cancel",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, _| shell.confirm.is_none())
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    anyhow::ensure!(dirty_file.exists(), "Cancelled removal deleted dirty file!");
+
+    // Reopen remove dialog and explicitly click Force remove.
+    gate.click(&format!("ws-remove-{wt_id}"), cx).await?;
+    gate.wait_for(
+        "dirty remove dialog reopened",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, _| {
+                    matches!(
+                        shell.confirm.as_ref(),
+                        Some(orca_workbench::confirm::ConfirmDialog::RemoveWorkspace {
+                            check: Some(
+                                orca_workbench::catalog::WorktreeRemovalCheck::Dirty { .. }
+                            ),
+                            ..
+                        })
+                    )
+                })
+                .unwrap_or(false)
+                && orca_workbench::gate_bounds::get("confirm-force").is_some()
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.click("confirm-force", cx).await?;
+    gate.wait_for(
+        "dirty worktree removed",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    shell.confirm.is_none()
+                        && shell.sidebar_model.read(cx).row_entity(&wt_id).is_none()
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    anyhow::ensure!(!wt_path.exists(), "Removed worktree dir still exists");
+
+    // Verify removing a folder workspace never deletes files on disk.
+    let folder = std::env::current_dir()?.join("keep-folder");
+    std::fs::create_dir_all(&folder)?;
+    let keep_file = folder.join("important.txt");
+    std::fs::write(&keep_file, "keep me")?;
+    let canon_folder = folder.canonicalize()?;
+    gate.click("add-workspace", cx).await?;
+    gate.click("field-0", cx).await?;
+    gate.type_text(&canon_folder.display().to_string(), cx)
+        .await?;
+    gate.click("create", cx).await?;
+    let folder_id = format!("local::{}", canon_folder.display());
+    gate.wait_for(
+        "folder workspace added",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .sidebar_model
+                        .read(cx)
+                        .row_entity(&folder_id)
+                        .is_some()
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.click(&format!("ws-remove-{folder_id}"), cx).await?;
+    gate.click("confirm-accept", cx).await?;
+    gate.wait_for(
+        "folder workspace removed from sidebar",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .sidebar_model
+                        .read(cx)
+                        .row_entity(&folder_id)
+                        .is_none()
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    anyhow::ensure!(
+        keep_file.exists() && std::fs::read_to_string(&keep_file)? == "keep me",
+        "Removing folder workspace deleted files on disk!"
+    );
     Ok(())
 }

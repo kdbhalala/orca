@@ -161,3 +161,45 @@ impl TreeHandle {
         }
     }
 }
+
+/// Kills a process and its group (when `pid` leads its own process group) or just `pid`.
+/// For interactive PTY shells whose jobs live in separate groups, use `pty_retire` instead.
+#[cfg(unix)]
+pub fn kill_process_tree(pid: u32) {
+    let Ok(raw) = i32::try_from(pid) else {
+        return;
+    };
+    if raw <= 1 {
+        return;
+    }
+    let target = nix::unistd::Pid::from_raw(raw);
+    if nix::unistd::getpgid(Some(target)) == Ok(target) {
+        let _ = nix::sys::signal::killpg(target, nix::sys::signal::Signal::SIGKILL);
+    } else {
+        let _ = nix::sys::signal::kill(target, nix::sys::signal::Signal::SIGKILL);
+    }
+}
+
+/// Kills a spawned PTY process and its descendants via Toolhelp32 snapshot.
+#[cfg(windows)]
+pub fn kill_process_tree(pid: u32) {
+    if pid <= 1 {
+        return;
+    }
+    let mut targets = super::table::read_process_table()
+        .map(|rows| super::table::descendants(&rows, pid))
+        .unwrap_or_default();
+    targets.push(pid);
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    for p in targets {
+        // SAFETY: plain Win32 call; handle is checked and closed immediately.
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, p) };
+        if !handle.is_null() {
+            unsafe {
+                let _ = TerminateProcess(handle, 1);
+                CloseHandle(handle);
+            }
+        }
+    }
+}

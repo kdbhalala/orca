@@ -33,6 +33,7 @@ pub struct WorkbenchShell {
     pub status_bar: Entity<StatusBarView>,
     pub right: Entity<RightSidebarView>,
     pub dialog: Option<crate::palette::Dialog>,
+    pub confirm: Option<crate::confirm::ConfirmDialog>,
     pub(crate) select: crate::sidebar::OnSelectWorkspace,
     sidebar_open: bool,
     zoom_factor: f32,
@@ -56,81 +57,107 @@ impl WorkbenchShell {
         let target = right.clone();
         let model_for_select = sidebar_model.clone();
         let status_for_select = status_bar.clone();
-        let on_select = Rc::new(move |ws_id: SharedString, _w: &mut Window, cx: &mut App| {
-            let next_status = model_for_select.update(cx, |model, cx| {
-                model.select_workspace(ws_id, cx);
-                status_from_model(model, cx)
-            });
-            let active = model_for_select.read(cx).active_workspace_record(cx);
-            target.update(cx, |r, cx| {
-                *r = RightSidebarView::new(true);
-                if let Some(ws) = &active
-                    && matches!(ws.host_kind, crate::HostKind::Local | crate::HostKind::Ssh)
+        let on_select = Rc::new(
+            move |ws_id: SharedString, window: &mut Window, cx: &mut App| {
+                // Reselecting the active workspace is a no-op so SSH right-panel state stays intact.
+                if model_for_select.read(cx).active_workspace_id.as_ref() == Some(&ws_id)
+                    && tabs.read(cx).active_workspace.as_ref() == Some(&ws_id)
                 {
-                    let host = (ws.host_kind == crate::HostKind::Ssh).then(|| ws.host_id.clone());
-                    let workspace = ws.id.clone();
-                    let tree = tabs.downgrade();
-                    if let Some(path) = ws.path.clone() {
-                        let tree = tree.clone();
-                        let workspace = workspace.clone();
-                        let host = host.clone();
-                        let panel = target.downgrade();
-                        r.on_review = Some(Rc::new(move |paths, cx| {
+                    return;
+                }
+                let next_status = model_for_select.update(cx, |model, cx| {
+                    model.select_workspace(ws_id, cx);
+                    status_from_model(model, cx)
+                });
+                let active = model_for_select.read(cx).active_workspace_record(cx);
+                target.update(cx, |r, cx| {
+                    *r = RightSidebarView::new(true);
+                    if let Some(ws) = &active
+                        && matches!(ws.host_kind, crate::HostKind::Local | crate::HostKind::Ssh)
+                    {
+                        let host =
+                            (ws.host_kind == crate::HostKind::Ssh).then(|| ws.host_id.clone());
+                        let workspace = ws.id.clone();
+                        let tree = tabs.downgrade();
+                        if let Some(path) = ws.path.clone() {
+                            let tree = tree.clone();
+                            let workspace = workspace.clone();
+                            let host = host.clone();
+                            let panel = target.downgrade();
+                            r.on_review = Some(Rc::new(move |paths, cx| {
+                                let _ = tree.update(cx, |t, cx| {
+                                    t.review(
+                                        workspace.clone(),
+                                        path.to_string(),
+                                        host.clone(),
+                                        paths,
+                                        panel.clone(),
+                                        cx,
+                                    )
+                                });
+                            }));
+                        }
+                        let root = ws.path.clone();
+                        r.set_on_open_file(Rc::new(move |path, _, cx| {
                             let _ = tree.update(cx, |t, cx| {
-                                t.review(
-                                    workspace.clone(),
-                                    path.to_string(),
-                                    host.clone(),
-                                    paths,
-                                    panel.clone(),
-                                    cx,
-                                )
+                                t.open_file(path, workspace.clone(), root.clone(), host.clone(), cx)
                             });
                         }));
                     }
-                    let root = ws.path.clone();
-                    r.set_on_open_file(Rc::new(move |path, _, cx| {
-                        let _ = tree.update(cx, |t, cx| {
-                            t.open_file(path, workspace.clone(), root.clone(), host.clone(), cx)
-                        });
-                    }));
-                }
-                if let Some(ws) = &active
-                    && ws.host_kind == crate::HostKind::Local
-                    && let Some(path) = &ws.path
-                {
-                    r.set_root_path(
-                        std::path::PathBuf::from(path.as_ref()),
-                        ws.kind.is_folder(),
-                        cx,
-                    );
-                }
-                cx.notify();
-            });
-            let remote = active
-                .as_ref()
-                .filter(|ws| ws.host_kind == crate::HostKind::Ssh)
-                .map(|ws| crate::remote::open(ws, &target, cx).into());
-            tabs.update(cx, |t, cx| {
-                t.remote = remote.and_then(|view| {
-                    let group = t.layout.groups.get(&t.layout.focused_group_id)?;
-                    let terminal = group
-                        .tabs
-                        .iter()
-                        .find(|tab| tab.kind == crate::tab_groups::WorkbenchTabKind::Terminal)?
-                        .id;
-                    if let Some(group) = t.layout.groups.get_mut(&t.layout.focused_group_id) {
-                        group.activate(terminal);
+                    if let Some(ws) = &active
+                        && ws.host_kind == crate::HostKind::Local
+                        && let Some(path) = &ws.path
+                    {
+                        r.set_root_path(
+                            std::path::PathBuf::from(path.as_ref()),
+                            ws.kind.is_folder(),
+                            cx,
+                        );
                     }
-                    Some((terminal, view))
+                    cx.notify();
                 });
-                cx.notify();
+                tabs.update(cx, |t, cx| {
+                    t.switch_workspace(active.as_ref(), &target, window, cx);
+                });
+                status_for_select.update(cx, |sb, cx| sb.set_state(next_status, cx));
+            },
+        );
+
+        let shell_for_remove = cx.entity().downgrade();
+        let on_remove = Rc::new(move |ws_id: SharedString, _w: &mut Window, cx: &mut App| {
+            let _ = shell_for_remove.update(cx, |shell, cx| {
+                shell.prompt_remove_workspace(ws_id, cx);
             });
-            status_for_select.update(cx, |sb, cx| sb.set_state(next_status, cx));
         });
 
-        let sidebar =
-            cx.new(|cx| LeftSidebarView::new(sidebar_model.clone(), Some(on_select.clone()), cx));
+        let shell_for_close = cx.entity().downgrade();
+        let right_for_new = right.clone();
+        let tabs_for_new = tab_groups.clone();
+        tab_groups.update(cx, |tg, _| {
+            tg.set_on_request_close_tab(Rc::new(move |pending, cx| {
+                let _ = shell_for_close.update(cx, |shell, cx| {
+                    shell.prompt_close_tab(pending, cx);
+                });
+            }));
+            tg.set_on_new_terminal(Rc::new(move |group_id, window, cx| {
+                let tabs = tabs_for_new.clone();
+                let right = right_for_new.clone();
+                window.defer(cx, move |window, cx| {
+                    tabs.update(cx, |t, cx| {
+                        t.open_new_terminal_tab(group_id, &right, window, cx);
+                    });
+                });
+            }));
+        });
+
+        let sidebar = cx.new(|cx| {
+            LeftSidebarView::new_with_remove(
+                sidebar_model.clone(),
+                Some(on_select.clone()),
+                Some(on_remove),
+                cx,
+            )
+        });
         let rail = cx.new(|_| AppRailView::new(rail_config, None));
 
         Self {
@@ -143,9 +170,61 @@ impl WorkbenchShell {
             status_bar,
             right,
             dialog: None,
+            confirm: None,
             select: on_select,
             sidebar_open: true,
             zoom_factor: 1.0,
+        }
+    }
+
+    /// Terminates every live terminal process tree across all workspaces before app exit.
+    pub fn shutdown_all_terminals(&self, cx: &App) {
+        self.tab_groups.read(cx).terminate_all_terminals(cx);
+    }
+
+    /// Binds and spawns the initial active workspace (if any) in its own directory.
+    pub fn bind_initial_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.sidebar_model.read(cx).active_workspace_record(cx);
+        if let Some(ws) = active {
+            let right = self.right.clone();
+            if ws.host_kind == crate::HostKind::Local
+                && let Some(path) = &ws.path
+            {
+                let workspace = ws.id.clone();
+                let root = ws.path.clone();
+                let tree = self.tab_groups.downgrade();
+                let panel = right.downgrade();
+                let review_path = path.to_string();
+                right.update(cx, |r, cx| {
+                    r.set_root_path(
+                        std::path::PathBuf::from(path.as_ref()),
+                        ws.kind.is_folder(),
+                        cx,
+                    );
+                    let tree_r = tree.clone();
+                    let ws_r = workspace.clone();
+                    r.on_review = Some(Rc::new(move |paths, cx| {
+                        let _ = tree_r.update(cx, |t, cx| {
+                            t.review(
+                                ws_r.clone(),
+                                review_path.clone(),
+                                None,
+                                paths,
+                                panel.clone(),
+                                cx,
+                            )
+                        });
+                    }));
+                    r.set_on_open_file(Rc::new(move |p, _, cx| {
+                        let _ = tree.update(cx, |t, cx| {
+                            t.open_file(p, workspace.clone(), root.clone(), None, cx)
+                        });
+                    }));
+                });
+            }
+            self.tab_groups.update(cx, |t, cx| {
+                t.bind_initial_workspace(&ws, &right, window, cx);
+            });
         }
     }
 
@@ -191,6 +270,7 @@ impl WorkbenchShell {
                 });
                 if let Some(group_id) = found {
                     layout.focused_group_id = group_id;
+                    tabs.sync_terminal_visibility(cx);
                     cx.notify();
                 }
             });
@@ -371,6 +451,7 @@ impl Render for WorkbenchShell {
             .track_focus(&self.keyboard)
             .capture_key_down(cx.listener(Self::key))
             .children(self.overlay(&theme, cx))
+            .children(self.confirm_overlay(&theme, cx))
     }
 }
 

@@ -103,6 +103,60 @@ impl SplitTerminalView {
     }
 
     #[must_use]
+    pub fn active_view(&self) -> Option<Entity<TerminalView>> {
+        self.panes.get(&self.layout.focused).cloned()
+    }
+
+    #[must_use]
+    pub fn all_views(&self) -> Vec<Entity<TerminalView>> {
+        let mut out: Vec<_> = self.panes.values().cloned().collect();
+        if let Some(f) = &self.floating_view {
+            out.push(f.clone());
+        }
+        out
+    }
+
+    pub fn set_visible(&self, visible: bool, cx: &mut gpui::App) {
+        for view in self.all_views() {
+            view.update(cx, |v, cx| v.set_visible(visible, cx));
+        }
+    }
+
+    pub fn terminate_all_async(&self, is_agent: bool, cx: &gpui::App) {
+        for view in self.all_views() {
+            view.read(cx).session().terminate_async(is_agent);
+        }
+    }
+
+    pub fn collect_pty_items(
+        &self,
+        preserve_bg: bool,
+        cx: &gpui::App,
+    ) -> Vec<(std::sync::Arc<orca_pty::PtySession>, bool)> {
+        self.all_views()
+            .into_iter()
+            .filter_map(|v| v.read(cx).session().pty_arc().map(|p| (p, preserve_bg)))
+            .collect()
+    }
+
+    pub fn collect_retire_plans(
+        &self,
+        is_agent: bool,
+        cx: &gpui::App,
+    ) -> Vec<orca_pty::TerminatePlan> {
+        self.all_views()
+            .into_iter()
+            .filter_map(|v| v.read(cx).session().start_retire(is_agent))
+            .collect()
+    }
+
+    pub fn terminate_all(&self, cx: &gpui::App) {
+        for view in self.all_views() {
+            view.read(cx).session().terminate();
+        }
+    }
+
+    #[must_use]
     pub fn floating_state(&self) -> &FloatingTerminalState {
         &self.floating
     }
@@ -156,7 +210,9 @@ impl SplitTerminalView {
         let Some(next) = self.layout.close_pane(target) else {
             return false;
         };
-        self.panes.remove(&target);
+        if let Some(removed) = self.panes.remove(&target) {
+            removed.read(cx).session().terminate_async(false);
+        }
         self.pane_titles.remove(&target);
         if let Some(view) = self.panes.get(&next) {
             let handle = view.read(cx).focus_handle(cx);

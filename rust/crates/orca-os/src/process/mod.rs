@@ -1,9 +1,13 @@
 //! Async process host (T05): byte-capped output, timeouts, verified tree kill.
 
+pub mod login_path;
 pub mod path_budget;
 pub mod probe;
+pub mod pty_retire;
 pub mod table;
 mod tree;
+
+pub use login_path::{effective_path, login_shell_path, merge_paths};
 
 use std::future::Future;
 use std::io;
@@ -14,7 +18,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
-pub use tree::KillVerdict;
+pub use tree::{KillVerdict, kill_process_tree};
 
 pub const DEFAULT_OUTPUT_CAP: usize = 16 * 1024 * 1024;
 const KILL_REAP_WAIT: Duration = Duration::from_secs(2);
@@ -31,6 +35,8 @@ pub struct ProcessSpec {
     pub max_stdout_bytes: usize,
     pub max_stderr_bytes: usize,
     pub timeout: Option<Duration>,
+    /// Unix: start in a new session (`setsid`) without a controlling terminal.
+    pub new_session: bool,
 }
 
 impl ProcessSpec {
@@ -48,6 +54,7 @@ impl ProcessSpec {
             max_stdout_bytes: DEFAULT_OUTPUT_CAP,
             max_stderr_bytes: DEFAULT_OUTPUT_CAP,
             timeout: None,
+            new_session: false,
         }
     }
 }
@@ -141,7 +148,19 @@ fn build_command(spec: &ProcessSpec) -> Command {
             .map(|(k, v)| (k, v)),
     );
     #[cfg(unix)]
-    cmd.process_group(0);
+    if spec.new_session {
+        // SAFETY: `setsid()` is async-signal-safe and takes no pointers.
+        unsafe {
+            cmd.pre_exec(|| {
+                if nix::libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    } else {
+        cmd.process_group(0);
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
@@ -271,6 +290,24 @@ impl ProcessHost for TokioProcessHost {
         result.stdout = out.buf;
         result.stderr = err.buf;
         Ok(result)
+    }
+}
+
+/// Runs `TokioProcessHost::run` synchronously from any thread (including inside a tokio runtime).
+pub fn run_bounded_blocking(spec: ProcessSpec) -> Result<ProcessOutput, ProcessError> {
+    let exec = move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(ProcessError::Io)?;
+        rt.block_on(TokioProcessHost.run(spec))
+    };
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::spawn(exec)
+            .join()
+            .map_err(|_| ProcessError::Io(io::Error::other("bounded runner thread panicked")))?
+    } else {
+        exec()
     }
 }
 

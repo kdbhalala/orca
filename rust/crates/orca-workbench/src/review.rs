@@ -52,6 +52,7 @@ impl TabGroupTreeView {
             v
         });
         self.attach_tab_view(id, view.into());
+        self.sync_terminal_visibility(cx);
         cx.notify()
     }
 }

@@ -244,6 +244,62 @@ impl TerminalSession {
         }
     }
 
+    /// Spawns a local shell in `cwd` inheriting the current process environment.
+    pub fn spawn_shell_in_dir(
+        cwd: &std::path::Path,
+        cols: usize,
+        rows: usize,
+        scrollback: usize,
+    ) -> Result<Self, TerminalSessionError> {
+        let req = ShellRequest {
+            cwd: Some(cwd.to_path_buf()),
+            ..Default::default()
+        };
+        let env_opts = PtyEnvOptions {
+            inherited: std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                .collect(),
+            ..Default::default()
+        };
+        Self::spawn_shell(&req, &env_opts, cols, rows, scrollback)
+    }
+
+    /// Spawns a resolved executable directly in `cwd` without a shell string.
+    /// Uses the same effective `PATH` (including login-shell entries) that agent discovery uses.
+    pub fn spawn_program_in_dir(
+        program: &std::path::Path,
+        args: &[String],
+        cwd: &std::path::Path,
+        cols: usize,
+        rows: usize,
+        scrollback: usize,
+    ) -> Result<Self, TerminalSessionError> {
+        let size = GridSize::clamped(cols, rows);
+        let mut inherited: std::collections::BTreeMap<String, String> = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect();
+        if let Some(eff_path) = orca_os::process::effective_path()
+            && let Some(path_str) = eff_path.to_str()
+        {
+            inherited.retain(|k, _| !k.eq_ignore_ascii_case("PATH"));
+            inherited.insert("PATH".to_owned(), path_str.to_owned());
+        }
+        let env_opts = PtyEnvOptions {
+            inherited,
+            ..Default::default()
+        };
+        let env = orca_pty::build_pty_env(&env_opts);
+        let opts = PtyOptions {
+            shell_path: program.to_string_lossy().into_owned(),
+            shell_args: args.to_vec(),
+            cwd: cwd.to_path_buf(),
+            env,
+            cols: size.cols as u16,
+            rows: size.rows as u16,
+        };
+        Self::spawn_pty(opts, scrollback)
+    }
+
     /// Spawns a local shell via `orca-pty` using `ShellRequest`.
     pub fn spawn_shell(
         req: &ShellRequest,
@@ -596,10 +652,64 @@ impl TerminalSession {
     pub fn has_pty(&self) -> bool {
         self.pty.is_some() || self.write_tx.is_some()
     }
+
+    #[must_use]
+    pub fn pid(&self) -> Option<u32> {
+        self.pty.as_ref().and_then(|p| p.pid())
+    }
+
+    #[must_use]
+    pub fn pty_arc(&self) -> Option<Arc<PtySession>> {
+        self.pty.clone()
+    }
+
+    /// Claims retirement synchronously on the caller's thread so `Drop` neither races nor blocks,
+    /// then runs the `ps` snapshot, job sweep, and SIGHUP grace wait on a background thread.
+    pub fn terminate_async(&self, is_agent: bool) {
+        let Some(pty) = self.pty.clone() else {
+            return;
+        };
+        if !pty.try_claim_retire() {
+            return;
+        }
+        let spawned = std::thread::Builder::new()
+            .name("orca-pty-retire".into())
+            .spawn({
+                let pty = Arc::clone(&pty);
+                move || {
+                    if let Some(plan) = pty.run_claimed_retire(!is_agent) {
+                        let deadline = std::time::Instant::now()
+                            + orca_os::process::pty_retire::ROOT_SHELL_HANGUP_GRACE;
+                        if !plan.wait_until(deadline) {
+                            plan.escalate_if_alive();
+                        }
+                    }
+                }
+            });
+        if spawned.is_err() {
+            pty.release_retire_claim();
+        }
+    }
+
+    /// Starts retirement immediately and returns the plan so app quit can share ONE deadline.
+    #[must_use]
+    pub fn start_retire(&self, is_agent: bool) -> Option<orca_pty::TerminatePlan> {
+        self.pty.as_ref()?.start_retire(!is_agent)
+    }
+
+    /// Graceful bounded termination (idempotent; no-op once exited or already retiring).
+    pub fn terminate(&self) {
+        if let Some(pty) = &self.pty {
+            let deadline =
+                std::time::Instant::now() + orca_os::process::pty_retire::ROOT_SHELL_HANGUP_GRACE;
+            pty.terminate_graceful(true, deadline);
+        }
+    }
 }
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
+        // Guarded by Lifecycle/reap_guard: no-op if already exited or already retiring.
         if let Some(pty) = self.pty.take() {
             let _ = pty.kill();
         }
@@ -694,5 +804,53 @@ mod tests {
         session.feed_bytes(b"\x1b_Ga=d,d=a\x1b\\");
         assert_eq!(session.image_placements().len(), 0);
         assert_eq!(session.image_cache_stats().entries, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_program_passes_effective_path_for_script_interpreters() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let interp_dir = dir.path().join("only-on-effective-path");
+        std::fs::create_dir(&interp_dir).expect("mkdir");
+        let interp = interp_dir.join("orca-test-interp");
+        std::fs::write(&interp, "#!/bin/sh\necho INTERP_OK:$1\n").expect("write interp");
+        std::fs::set_permissions(&interp, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod interp");
+
+        let script = dir.path().join("fake-agent");
+        std::fs::write(&script, "#!/usr/bin/env orca-test-interp\n").expect("write agent");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod agent");
+
+        let mut env_opts = PtyEnvOptions::default();
+        let eff = orca_os::process::merge_paths(
+            Some(interp_dir.as_os_str()),
+            std::env::var_os("PATH").as_deref(),
+        )
+        .expect("merged path");
+        env_opts
+            .inherited
+            .insert("PATH".to_owned(), eff.to_string_lossy().into_owned());
+        let env = orca_pty::build_pty_env(&env_opts);
+        let opts = PtyOptions {
+            shell_path: script.to_string_lossy().into_owned(),
+            shell_args: Vec::new(),
+            cwd: dir.path().to_path_buf(),
+            env,
+            cols: 80,
+            rows: 24,
+        };
+        let session = TerminalSession::spawn_pty(opts, 1_000).expect("spawn agent");
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !session.visible_text().contains("INTERP_OK:") && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            session.visible_text().contains("INTERP_OK:"),
+            "agent failed to find interpreter on effective PATH: {}",
+            session.visible_text()
+        );
+        session.terminate();
     }
 }

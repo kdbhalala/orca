@@ -22,6 +22,8 @@ pub const SIDEBAR_WIDTH_PX: f32 = 252.0;
 
 /// Callback fired when a workspace row is clicked.
 pub type OnSelectWorkspace = Rc<dyn Fn(SharedString, &mut Window, &mut gpui::App)>;
+/// Callback fired when a workspace's remove button is clicked.
+pub type OnRemoveWorkspace = Rc<dyn Fn(SharedString, &mut Window, &mut gpui::App)>;
 
 /// Leaf view owning a subscription to ONE workspace's `Entity<WorkspaceRowState>`.
 /// Updating any other workspace never notifies or repaints this view.
@@ -29,6 +31,7 @@ pub struct WorkspaceRowView {
     state: Entity<WorkspaceRowState>,
     stats: RowRenderStats,
     on_select: Option<OnSelectWorkspace>,
+    on_remove: Option<OnRemoveWorkspace>,
     _subscription: Subscription,
 }
 
@@ -37,6 +40,16 @@ impl WorkspaceRowView {
     pub fn new(
         state: Entity<WorkspaceRowState>,
         on_select: Option<OnSelectWorkspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_remove(state, on_select, None, cx)
+    }
+
+    #[must_use]
+    pub fn new_with_remove(
+        state: Entity<WorkspaceRowState>,
+        on_select: Option<OnSelectWorkspace>,
+        on_remove: Option<OnRemoveWorkspace>,
         cx: &mut Context<Self>,
     ) -> Self {
         let stats = RowRenderStats::default();
@@ -49,6 +62,7 @@ impl WorkspaceRowView {
             state,
             stats,
             on_select,
+            on_remove,
             _subscription: subscription,
         }
     }
@@ -217,6 +231,30 @@ impl Render for WorkspaceRowView {
             );
         }
 
+        if let Some(on_remove) = self.on_remove.clone() {
+            let remove_id = format!("ws-remove-{}", ws.id);
+            let remove_ws_id = ws.id.clone();
+            let hover_bg = theme.tab_hover();
+            let el = div()
+                .id(SharedString::from(remove_id.clone()))
+                .relative()
+                .flex()
+                .size(px(16.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(theme.radii().sm))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_remove(remove_ws_id.clone(), window, cx);
+                })
+                .child(icon(LucideIcon::X, px(11.0), theme.muted_foreground()));
+            #[cfg(feature = "gate")]
+            let el = el.child(crate::gate_bounds::probe(remove_id));
+            right = right.child(el);
+        }
+
         row.child(left).child(right)
     }
 }
@@ -244,6 +282,7 @@ pub struct LeftSidebarView {
     scroll_handle: UniformListScrollHandle,
     sidebar_stats: RowRenderStats,
     on_select: Option<OnSelectWorkspace>,
+    on_remove: Option<OnRemoveWorkspace>,
     _flat_subscription: Subscription,
 }
 
@@ -252,6 +291,16 @@ impl LeftSidebarView {
     pub fn new(
         model: Entity<SidebarModel>,
         on_select: Option<OnSelectWorkspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_remove(model, on_select, None, cx)
+    }
+
+    #[must_use]
+    pub fn new_with_remove(
+        model: Entity<SidebarModel>,
+        on_select: Option<OnSelectWorkspace>,
+        on_remove: Option<OnRemoveWorkspace>,
         cx: &mut Context<Self>,
     ) -> Self {
         let flat_rows = model.read(cx).flat_rows.clone();
@@ -271,7 +320,8 @@ impl LeftSidebarView {
             .collect();
         for (id, state) in ids_and_states {
             let cb = on_select.clone();
-            let view = cx.new(|cx| WorkspaceRowView::new(state, cb, cx));
+            let rm = on_remove.clone();
+            let view = cx.new(|cx| WorkspaceRowView::new_with_remove(state, cb, rm, cx));
             row_views.insert(id, view);
         }
 
@@ -281,6 +331,7 @@ impl LeftSidebarView {
             scroll_handle: UniformListScrollHandle::new(),
             sidebar_stats,
             on_select,
+            on_remove,
             _flat_subscription: flat_subscription,
         }
     }
@@ -513,7 +564,9 @@ impl Render for LeftSidebarView {
                                 this.model.read(cx).row_entity(workspace_id.as_ref())
                             {
                                 let cb = this.on_select.clone();
-                                let view = cx.new(|cx| WorkspaceRowView::new(state, cb, cx));
+                                let rm = this.on_remove.clone();
+                                let view = cx
+                                    .new(|cx| WorkspaceRowView::new_with_remove(state, cb, rm, cx));
                                 this.row_views.insert(workspace_id.clone(), view.clone());
                                 out.push(view.into_any_element());
                             }
