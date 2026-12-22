@@ -4,9 +4,9 @@ use orca_core::ids::HostId;
 use orca_editor::{Editor, Storage};
 use std::{path::PathBuf, sync::Arc};
 
-struct File {
-    path: PathBuf,
-    host: Option<SharedString>,
+pub(crate) struct File {
+    pub(crate) path: PathBuf,
+    pub(crate) host: Option<SharedString>,
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()

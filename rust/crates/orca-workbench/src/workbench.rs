@@ -70,6 +70,24 @@ impl WorkbenchShell {
                     let host = (ws.host_kind == crate::HostKind::Ssh).then(|| ws.host_id.clone());
                     let workspace = ws.id.clone();
                     let tree = tabs.downgrade();
+                    if let Some(path) = ws.path.clone() {
+                        let tree = tree.clone();
+                        let workspace = workspace.clone();
+                        let host = host.clone();
+                        let panel = target.downgrade();
+                        r.on_review = Some(Rc::new(move |paths, cx| {
+                            let _ = tree.update(cx, |t, cx| {
+                                t.review(
+                                    workspace.clone(),
+                                    path.to_string(),
+                                    host.clone(),
+                                    paths,
+                                    panel.clone(),
+                                    cx,
+                                )
+                            });
+                        }));
+                    }
                     r.set_on_open_file(Rc::new(move |path, _, cx| {
                         let _ = tree.update(cx, |t, cx| {
                             t.open_file(path, workspace.clone(), host.clone(), cx)

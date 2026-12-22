@@ -29,6 +29,7 @@ type ClickHandler = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>;
 pub const RIGHT_SIDEBAR_WIDTH_PX: f32 = 296.0;
 pub const EXPLORER_ROW_HEIGHT_PX: f32 = 24.0;
 
+type OnReview = Rc<dyn Fn(Vec<(String, bool)>, &mut gpui::App)>;
 pub type OnOpenFile = Rc<dyn Fn(PathBuf, &mut Window, &mut gpui::App)>;
 pub type OnSourceControlAction = Rc<dyn Fn(ScAction, &mut Window, &mut gpui::App)>;
 
@@ -54,6 +55,7 @@ pub struct RightSidebarView {
     pub(crate) remote: Option<tokio::sync::mpsc::UnboundedSender<crate::remote::Request>>,
     input: Option<gpui::FocusHandle>,
     explorer_scroll: UniformListScrollHandle,
+    pub(crate) on_review: Option<OnReview>,
     on_open_file: Option<OnOpenFile>,
     on_sc_action: Option<OnSourceControlAction>,
 }
@@ -73,6 +75,7 @@ impl RightSidebarView {
             remote: None,
             input: None,
             explorer_scroll: UniformListScrollHandle::new(),
+            on_review: None,
             on_open_file: None,
             on_sc_action: None,
         }

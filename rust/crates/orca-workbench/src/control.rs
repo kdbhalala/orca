@@ -143,6 +143,20 @@ impl RightSidebarView {
             );
         }
 
+        if let Some(open) = self.on_review.clone() {
+            let paths = staged
+                .iter()
+                .map(|e| (e.path.clone(), true))
+                .chain(unstaged.iter().map(|e| (e.path.clone(), false)))
+                .collect::<Vec<_>>();
+            header = header.child(
+                div()
+                    .id("review")
+                    .cursor_pointer()
+                    .child("View all")
+                    .on_click(move |_, _, cx| open(paths.clone(), cx)),
+            );
+        }
         let mut sections = div()
             .flex()
             .flex_col()
@@ -267,6 +281,8 @@ impl RightSidebarView {
             FileStatus::Deleted => theme.git_deleted(),
         };
         let hover_bg = theme.worktree_sidebar_accent();
+        let review_path = path.to_string();
+        let open = self.on_review.clone();
         let path_owned = path.to_owned();
         let on_sc = self.on_sc_action.clone();
         let action_icon = if is_staged {
@@ -291,11 +307,18 @@ impl RightSidebarView {
             .hover(move |s| s.bg(hover_bg))
             .child(
                 div()
+                    .id("review-file")
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        if let Some(cb) = &open {
+                            cb(vec![(review_path.clone(), is_staged)], cx)
+                        }
+                    })
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(6.))
                     .child(
                         div()
                             .text_size(px(theme.styleguide.subtext_font_px))

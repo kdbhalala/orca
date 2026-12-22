@@ -54,7 +54,7 @@ pub(crate) async fn connect(alias: &str) -> Result<SshClient, String> {
     .await
     .map_err(err)
 }
-async fn run(client: &SshClient, cmd: &str) -> Result<Vec<u8>, String> {
+pub(crate) async fn run(client: &SshClient, cmd: &str) -> Result<Vec<u8>, String> {
     let out = client
         .exec_output(
             cmd,
