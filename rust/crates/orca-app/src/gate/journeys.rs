@@ -948,6 +948,26 @@ async fn source_control_open_diff(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Res
         gate.press_spec("escape", cx)?;
         gate.frame(cx)?;
     }
+    std::fs::write(&changed, original.replace("world", "outside change"))?;
+    gate.wait_for(
+        "review updates after external edit",
+        |cx| {
+            gate.window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .tab_groups
+                        .read(cx)
+                        .active_review_text(cx)
+                        .is_some_and(|t| {
+                            t.contains("outside change") && !t.contains("golden daily loop")
+                        })
+                })
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
     Ok(())
 }
 

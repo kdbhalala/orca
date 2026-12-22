@@ -1,0 +1,62 @@
+use super::*;
+use orca_fs::watch::{WatchManager, paths_equal_clean};
+use std::path::Path;
+
+impl Review {
+    pub(super) fn watch(&mut self, cx: &mut Context<Self>) {
+        if self.target.host.is_some() {
+            return;
+        }
+        static MANAGER: std::sync::LazyLock<WatchManager> =
+            std::sync::LazyLock::new(WatchManager::new);
+        let root = std::path::PathBuf::from(&self.target.root);
+        for index in [false, true] {
+            let root = root.clone();
+            let paths = self.target.paths.clone();
+            self.watchers.push(cx.spawn(async move |this, cx| {
+                let Some((files, mut sub)) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut root = orca_fs::ops::canonicalize_clean(&root);
+                        let files = if index {
+                            let git = root.join(".git");
+                            root = if git.is_file() {
+                                let data = std::fs::read_to_string(git).ok()?;
+                                orca_fs::ops::canonicalize_clean(
+                                    &root.join(data.strip_prefix("gitdir: ")?.trim()),
+                                )
+                            } else {
+                                git
+                            };
+                            vec![root.join("index")]
+                        } else {
+                            paths.into_iter().map(|(path, _)| root.join(path)).collect()
+                        };
+                        Some((files, MANAGER.watch_default(root).ok()?))
+                    })
+                    .await
+                else {
+                    return;
+                };
+                while let Some(events) = sub.recv().await {
+                    if events.iter().any(|event| {
+                        files
+                            .iter()
+                            .any(|path| paths_equal_clean(path, Path::new(&event.absolute_path)))
+                    }) && this
+                        .update(cx, |v, cx| {
+                            if v.busy {
+                                v.dirty = true
+                            } else {
+                                v.reload(None, cx)
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+}

@@ -1,4 +1,7 @@
 mod backend;
+mod watch;
+use futures::StreamExt;
+use gpui::prelude::FluentBuilder;
 mod rows;
 use crate::tab_bar::TabGroupTreeView;
 use backend::Target;
@@ -12,12 +15,15 @@ use std::sync::Arc;
 pub struct Review {
     target: Target,
     panel: Option<WeakEntity<crate::right_sidebar::RightSidebarView>>,
-    docs: Arc<Vec<Document>>,
+    docs: Vec<Arc<Document>>,
     rows: Vec<(usize, Row)>,
     collapsed: std::collections::HashSet<usize>,
+    layout_loaded: bool,
     side: bool,
     pending: Option<(usize, usize)>,
     message: String,
+    watchers: Vec<Task<()>>,
+    dirty: bool,
     busy: bool,
     comments: Vec<Value>,
     draft: Option<(usize, usize, Entity<TextField>, Subscription)>,
@@ -51,6 +57,7 @@ impl TabGroupTreeView {
         let view = cx.new(|cx| {
             let mut v = Review::new(target, cx);
             v.panel = Some(panel);
+            v.watch(cx);
             v.reload(None, cx);
             v
         });
@@ -63,7 +70,7 @@ impl Review {
     #[cfg(feature = "gate")]
     pub fn doc_text(&self) -> String {
         let mut out = String::new();
-        for (_, row) in &self.rows {
+        for (id, row) in &self.rows {
             match row {
                 Row::Code(old, new) => {
                     for line in [old.as_ref(), new.as_ref()].into_iter().flatten() {
@@ -74,7 +81,7 @@ impl Review {
                     }
                 }
                 Row::File => {
-                    if let Some(doc) = self.docs.first() {
+                    if let Some(doc) = self.docs.get(*id) {
                         out.push_str(&doc.path);
                         out.push('\n');
                     }
@@ -91,9 +98,12 @@ impl Review {
             docs: Default::default(),
             rows: vec![],
             collapsed: Default::default(),
+            layout_loaded: false,
             side: false,
             pending: None,
             message: String::new(),
+            watchers: vec![],
+            dirty: false,
             busy: false,
             comments: vec![],
             draft: None,
@@ -106,6 +116,9 @@ impl Review {
     fn rebuild(&mut self) {
         self.rows.clear();
         for (i, d) in self.docs.iter().enumerate() {
+            if d.error.is_none() && d.diff.files().is_empty() {
+                continue;
+            }
             if self.collapsed.contains(&i) {
                 self.rows.push((i, Row::File));
                 continue;
@@ -121,19 +134,56 @@ impl Review {
         self.busy = true;
         self.message = "Loading…".into();
         let target = self.target.clone();
-        let docs = self.docs.clone();
+        let change = action.map(|(i, h, discard)| (self.docs[i].clone(), h, discard));
+        if self.docs.is_empty() {
+            self.docs = target
+                .paths
+                .iter()
+                .map(|(p, s)| {
+                    let mut d = Document::new(p.clone(), *s, Default::default(), None);
+                    d.error = Some("Loading…".into());
+                    Arc::new(d)
+                })
+                .collect();
+            self.rebuild();
+        }
+        let executor = cx.background_executor().clone();
         let task = cx.background_spawn(async move {
-            if let Some((i, h, discard)) = action {
-                target.change(&docs[i], h, discard)?;
+            if let Some((doc, h, discard)) = change {
+                target.change(&doc, h, discard)?;
             }
-            Ok::<_, String>((target.load()?, target.comments(None)))
+            Ok::<_, String>(target)
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let result = async {
+                let target = task.await?;
+                let mut loads = futures::stream::iter(0..target.paths.len())
+                    .map(|i| {
+                        let one = Target {
+                            paths: vec![target.paths[i].clone()],
+                            root: target.root.clone(),
+                            host: target.host.clone(),
+                            workspace: target.workspace.clone(),
+                        };
+                        executor.spawn(async move { (i, one.load_slot()) })
+                    })
+                    .buffer_unordered(8);
+                while let Some((i, doc)) = loads.next().await {
+                    this.update(cx, |v, cx| {
+                        v.docs[i] = Arc::new(doc);
+                        v.rebuild();
+                        cx.notify()
+                    })
+                    .map_err(|e| e.to_string())?;
+                }
+                drop(loads);
+                Ok::<_, String>(executor.spawn(async move { target.comments(None) }).await)
+            }
+            .await;
             let _ = this.update(cx, |v, cx| {
                 v.busy = false;
                 match result {
-                    Ok((docs, comments)) => {
+                    Ok(comments) => {
                         if action.is_some()
                             && let Some(panel) = &v.panel
                         {
@@ -141,7 +191,7 @@ impl Review {
                                 p.run(crate::right_sidebar::ScAction::Refresh, cx)
                             });
                         }
-                        v.docs = Arc::new(docs);
+
                         v.rebuild();
                         v.message = if v.rows.is_empty() {
                             "No tracked changes".into()
@@ -154,6 +204,9 @@ impl Review {
                         }
                     }
                     Err(e) => v.message = e,
+                }
+                if std::mem::take(&mut v.dirty) {
+                    v.reload(None, cx)
                 }
                 cx.notify()
             });
@@ -261,6 +314,9 @@ impl Review {
                         v.close_comment(win, cx);
                     }
                     Err(e) => v.message = e,
+                }
+                if std::mem::take(&mut v.dirty) {
+                    v.reload(None, cx)
                 }
                 cx.notify()
             });
@@ -510,7 +566,14 @@ impl Review {
     }
 }
 impl Render for Review {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.layout_loaded
+            && let Some(shell) = window.root::<crate::WorkbenchShell>().flatten()
+        {
+            self.layout_loaded = true;
+            self.side = shell.read(cx).diff_side();
+            self.rebuild()
+        }
         let t = OrcaTheme::from_app(cx);
         let insert = self
             .draft
@@ -551,8 +614,16 @@ impl Render for Review {
                                 .size(orca_ui::primitives::ButtonSize::Sm)
                                 .build(&t),
                             )
-                            .on_click(cx.listener(|v, _, _, cx| {
+                            .on_click(cx.listener(|v, _, window, cx| {
                                 v.side = !v.side;
+                                if let Some(shell) =
+                                    window.root::<crate::WorkbenchShell>().flatten()
+                                {
+                                    shell.update(cx, |s, cx| {
+                                        s.set_diff_side(v.side);
+                                        cx.notify()
+                                    })
+                                }
                                 v.rebuild();
                                 cx.notify()
                             })),
@@ -575,6 +646,47 @@ impl Render for Review {
                                 v.rebuild();
                                 cx.notify()
                             })),
+                    )
+                    .children(
+                        [
+                            (false, false, "↑ Change"),
+                            (false, true, "↓ Change"),
+                            (true, false, "↑ File"),
+                            (true, true, "↓ File"),
+                        ]
+                        .map(|(file, next, label)| {
+                            div()
+                                .id(label)
+                                .cursor_pointer()
+                                .child(label)
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    let at = v.scroll.logical_scroll_top_index();
+                                    let indices =
+                                        v.rows.iter().enumerate().filter_map(|(index, (_, r))| {
+                                            matches!(
+                                                (file, r),
+                                                (true, Row::File) | (false, Row::Hunk(_))
+                                            )
+                                            .then_some(index)
+                                        });
+                                    let to = if next {
+                                        indices
+                                            .clone()
+                                            .find(|i| *i > at)
+                                            .or_else(|| indices.clone().next())
+                                    } else {
+                                        indices
+                                            .clone()
+                                            .rev()
+                                            .find(|i| *i < at)
+                                            .or_else(|| indices.clone().next_back())
+                                    };
+                                    if let Some(i) = to {
+                                        v.scroll.scroll_to_item_strict(i, ScrollStrategy::Top);
+                                        cx.notify()
+                                    }
+                                }))
+                        }),
                     )
                     .child(self.message.clone()),
             )
@@ -615,7 +727,7 @@ impl Review {
             },
             cx,
         );
-        v.docs = Arc::new(v.target.load()?);
+        v.docs = v.target.load()?.into_iter().map(Arc::new).collect();
         v.rebuild();
         Ok(v)
     }

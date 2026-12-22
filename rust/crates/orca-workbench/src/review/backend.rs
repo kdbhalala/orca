@@ -115,6 +115,22 @@ impl Target {
         }
         Ok(Some(parser.finish()))
     }
+    pub fn load_slot(&self) -> Document {
+        let error = match self.load() {
+            Ok(mut docs) => {
+                if let Some(doc) = docs.pop() {
+                    return doc;
+                } else {
+                    None
+                }
+            }
+            Err(e) => Some(e),
+        };
+        let (path, staged) = &self.paths[0];
+        let mut doc = Document::new(path.clone(), *staged, Default::default(), None);
+        doc.error = error;
+        doc
+    }
     pub fn load(&self) -> Result<Vec<Document>, String> {
         let rt = catalog::runtime()?;
         let runner = GitRunner::default();

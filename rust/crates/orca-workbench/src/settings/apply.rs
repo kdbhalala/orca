@@ -234,3 +234,24 @@ impl WorkbenchShell {
         }
     }
 }
+
+impl WorkbenchShell {
+    pub(crate) fn diff_side(&self) -> bool {
+        self.settings
+            .values
+            .0
+            .get("diffDefaultView")
+            .and_then(Value::as_str)
+            == Some("side-by-side")
+    }
+    pub(crate) fn set_diff_side(&mut self, side: bool) {
+        if self.settings.unavailable.is_some() {
+            return;
+        }
+        let key = "diffDefaultView".to_string();
+        let value = Value::from(if side { "side-by-side" } else { "inline" });
+        self.settings.values.0.insert(key.clone(), value.clone());
+        self.settings.state.edit(vec![(key, value)]);
+        self.send_settings();
+    }
+}
