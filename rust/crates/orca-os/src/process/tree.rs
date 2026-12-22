@@ -162,7 +162,8 @@ impl TreeHandle {
     }
 }
 
-/// Kills a spawned PTY process and its descendants.
+/// Kills a process and its group (when `pid` leads its own process group) or just `pid`.
+/// For interactive PTY shells whose jobs live in separate groups, use `pty_retire` instead.
 #[cfg(unix)]
 pub fn kill_process_tree(pid: u32) {
     let Ok(raw) = i32::try_from(pid) else {

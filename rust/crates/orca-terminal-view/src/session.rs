@@ -650,21 +650,42 @@ impl TerminalSession {
         self.pty.as_ref().and_then(|p| p.pid())
     }
 
-    /// Ends the PTY process tree immediately (safe to call more than once).
+    /// Starts retirement on a background thread so tab close never blocks the UI thread.
+    pub fn terminate_async(&self, is_agent: bool) {
+        let Some(pty) = self.pty.clone() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("orca-pty-retire".into())
+            .spawn(move || {
+                let deadline = std::time::Instant::now()
+                    + orca_os::process::pty_retire::ROOT_SHELL_HANGUP_GRACE;
+                pty.terminate_graceful(!is_agent, deadline);
+            });
+    }
+
+    /// Starts retirement immediately and returns the plan so app quit can share ONE deadline.
+    #[must_use]
+    pub fn start_retire(&self, is_agent: bool) -> Option<orca_pty::TerminatePlan> {
+        self.pty.as_ref()?.start_retire(!is_agent)
+    }
+
+    /// Graceful bounded termination (idempotent; no-op once exited or already retiring).
     pub fn terminate(&self) {
         if let Some(pty) = &self.pty {
-            if let Some(pid) = pty.pid() {
-                orca_os::process::kill_process_tree(pid);
-            }
-            let _ = pty.kill();
+            let deadline =
+                std::time::Instant::now() + orca_os::process::pty_retire::ROOT_SHELL_HANGUP_GRACE;
+            pty.terminate_graceful(true, deadline);
         }
     }
 }
 
 impl Drop for TerminalSession {
     fn drop(&mut self) {
-        self.terminate();
-        self.pty.take();
+        // Guarded by Lifecycle/reap_guard: no-op if already exited or already retiring.
+        if let Some(pty) = self.pty.take() {
+            let _ = pty.kill();
+        }
     }
 }
 

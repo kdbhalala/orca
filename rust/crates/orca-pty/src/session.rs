@@ -163,12 +163,65 @@ impl Drop for PtyOutput {
     }
 }
 
+struct Lifecycle {
+    exited: bool,
+    terminated: bool,
+}
+
+/// Handle returned by [`PtySession::start_retire`] so callers (like app quit) can share
+/// one bounded deadline across many terminals before escalating survivors to SIGKILL.
+pub struct TerminatePlan {
+    pid: u32,
+    lifecycle: Arc<Mutex<Lifecycle>>,
+    reap_guard: Arc<Mutex<()>>,
+    exit: watch::Receiver<Option<PtyExit>>,
+    #[cfg(unix)]
+    recorded_descendants: Vec<orca_os::process::pty_retire::PosixProcRow>,
+}
+
+impl TerminatePlan {
+    /// Blocks until the root exits or `deadline` expires (shared across terminals on quit).
+    pub fn wait_until(&self, deadline: std::time::Instant) -> bool {
+        let mut rx = self.exit.clone();
+        loop {
+            if rx.borrow_and_update().is_some()
+                || self.lifecycle.lock().map(|l| l.exited).unwrap_or(true)
+            {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// Escalates a still-live root and matching non-preserved descendants to SIGKILL.
+    /// Re-checks `!exited` under the reap guard so a recycled PID is never signalled.
+    pub fn escalate_if_alive(&self) {
+        let _reap = self.reap_guard.lock().unwrap_or_else(|e| e.into_inner());
+        let exited = self.lifecycle.lock().map(|l| l.exited).unwrap_or(true);
+        if exited {
+            return;
+        }
+        #[cfg(unix)]
+        orca_os::process::pty_retire::force_kill_posix_pty_survivors_locked(
+            self.pid,
+            &self.recorded_descendants,
+        );
+        #[cfg(windows)]
+        orca_os::process::kill_process_tree(self.pid);
+    }
+}
+
 /// Control side. Cheap to clone via `Arc`.
 pub struct PtySession {
     write_lock: tokio::sync::Mutex<()>,
     input: mpsc::Sender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    lifecycle: Arc<Mutex<Lifecycle>>,
+    reap_guard: Arc<Mutex<()>>,
     exit: watch::Receiver<Option<PtyExit>>,
     pid: Option<u32>,
 }
@@ -176,6 +229,14 @@ pub struct PtySession {
 impl PtySession {
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    pub fn has_exited(&self) -> bool {
+        self.lifecycle.lock().map(|l| l.exited).unwrap_or(true)
+    }
+
+    pub fn is_terminated(&self) -> bool {
+        self.lifecycle.lock().map(|l| l.terminated).unwrap_or(true)
     }
 
     /// Queue input. Awaits (backpressure) when the child is not consuming.
@@ -216,12 +277,68 @@ impl PtySession {
             .map_err(|e| PtyError::Resize(e.to_string()))
     }
 
+    /// Guarded termination: never signals after exit, and subsequent calls are no-ops.
     pub fn kill(&self) -> Result<(), PtyError> {
-        if self.exit.borrow().is_some() {
-            return Ok(());
+        let _reap = self.reap_guard.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut lc = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+            if lc.exited || lc.terminated {
+                return Ok(());
+            }
+            lc.terminated = true;
+        }
+        #[cfg(windows)]
+        if let Some(pid) = self.pid {
+            orca_os::process::kill_process_tree(pid);
         }
         let mut killer = self.killer.lock().map_err(|_| PtyError::Closed)?;
         killer.kill().map_err(|_| PtyError::Closed)
+    }
+
+    /// Starts Electron-compatible retirement (snapshot, verify identity, kill non-preserved jobs,
+    /// SIGHUP root shell alone). Returns `None` if already exited or already retiring (idempotent).
+    pub fn start_retire(&self, preserve_background_jobs: bool) -> Option<TerminatePlan> {
+        let pid = self.pid?;
+        let _reap = self.reap_guard.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut lc = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+            if lc.exited || lc.terminated {
+                return None;
+            }
+            lc.terminated = true;
+        }
+        #[cfg(unix)]
+        let recorded_descendants = orca_os::process::pty_retire::retire_posix_pty_root_locked(
+            pid,
+            preserve_background_jobs,
+        )
+        .map(|(_, sweep)| sweep)
+        .unwrap_or_default();
+        #[cfg(windows)]
+        {
+            let _ = preserve_background_jobs;
+            orca_os::process::kill_process_tree(pid);
+            if let Ok(mut killer) = self.killer.lock() {
+                let _ = killer.kill();
+            }
+        }
+        Some(TerminatePlan {
+            pid,
+            lifecycle: Arc::clone(&self.lifecycle),
+            reap_guard: Arc::clone(&self.reap_guard),
+            exit: self.exit.clone(),
+            #[cfg(unix)]
+            recorded_descendants,
+        })
+    }
+
+    /// Graceful termination with a bounded wait before escalating survivors to SIGKILL.
+    pub fn terminate_graceful(&self, preserve_background_jobs: bool, deadline: std::time::Instant) {
+        if let Some(plan) = self.start_retire(preserve_background_jobs)
+            && !plan.wait_until(deadline)
+        {
+            plan.escalate_if_alive();
+        }
     }
 
     /// Resolves when the child has exited.
@@ -305,6 +422,11 @@ pub fn spawn_with_sink(
 
     let pid = child.process_id();
     let killer = child.clone_killer();
+    let lifecycle = Arc::new(Mutex::new(Lifecycle {
+        exited: false,
+        terminated: false,
+    }));
+    let reap_guard = Arc::new(Mutex::new(()));
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(INPUT_QUEUE_CHUNKS);
     let (exit_tx, exit_rx) = watch::channel(None);
 
@@ -342,10 +464,24 @@ pub fn spawn_with_sink(
         })
         .map_err(|e| PtyError::Open(e.to_string()))?;
 
+    let wait_lifecycle = Arc::clone(&lifecycle);
+    let wait_reap_guard = Arc::clone(&reap_guard);
     std::thread::Builder::new()
         .name("orca-pty-wait".into())
         .spawn(move || {
-            let code = child.wait().map(|s| s.exit_code()).unwrap_or(1);
+            // Wait WITHOUT reaping first so the OS cannot recycle `pid` before `exited = true`.
+            #[cfg(unix)]
+            if let Some(raw_pid) = pid {
+                orca_os::process::pty_retire::wait_no_reap(raw_pid);
+            }
+            let code = {
+                let _reap = wait_reap_guard.lock().unwrap_or_else(|e| e.into_inner());
+                if let Ok(mut lc) = wait_lifecycle.lock() {
+                    lc.exited = true;
+                    lc.terminated = true;
+                }
+                child.wait().map(|s| s.exit_code()).unwrap_or(1)
+            };
             let _ = exit_tx.send(Some(PtyExit { code }));
         })
         .map_err(|e| PtyError::Open(e.to_string()))?;
@@ -355,7 +491,151 @@ pub fn spawn_with_sink(
         input: in_tx,
         master: Mutex::new(pair.master),
         killer: Mutex::new(killer),
+        lifecycle,
+        reap_guard,
         exit: exit_rx,
         pid,
     }))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn test_env(home: &std::path::Path) -> BTreeMap<String, String> {
+        let mut env = BTreeMap::new();
+        env.insert("HOME".into(), home.display().to_string());
+        env.insert("ZDOTDIR".into(), home.display().to_string());
+        env.insert(
+            "HISTFILE".into(),
+            home.join(".zsh_history").display().to_string(),
+        );
+        env.insert("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into());
+        env.insert("TERM".into(), "xterm-256color".into());
+        env
+    }
+
+    fn pid_alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks existence/permission without sending a signal.
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+
+    #[tokio::test]
+    async fn terminate_after_exit_is_noop_and_second_retire_is_noop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let opts = PtyOptions {
+            shell_path: "/bin/sh".into(),
+            shell_args: vec!["-c".into(), "exit 0".into()],
+            cwd: dir.path().to_path_buf(),
+            env: test_env(dir.path()),
+            cols: 80,
+            rows: 24,
+        };
+        let (session, _out) = spawn(&opts).expect("spawn");
+        let _ = session.wait_exit().await;
+        assert!(session.has_exited());
+        assert!(session.start_retire(true).is_none());
+        assert!(session.kill().is_ok());
+
+        // Also verify a live session's second start_retire returns None (idempotent).
+        let opts_live = PtyOptions {
+            shell_path: "/bin/sh".into(),
+            shell_args: vec!["-c".into(), "sleep 30".into()],
+            cwd: dir.path().to_path_buf(),
+            env: test_env(dir.path()),
+            cols: 80,
+            rows: 24,
+        };
+        let (live, _out2) = spawn(&opts_live).expect("spawn live");
+        let first = live.start_retire(true);
+        assert!(first.is_some());
+        assert!(live.start_retire(true).is_none());
+        if let Some(plan) = first
+            && !plan.wait_until(Instant::now() + Duration::from_secs(2))
+        {
+            plan.escalate_if_alive();
+        }
+        let _ = live.wait_exit().await;
+    }
+
+    #[tokio::test]
+    async fn retire_kills_hup_immune_fg_job_runs_exit_trap_and_preserves_bg_job() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let trap_file = dir.path().join("trap_ran");
+        let fg_pid_file = dir.path().join("fg.pid");
+        let bg_pid_file = dir.path().join("bg.pid");
+        let opts = PtyOptions {
+            shell_path: "/bin/zsh".into(),
+            shell_args: vec!["-i".into(), "-f".into()],
+            cwd: dir.path().to_path_buf(),
+            env: test_env(dir.path()),
+            cols: 80,
+            rows: 24,
+        };
+        let (session, _out) = spawn(&opts).expect("spawn zsh");
+        let cmd = format!(
+            "trap 'printf ran > {trap}' EXIT\n\
+             set -m\n\
+             nohup sh -c 'sleep 30' >/dev/null 2>&1 & echo $! > {bg}\n\
+             sh -c 'trap \"\" HUP; echo $$ > {fg}; sleep 30'\n",
+            trap = trap_file.display(),
+            bg = bg_pid_file.display(),
+            fg = fg_pid_file.display(),
+        );
+        session.write(cmd.into_bytes()).await.expect("write");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (!fg_pid_file.exists() || !bg_pid_file.exists()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let fg_pid: u32 = std::fs::read_to_string(&fg_pid_file)
+            .expect("fg pid")
+            .trim()
+            .parse()
+            .expect("parse fg");
+        let bg_pid: u32 = std::fs::read_to_string(&bg_pid_file)
+            .expect("bg pid")
+            .trim()
+            .parse()
+            .expect("parse bg");
+        let root_pid = session.pid().expect("root pid");
+        assert!(fg_pid != root_pid && bg_pid != root_pid && fg_pid != bg_pid);
+
+        // Give the shell a moment to settle into its foreground job.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let plan = session.start_retire(true).expect("start_retire");
+        let exited = plan.wait_until(Instant::now() + Duration::from_secs(2));
+        if !exited {
+            plan.escalate_if_alive();
+        }
+        let _ = session.wait_exit().await;
+
+        // 1) Shell ran its EXIT trap (proves SIGHUP, not SIGKILL).
+        assert_eq!(
+            std::fs::read_to_string(&trap_file).unwrap_or_default(),
+            "ran",
+            "Root shell did not run EXIT trap on graceful close"
+        );
+        // 2) Foreground job ignoring SIGHUP (separate process group) must be dead.
+        let kill_wait = Instant::now() + Duration::from_secs(2);
+        while pid_alive(fg_pid) && Instant::now() < kill_wait {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !pid_alive(fg_pid),
+            "HUP-immune foreground job survived retire"
+        );
+        // 3) Background nohup job (separate non-fg group) must have been preserved by the sweep.
+        let bg_survived = pid_alive(bg_pid);
+        // Always clean up the test's own background job!
+        // SAFETY: `bg_pid` was spawned by this test above.
+        unsafe {
+            let _ = libc::kill(bg_pid as i32, libc::SIGKILL);
+        }
+        assert!(
+            bg_survived,
+            "Shell background job was killed instead of preserved for SIGHUP"
+        );
+    }
 }

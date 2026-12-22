@@ -31,6 +31,7 @@ pub use links::{
     HoveredLink, LinkSpan, detect_link_at, is_open_link_modifier, is_open_link_modifier_for,
     is_safe_url,
 };
+pub use orca_os::process::pty_retire::ROOT_SHELL_HANGUP_GRACE;
 pub use paste::{PasteContent, paste_content};
 pub use search::{
     MAX_SEARCH_MATCHES, MatchHighlight, SearchHighlights, SearchMatch, SearchState, find_matches,

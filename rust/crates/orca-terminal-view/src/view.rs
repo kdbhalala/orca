@@ -138,6 +138,11 @@ impl TerminalView {
         }
     }
 
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     /// Marks whether this view is mounted. Hidden terminals keep feeding their grid
     /// but skip search refreshes and repaint notifications.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {

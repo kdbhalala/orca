@@ -122,6 +122,23 @@ impl SplitTerminalView {
         }
     }
 
+    pub fn terminate_all_async(&self, is_agent: bool, cx: &gpui::App) {
+        for view in self.all_views() {
+            view.read(cx).session().terminate_async(is_agent);
+        }
+    }
+
+    pub fn collect_retire_plans(
+        &self,
+        is_agent: bool,
+        cx: &gpui::App,
+    ) -> Vec<orca_pty::TerminatePlan> {
+        self.all_views()
+            .into_iter()
+            .filter_map(|v| v.read(cx).session().start_retire(is_agent))
+            .collect()
+    }
+
     pub fn terminate_all(&self, cx: &gpui::App) {
         for view in self.all_views() {
             view.read(cx).session().terminate();
@@ -183,7 +200,7 @@ impl SplitTerminalView {
             return false;
         };
         if let Some(removed) = self.panes.remove(&target) {
-            removed.read(cx).session().terminate();
+            removed.read(cx).session().terminate_async(false);
         }
         self.pane_titles.remove(&target);
         if let Some(view) = self.panes.get(&next) {
