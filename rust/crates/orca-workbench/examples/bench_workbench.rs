@@ -89,12 +89,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rss_before_500 = rss_mib();
 
     let source = FixtureDataSource::benchmark(500, 20);
-    let model = cx.update(|cx| cx.new(|cx| SidebarModel::from_source(&source, cx)));
-    let model_clone = model.clone();
-    let window = cx.open_window(size(px(260.0), px(800.0)), move |_, cx| {
-        cx.new(|cx| LeftSidebarView::new(model_clone, None, cx))
+    let window = cx.open_window(size(px(1280.0), px(800.0)), move |_, cx| {
+        cx.new(|cx| {
+            let shell = orca_workbench::WorkbenchShell::new(
+                &source,
+                orca_workbench::TabGroupLayout::demo(),
+                Default::default(),
+                cx,
+            );
+            shell.right.update(cx, |r, _| {
+                *r =
+                    orca_workbench::right_sidebar::RightSidebarView::demo(Default::default(), false)
+            });
+            shell
+        })
     })?;
-
+    let model = cx.read_window(&window, |v, cx| v.read(cx).sidebar_model.clone())?;
     // Warm-up draw.
     cx.update_window(window.into(), |_, window, cx| {
         window.draw(cx).clear(cx);
@@ -105,7 +115,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 1. Verify single-workspace tick isolation.
     let (sidebar_stats, active_stats, idle_stats) = cx.read_window(&window, |view, cx| {
-        let v = view.read(cx);
+        let v = view.read(cx).sidebar.read(cx);
         let s = v.stats();
         let a = v.row_view("ws-0000").map(|rv| rv.read(cx).stats());
         let i = v.row_view("ws-0025").map(|rv| rv.read(cx).stats());
@@ -195,7 +205,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ((idle_cpu_after - idle_cpu_before).max(0.0) / idle_elapsed.as_secs_f64()) * 100.0;
     let idle_notifies = sidebar_stats.notify_count() + active_stats.notify_count();
 
-    let row_count = cx.read_window(&window, |view, cx| view.read(cx).row_count(cx))?;
+    let row_count = cx.read_window(&window, |view, cx| {
+        view.read(cx).sidebar.read(cx).row_count(cx)
+    })?;
     println!(
         "{{\
 \"workspaces\":500,\

@@ -58,6 +58,18 @@ fn render_one(scheme: ThemeScheme, out_path: &PathBuf) -> gpui::Result<()> {
             let split = cx.new(|cx| SplitTerminalView::new(term, cx));
             split.update(cx, |s, _| s.set_pane_title(1, "zsh — rust-t74a-workbench"));
             shell.update(cx, |sh, cx| {
+                sh.right.update(cx, |r, _| {
+                    *r = orca_workbench::right_sidebar::RightSidebarView::demo(
+                        Default::default(),
+                        false,
+                    )
+                });
+                if out_path.ends_with("jump.png") {
+                    sh.open_dialog(false, cx);
+                }
+                if out_path.ends_with("new.png") {
+                    sh.open_dialog(true, cx);
+                }
                 sh.attach_terminal_split(1, split, cx);
             });
             shell
@@ -80,6 +92,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| std::env::temp_dir().join("orca-workbench-shots"));
     std::fs::create_dir_all(&out_dir)?;
     render_one(ThemeScheme::Dark, &out_dir.join("workbench-dark.png"))?;
+    render_one(ThemeScheme::Dark, &out_dir.join("jump.png"))?;
+    render_one(ThemeScheme::Dark, &out_dir.join("new.png"))?;
     render_one(ThemeScheme::Light, &out_dir.join("workbench-light.png"))?;
     Ok(())
 }

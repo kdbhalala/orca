@@ -334,7 +334,62 @@ impl TabGroupTreeView {
                     ),
             );
 
-        let body = self.render_group_body(group, is_focused, theme);
+        let bounds = std::rc::Rc::new(std::cell::Cell::new(None));
+        let capture = bounds.clone();
+        let zone = move |position: gpui::Point<gpui::Pixels>| {
+            bounds
+                .get()
+                .map(|rect| crate::resolve_drop_zone(rect, position.x.into(), position.y.into()))
+        };
+        let hover = zone.clone();
+        let body = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(
+                gpui::canvas(
+                    move |b, _, _| {
+                        capture.set(Some(crate::ZoneRect {
+                            left: b.origin.x.into(),
+                            top: b.origin.y.into(),
+                            width: b.size.width.into(),
+                            height: b.size.height.into(),
+                        }))
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(self.render_group_body(group, is_focused, theme))
+            .on_mouse_move(
+                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if let Some(d) = this.drag.as_mut() {
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            this.drag = None;
+                            cx.notify();
+                            return;
+                        }
+                        let next = hover(event.position);
+                        if d.hover_group_id != Some(group_id) || d.hover_zone != next {
+                            d.hover_group_id = Some(group_id);
+                            d.hover_zone = next;
+                            d.hover_insert_index = None;
+                            cx.notify();
+                        }
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseUpEvent, w, cx| {
+                    if let (Some(d), Some(z)) = (this.drag.take(), zone(event.position)) {
+                        this.commit_drop(d.source_group_id, d.tab_id, group_id, z, w, cx);
+                        cx.notify();
+                    }
+                }),
+            );
 
         let mut panel = div()
             .id(SharedString::from(format!("tab-group-{group_id}")))

@@ -1,6 +1,8 @@
 //! Full Orca workbench shell (T74 slice 1):
 //! header + app rail + virtualized left sidebar + tab groups + status bar.
 
+use crate::right_sidebar::RightSidebarView;
+use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
 use std::rc::Rc;
 
 use gpui::{
@@ -27,6 +29,10 @@ pub struct WorkbenchShell {
     pub sidebar: Entity<LeftSidebarView>,
     pub tab_groups: Entity<TabGroupTreeView>,
     pub status_bar: Entity<StatusBarView>,
+    pub right: Entity<RightSidebarView>,
+    pub(crate) dialog: Option<crate::palette::Dialog>,
+    pub(crate) registry: orca_state::workspace::WorkspaceRegistry,
+    pub(crate) select: crate::sidebar::OnSelectWorkspace,
     sidebar_open: bool,
     zoom_factor: f32,
 }
@@ -43,6 +49,8 @@ impl WorkbenchShell {
         let initial_status = status_from_model(sidebar_model.read(cx), cx);
         let status_bar = cx.new(|_| StatusBarView::new(initial_status));
 
+        let right = cx.new(|_| RightSidebarView::new(true));
+        let target = right.clone();
         let model_for_select = sidebar_model.clone();
         let status_for_select = status_bar.clone();
         let on_select = Rc::new(move |ws_id: SharedString, _w: &mut Window, cx: &mut App| {
@@ -50,10 +58,26 @@ impl WorkbenchShell {
                 model.select_workspace(ws_id, cx);
                 status_from_model(model, cx)
             });
+            let active = model_for_select.read(cx).active_workspace_record(cx);
+            target.update(cx, |r, cx| {
+                *r = RightSidebarView::new(true);
+                if let Some(ws) = active
+                    && ws.host_kind == crate::HostKind::Local
+                    && let Some(path) = ws.path
+                {
+                    r.set_root_path(
+                        std::path::PathBuf::from(path.as_ref()),
+                        ws.kind.is_folder(),
+                        cx,
+                    );
+                }
+                cx.notify();
+            });
             status_for_select.update(cx, |sb, cx| sb.set_state(next_status, cx));
         });
 
-        let sidebar = cx.new(|cx| LeftSidebarView::new(sidebar_model.clone(), Some(on_select), cx));
+        let sidebar =
+            cx.new(|cx| LeftSidebarView::new(sidebar_model.clone(), Some(on_select.clone()), cx));
         let rail = cx.new(|_| AppRailView::new(rail_config, None));
         let tab_groups = cx.new(|_| TabGroupTreeView::new(tab_layout));
 
@@ -63,6 +87,10 @@ impl WorkbenchShell {
             sidebar,
             tab_groups,
             status_bar,
+            right,
+            dialog: None,
+            registry: Default::default(),
+            select: on_select,
             sidebar_open: true,
             zoom_factor: 1.0,
         }
@@ -97,7 +125,7 @@ impl WorkbenchShell {
         });
     }
 
-    fn render_header(&self, theme: &OrcaTheme) -> AnyElement {
+    fn render_header(&self, theme: &OrcaTheme, cx: &mut Context<Self>) -> AnyElement {
         let sp = theme.spacing();
         let tl_pad = traffic_light_pad(self.zoom_factor);
 
@@ -141,9 +169,21 @@ impl WorkbenchShell {
             .items_center()
             .gap(px(4.0))
             .child(
-                Button::icon("wb-search", LucideIcon::Search)
-                    .size(ButtonSize::IconSm)
-                    .build(theme),
+                div()
+                    .id("add-workspace")
+                    .cursor_pointer()
+                    .child("+ Workspace")
+                    .on_click(cx.listener(|s, _, _, cx| s.open_dialog(true, cx))),
+            )
+            .child(
+                div()
+                    .id("jump")
+                    .on_click(cx.listener(|s, _, _, cx| s.open_dialog(false, cx)))
+                    .child(
+                        Button::icon("wb-search", LucideIcon::Search)
+                            .size(ButtonSize::IconSm)
+                            .build(theme),
+                    ),
             )
             .child(
                 Button::icon("wb-theme", theme_icon)
@@ -181,7 +221,11 @@ impl Render for WorkbenchShell {
             .border_color(theme.sidebar_border())
             .overflow_hidden()
             .bg(theme.background())
-            .child(self.tab_groups.clone());
+            .child(
+                self.tab_groups
+                    .clone()
+                    .cached(gpui::StyleRefinement::default().size_full()),
+            );
 
         let center = div()
             .flex()
@@ -203,9 +247,27 @@ impl Render for WorkbenchShell {
             .size_full()
             .bg(theme.shell_frame())
             .text_color(theme.foreground())
-            .child(self.render_header(&theme))
-            .child(body.child(center))
-            .child(self.status_bar.clone())
+            .child(self.render_header(&theme, cx))
+            .child(
+                body.child(center).child(
+                    self.right.clone().cached(
+                        gpui::StyleRefinement::default()
+                            .w(px(crate::right_sidebar::RIGHT_SIDEBAR_WIDTH_PX))
+                            .h_full()
+                            .flex_shrink_0(),
+                    ),
+                ),
+            )
+            .child(
+                self.status_bar.clone().cached(
+                    gpui::StyleRefinement::default()
+                        .h(px(24.))
+                        .w_full()
+                        .flex_shrink_0(),
+                ),
+            )
+            .capture_key_down(cx.listener(Self::key))
+            .children(self.overlay(&theme, cx))
     }
 }
 

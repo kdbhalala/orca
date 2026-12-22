@@ -1,0 +1,69 @@
+use super::*;
+use gpui::AppContext as _;
+impl RightSidebarView {
+    pub(super) fn run(&mut self, action: ScAction, cx: &mut Context<Self>) {
+        let Some(root) = self.explorer.root.clone() else {
+            return;
+        };
+        let mut sc = self.source_control.clone();
+        let mut search = self.search.clone();
+        match action {
+            ScAction::Ports => {}
+            ScAction::Search if !search.searching => self.search.searching = true,
+            ScAction::Search => return,
+            _ if self.is_folder_workspace || sc.busy => return,
+            _ => self.source_control.busy = true,
+        }
+        cx.notify();
+        let job = cx.background_spawn(async move {
+            let mut ports = PortsModel::default();
+            let result = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Err(e) => Err(e.to_string()),
+                Ok(rt) => rt.block_on(async {
+                    let runner = orca_git::GitRunner::default();
+                    match &action {
+                        ScAction::Ports => ports.refresh_for_pids(&[std::process::id()]),
+                        ScAction::Search => search.run_search_async(&root).await,
+                        ScAction::Refresh => sc.refresh_async(&runner, &root).await,
+                        ScAction::Commit => sc.commit_async(&runner).await?,
+                        ScAction::StageFile(path) | ScAction::UnstageFile(path) => {
+                            sc.set_paths_staged_async(
+                                &runner,
+                                &[path],
+                                matches!(action, ScAction::StageFile(_)),
+                            )
+                            .await?
+                        }
+                    }
+                    Ok(())
+                }),
+            };
+            if let Err(e) = result {
+                match action {
+                    ScAction::Search => search.error = Some(e.into()),
+                    ScAction::Ports => ports.error = Some(e.into()),
+                    _ => sc.error = Some(e.into()),
+                }
+            }
+            (root, action, ports, search, sc)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (root, action, ports, search, sc) = job.await;
+            let _ = weak.update(cx, |s, cx| {
+                if s.explorer.root.as_ref() != Some(&root) {
+                    return;
+                }
+                match action {
+                    ScAction::Ports => s.ports = ports,
+                    ScAction::Search => s.search = search,
+                    _ => s.source_control = sc,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

@@ -32,3 +32,7 @@ pub use tab_groups::{
     WorkbenchTab, WorkbenchTabKind, ZoneRect, resolve_drop_zone, resolve_pane_column_edge_zone,
 };
 pub use workbench::WorkbenchShell;
+
+pub mod palette;
+pub mod right_sidebar;
+pub mod right_sidebar_state;

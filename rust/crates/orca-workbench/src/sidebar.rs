@@ -450,21 +450,20 @@ impl Render for LeftSidebarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sidebar_stats.record_render();
         let theme = OrcaTheme::from_app(cx);
-        let flat_rows = self.model.read(cx).flat_rows.read(cx).clone();
-        let item_count = flat_rows.len();
+        let item_count = self.row_count(cx);
 
         let list = uniform_list(
             "workbench-sidebar-tree",
             item_count,
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                 let theme = OrcaTheme::from_app(cx);
-                let rows = this.model.read(cx).flat_rows.read(cx).clone();
+                let rows = this.model.read(cx).flat_rows.clone();
                 let mut out = Vec::with_capacity(range.len());
                 for idx in range {
-                    let Some(row) = rows.get(idx) else {
+                    let Some(row) = rows.read(cx).get(idx).cloned() else {
                         continue;
                     };
-                    match row {
+                    match &row {
                         SidebarRow::HostHeader {
                             host_id,
                             name,
