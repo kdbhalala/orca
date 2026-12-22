@@ -14,6 +14,7 @@ use std::{
 };
 
 mod journeys;
+mod syntax_samples;
 
 const FRAME: Duration = Duration::from_micros(8_333);
 const HISTORY: usize = 50_000;
@@ -212,6 +213,11 @@ impl Gate {
             }
             "agents" => self.agents(cx)?,
             "loaded" => self.load(cx).await?,
+            "syntax-shots" | "syntax-memory" => {
+                self.syntax_samples(mode == "syntax-shots", cx).await?;
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
             "editor-shots" => {
                 self.editor_shots(cx).await?;
                 cx.update(|cx| cx.quit());
@@ -616,10 +622,16 @@ impl Gate {
     /// Key-to-paint and CPU of the editor, with and without Find open (`bench/editor_keys.py`).
     async fn edit_perf(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         let path = PathBuf::from(std::env::var("GATE_FILE")?);
+        let ext = path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let markdown = ext == "md";
         let mut editor = None;
         let slot = &mut editor;
         let build = move |cx: &mut App| {
-            let e = cx.new(|cx| Editor::open(Arc::new(Disk(path)), "rs".into(), cx));
+            let e = cx.new(|cx| Editor::open(Arc::new(Disk(path)), ext, cx));
             *slot = Some(e.clone());
             e.into()
         };
@@ -628,20 +640,24 @@ impl Gate {
         let editor = editor.ok_or_else(|| anyhow::anyhow!("No editor"))?;
         self.click_center(cx)?;
         self.frame(cx)?;
-        let (keys, cpu) = self.type_keys(cx).await?;
+        let (keys, cpu) = self.type_keys(markdown, cx).await?;
         println!("typing {keys:?}\ntyping_cpu {cpu}");
         cx.update(|cx| editor.update(cx, |e, cx| e.find_text("value".into(), cx)));
         self.frame(cx)?;
-        let (keys, cpu) = self.type_keys(cx).await?;
+        let (keys, cpu) = self.type_keys(markdown, cx).await?;
         println!("find {keys:?}\nfind_cpu {cpu}");
-        self.pause(Duration::from_secs(2), cx).await;
+        self.pause(Duration::from_millis(250), cx).await;
         let before = cpu_seconds()?;
-        self.pause(Duration::from_secs(10), cx).await;
+        self.pause(Duration::from_secs(1), cx).await;
         println!("idle_cpu {}", cpu_seconds()? - before);
         Ok(())
     }
 
-    async fn type_keys(&self, cx: &mut AsyncApp) -> anyhow::Result<(Vec<f64>, f64)> {
+    async fn type_keys(
+        &self,
+        markdown: bool,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<(Vec<f64>, f64)> {
         let key = Keystroke::parse("x")?;
         let key = Keystroke {
             key_char: Some("x".into()),
@@ -649,15 +665,16 @@ impl Gate {
         };
         let before = cpu_seconds()?;
         let mut times = vec![];
-        for _ in 0..200 {
-            self.pause(Duration::from_millis(30), cx).await;
+        for _ in 0..100 {
+            self.pause(Duration::from_millis(if markdown { 60 } else { 8 }), cx)
+                .await;
             let start = Instant::now();
             AnyWindowHandle::from(self.window)
                 .update(cx, |_, w, cx| w.dispatch_keystroke(key.clone(), cx))?;
             self.frame(cx)?;
             times.push(start.elapsed().as_secs_f64() * 1000.);
         }
-        self.pause(Duration::from_millis(500), cx).await;
+        self.pause(Duration::from_millis(250), cx).await;
         Ok((times, cpu_seconds()? - before))
     }
 

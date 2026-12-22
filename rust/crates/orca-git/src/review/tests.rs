@@ -250,14 +250,14 @@ async fn a_write_that_times_out_runs_once_with_hostile_text_as_data() {
     let dir = tempfile::tempdir().unwrap();
     let gh = dir.path().join("gh");
     let script = format!(
-        "#!/bin/sh\nd='{}'\nprintf '%s\\n' \"$@\" >> \"$d/args\"\necho x >> \"$d/calls\"\ncat > \"$d/body\"\nsleep 30\n",
+        "#!/bin/sh\nd='{}'\nprintf '%s\\n' \"$@\" >> \"$d/args\"\necho x >> \"$d/calls\"\ncat > \"$d/body\"\nexec sleep 30\n",
         dir.path().display()
     );
     std::fs::write(&gh, script).unwrap();
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
     let runner = GitRunner::default();
     let mut client = Client::new(&runner, dir.path()).with_program(&gh);
-    client.write_timeout = Duration::from_millis(500);
+    client.write_timeout = Duration::from_secs(5);
     let new = NewReview {
         title: "--web $(touch pwned)".into(),
         body: "@/etc/passwd `id`".into(),

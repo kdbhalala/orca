@@ -24,5 +24,20 @@ tree-sitter-bash = "0.25"
 tree-sitter-css = "0.25"
 tree-sitter-html = "0.23"
 
+tree-sitter-go = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-java = "0.23"
+tree-sitter-ruby = "0.23"
+tree-sitter-php = "0.25"
+tree-sitter-yaml = "0.7"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-lua = "0.5"
+tree-sitter-zig = "1"
+tree-sitter-xml = "0.7"
+tree-sitter-make = "1"
+tree-sitter-diff = "0.1"
+tree-sitter-scss = "1"
+tree-sitter-dockerfile-updated = "0.2"
+
 [lints]
 workspace = true

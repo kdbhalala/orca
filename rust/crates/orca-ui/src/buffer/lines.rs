@@ -107,6 +107,15 @@ impl Buffer {
 
     /// Enter: each new line keeps the indentation of the one it splits.
     pub fn newline_keeping_indent(&mut self) {
+        self.newline_code(
+            Indent {
+                tabs: false,
+                width: 2,
+            },
+            false,
+        );
+    }
+    pub fn newline_code(&mut self, indent: Indent, python: bool) {
         let texts: Vec<String> = self
             .state
             .selections
@@ -114,9 +123,23 @@ impl Buffer {
             .map(|r| {
                 let line = self.text().char_to_line(r.start);
                 let column = r.start - self.text().line_to_char(line);
-                let content = self.line_content(line);
-                let head: String = leading(&content).chars().take(column).collect();
-                format!("\n{head}")
+                let head: String = self
+                    .text()
+                    .line(line)
+                    .chars()
+                    .take(column)
+                    .take_while(|c| matches!(c, ' ' | '\t'))
+                    .collect();
+                let extra = r.start > 0 && matches!(self.text().char(r.start - 1), '{' | '[' | '(')
+                    || (python && r.start > 0 && self.text().char(r.start - 1) == ':');
+                format!(
+                    "\n{head}{}",
+                    if extra {
+                        indent.of(indent.width)
+                    } else {
+                        String::new()
+                    }
+                )
             })
             .collect();
         let texts: Vec<&str> = texts.iter().map(String::as_str).collect();

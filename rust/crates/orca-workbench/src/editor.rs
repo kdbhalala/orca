@@ -75,11 +75,7 @@ impl TabGroupTreeView {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let ext = path
-            .extension()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase();
+        let ext = orca_editor::file_key(&path);
         let id = self.layout.add_tab(
             self.layout.focused_group_id,
             workspace,

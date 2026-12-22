@@ -7,6 +7,7 @@ mod bar;
 mod find;
 mod input;
 mod layout;
+mod tabs;
 
 pub trait Storage: Send + Sync {
     fn read(&self) -> Result<Vec<u8>, String>;
@@ -68,9 +69,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::empty(storage, ext, cx);
-        this.syntax = syntax::parse(&this.ext, b.text().clone(), None);
+
         this.indent = Some(b.detect_indent());
         this.buffer = Some(b);
+        this.changed(cx);
         this
     }
     pub fn find_text(&mut self, query: String, cx: &mut Context<Self>) {
@@ -211,7 +213,7 @@ impl Editor {
         cx.notify();
         let Some(b) = &self.buffer else { return };
         let rev = b.state.revision;
-        if b.text().len_bytes() > 1_000_000 {
+        if b.text().len_bytes() > 10_000_000 {
             self.syntax = None;
             self.parse_task = None;
             self.parsed = None;

@@ -1,5 +1,6 @@
 //! The document surface: shaping the visible lines, scrolling, painting and the mouse.
 
+use super::tabs::{DocumentLayout, Tabs};
 use super::*;
 use orca_ui::text_field::FieldLayout;
 use std::{rc::Rc, time::Duration};
@@ -11,19 +12,23 @@ const CARET: f32 = 2.;
 pub(super) struct View {
     /// First visible line and how far it is scrolled above the top edge.
     pub top: usize,
+    scrolling: bool,
+    has_thumb: bool,
     pub top_px: Pixels,
     pub scroll_x: Pixels,
     max_width: Pixels,
     pub area: Bounds<Pixels>,
     pub line_height: Pixels,
     /// Visible lines and the document byte where they start.
-    pub layout: Option<(FieldLayout, usize)>,
+    pub layout: Option<(DocumentLayout, usize)>,
 }
 
 impl Default for View {
     fn default() -> Self {
         Self {
             top: 0,
+            scrolling: false,
+            has_thumb: false,
             top_px: px(0.),
             scroll_x: px(0.),
             max_width: px(0.),
@@ -75,29 +80,11 @@ impl Editor {
         if bytes.is_empty() {
             return Vec::new();
         }
-        let palette = [
-            theme.foreground(),
-            theme.muted_foreground(),
-            theme.status_success(),
-            theme.status_warning_text(),
-        ];
-        // Low bits: palette index. High bit: IME underline.
-        let mut style = vec![0u8; bytes.len()];
-        if let Some(syntax) = &self.syntax {
-            syntax.visit(bytes.clone(), |node, hit| {
-                let k = node.kind();
-                let color = if k.contains("comment") {
-                    1
-                } else if k.contains("string") || k.contains("number") {
-                    2
-                } else if !node.is_named() || k.contains("type") {
-                    3
-                } else {
-                    0
-                };
-                style[hit.start - bytes.start..hit.end - bytes.start].fill(color);
-            });
-        }
+        let palette = syntax::palette(theme);
+        let mut style = self
+            .syntax
+            .as_ref()
+            .map_or_else(|| vec![0; bytes.len()], |s| s.colors(bytes.clone()));
         if let (Some(marked), Some(b)) = (&self.marked, &self.buffer) {
             let rope = b.text();
             let at =
@@ -137,21 +124,24 @@ impl Editor {
         enough: impl Fn(usize, usize) -> bool,
         window: &mut Window,
         cx: &App,
-    ) -> Option<(FieldLayout, usize)> {
+    ) -> Option<(DocumentLayout, usize)> {
         let b = self.buffer.as_ref()?;
         let theme = OrcaTheme::from_app(cx);
         let rope = b.text();
         let size = px(theme.styleguide.subtext_font_px);
         let width = self.wrap.then(|| self.view.area.size.width.max(px(16.)));
         let base = rope.line_to_byte(first);
+        let mut tabs = Tabs::default();
         let (mut lines, mut starts, mut rows) = (Vec::new(), Vec::new(), 0);
         for row in first..rope.len_lines() {
             if enough(lines.len(), rows) {
                 break;
             }
             let start = rope.line_to_byte(row);
-            let text = b.line_content(row);
-            let runs = self.colored_runs(start..start + text.len(), &theme);
+            let (lo, hi) = b.line_bounds(row);
+            let text = rope.slice(lo..hi.min(lo + 10_000)).to_string();
+            let mut runs = self.colored_runs(start..start + text.len(), &theme);
+            let text = tabs.expand(start - base, text, self.indent().width, &mut runs);
             let line = window
                 .text_system()
                 .shape_text(text.into(), size, &runs, width, None)
@@ -160,7 +150,7 @@ impl Editor {
                 .next()?;
             rows += line.wrap_boundaries.len() + 1;
             lines.push(line);
-            starts.push(start - base);
+            starts.push(tabs.display(start - base));
         }
         let layout = FieldLayout {
             viewport: self.view.area,
@@ -171,7 +161,13 @@ impl Editor {
             line_byte_starts: starts,
             multiline: true,
         };
-        Some((layout, base))
+        Some((
+            DocumentLayout {
+                field: layout,
+                tabs,
+            },
+            base,
+        ))
     }
 
     fn line_height_of(&self, line: usize, window: &mut Window, cx: &App) -> Pixels {
@@ -290,7 +286,7 @@ impl Editor {
                 .line_byte_starts
                 .last()
                 .zip(lines.last())
-                .map_or(0, |(start, line)| start + line.len());
+                .map_or(0, |(start, line)| layout.tabs.source(start + line.len()));
         if let Some((pos, _)) = reveal
             && !self.wrap
         {
@@ -310,8 +306,18 @@ impl Editor {
         let newline = size * 0.3;
         let visible = |r: Range<usize>| {
             (r.end > base && r.start <= end)
-                .then(|| r.start.max(base) - base..r.end.min(end + 2) - base)
+                .then(|| layout.range(r.start.max(base) - base..r.end.min(end + 2) - base))
         };
+        for (a, h) in b.cursors() {
+            let at = rope.char_to_byte(h);
+            if a == h && (base..=end).contains(&at) {
+                let y = layout.point_for_byte(at - base).y;
+                frame.quads.push((
+                    Bounds::new(point(area.left(), y), gpui::size(area.size.width, lh)),
+                    theme.muted_foreground().opacity(0.08),
+                ));
+            }
+        }
         let first = self.matches.partition_point(|m| m.end <= base);
         for m in self.matches[first..].iter().take_while(|m| m.start <= end) {
             if let Some(r) = visible(m.clone()) {
@@ -347,7 +353,21 @@ impl Editor {
             frame.numbers.push((at, shaped));
             y += lh * (line.wrap_boundaries.len() + 1) as f32;
         }
-        frame.layout = Some(layout.clone());
+        let total = rope.len_lines();
+        self.view.has_thumb = total > lines.len();
+        if self.view.has_thumb {
+            let thumb = height * (lines.len() as f32 / total as f32).max(0.08);
+            let offset =
+                (height - thumb) * (self.view.top as f32 / (total - lines.len()) as f32).min(1.);
+            frame.quads.push((
+                Bounds::new(
+                    point(area.right() - px(8.), area.top() + offset),
+                    gpui::size(px(6.), thumb),
+                ),
+                theme.muted_foreground().opacity(0.45),
+            ));
+        }
+        frame.layout = Some(layout.field.clone());
         self.view.layout = Some((layout, base));
         frame
     }
@@ -384,8 +404,37 @@ impl Editor {
         }
     }
 
+    fn scroll_track(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        let area = self.view.area;
+        if let Some(b) = &self.buffer {
+            let rows = (area.size.height / self.view.line_height) as usize;
+            let total = b.text().len_lines();
+            let ratio = ((y - area.top()) / area.size.height).clamp(0., 1.);
+            self.view.top = ((ratio * total as f32) as usize)
+                .saturating_sub(rows / 2)
+                .min(total.saturating_sub(rows));
+            self.view.top_px = px(0.);
+            self.reveal = None;
+            cx.notify();
+        }
+    }
+    pub fn viewport(&self) -> (Bounds<Pixels>, usize) {
+        (self.view.area, self.view.top)
+    }
+    fn end_drag(&mut self) {
+        self.view.scrolling = false;
+        self.drag = None;
+    }
+
     fn mouse_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus, cx);
+        self.end_drag();
+        self.view.scrolling =
+            self.view.has_thumb && e.position.x >= self.view.area.right() - px(10.);
+        if self.view.scrolling {
+            self.scroll_track(e.position.y, cx);
+            return;
+        }
         let Some(pos) = self.char_at(e.position) else {
             return;
         };
@@ -445,7 +494,11 @@ impl Editor {
 
     fn drag_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         if e.pressed_button != Some(MouseButton::Left) {
-            self.drag = None;
+            self.end_drag();
+            return;
+        }
+        if self.view.scrolling {
+            self.scroll_track(e.position.y, cx);
             return;
         }
         self.drag_to(e.position, cx);
@@ -518,7 +571,7 @@ impl Editor {
             // A click can end before the frame that starts watching the drag.
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.drag = None),
+                cx.listener(|this, _, _, _| this.end_drag()),
             )
             .on_scroll(cx.listener(Self::wheel))
             .child(Surface(cx.entity()))
@@ -589,7 +642,7 @@ impl Element for Surface {
         let (focus, area, dragging) = (
             editor.focus.clone(),
             editor.view.area,
-            editor.drag.is_some(),
+            editor.drag.is_some() || editor.view.scrolling,
         );
         window.handle_input(&focus, ElementInputHandler::new(area, self.0.clone()), cx);
         if dragging {
@@ -602,7 +655,7 @@ impl Element for Surface {
             let this = self.0.clone();
             window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
-                    this.update(cx, |this, _| this.drag = None);
+                    this.update(cx, |this, _| this.end_drag());
                 }
             });
         }
