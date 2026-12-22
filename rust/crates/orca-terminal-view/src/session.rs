@@ -5,6 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -18,6 +19,11 @@ use orca_pty::{PtyEnvOptions, PtyError, PtyOptions, PtySession, ShellRequest};
 use orca_terminal::{OscEvent, OscScanner};
 use thiserror::Error;
 use tokio::sync::mpsc as tokio_mpsc;
+
+use crate::images::{
+    ImageCacheStats, ImageCommand, ImageDeleteTarget, ImageLimits, ImagePlacement,
+    ImageTextureCache, InlineImageScanner,
+};
 
 pub const DEFAULT_SCROLLBACK: usize = 5_000;
 const MIN_COLS: usize = 2;
@@ -124,11 +130,76 @@ pub struct TerminalMetadata {
     pub cwd: Option<String>,
 }
 
+/// Shared inline image texture cache and active placements anchored to grid coordinates.
+pub(crate) struct ImageState {
+    pub(crate) cache: ImageTextureCache,
+    pub(crate) placements: Vec<ImagePlacement>,
+    pub(crate) limits: ImageLimits,
+    pub(crate) last_idle_sweep: Instant,
+}
+
+impl Default for ImageState {
+    fn default() -> Self {
+        Self {
+            cache: ImageTextureCache::default(),
+            placements: Vec::new(),
+            limits: ImageLimits::default(),
+            last_idle_sweep: Instant::now(),
+        }
+    }
+}
+
+impl ImageState {
+    fn apply_commands(&mut self, commands: Vec<ImageCommand>, anchor: Point) {
+        for cmd in commands {
+            match cmd {
+                ImageCommand::Show {
+                    id,
+                    image,
+                    display,
+                    size_hint,
+                } => {
+                    let protocol = image.protocol;
+                    let pixel_width = image.width;
+                    let pixel_height = image.height;
+                    if let Some(assigned_id) = self.cache.insert(id, image)
+                        && display
+                    {
+                        if self.placements.len() >= self.limits.max_placements {
+                            self.placements.remove(0);
+                        }
+                        self.placements.push(ImagePlacement {
+                            image_id: assigned_id,
+                            protocol,
+                            anchor,
+                            pixel_width,
+                            pixel_height,
+                            cols: size_hint.cols,
+                            rows: size_hint.rows,
+                            preserve_aspect: size_hint.preserve_aspect,
+                        });
+                    }
+                }
+                ImageCommand::Delete(ImageDeleteTarget::All) => {
+                    self.placements.clear();
+                    self.cache.clear();
+                }
+                ImageCommand::Delete(ImageDeleteTarget::ById(id)) => {
+                    self.placements.retain(|p| p.image_id != id);
+                    self.cache.remove(id);
+                }
+            }
+        }
+    }
+}
+
 /// Shared terminal state and optional live PTY transport.
 pub struct TerminalSession {
     term: Arc<FairMutex<Term<TermEventProxy>>>,
     parser: Arc<Mutex<Processor>>,
     osc: Arc<Mutex<OscScanner>>,
+    image_scanner: Arc<Mutex<InlineImageScanner>>,
+    image_state: Arc<Mutex<ImageState>>,
     event_proxy: TermEventProxy,
     metadata: Arc<Mutex<TerminalMetadata>>,
     write_tx: Option<tokio_mpsc::UnboundedSender<Vec<u8>>>,
@@ -158,6 +229,8 @@ impl TerminalSession {
             term: Arc::new(FairMutex::new(term)),
             parser: Arc::new(Mutex::new(Processor::new())),
             osc: Arc::new(Mutex::new(OscScanner::new())),
+            image_scanner: Arc::new(Mutex::new(InlineImageScanner::default())),
+            image_state: Arc::new(Mutex::new(ImageState::default())),
             event_proxy,
             metadata: Arc::new(Mutex::new(TerminalMetadata::default())),
             write_tx: None,
@@ -200,6 +273,7 @@ impl TerminalSession {
         let term = Arc::clone(&session.term);
         let event_proxy = session.event_proxy.clone();
         let metadata = Arc::clone(&session.metadata);
+        let image_state = Arc::clone(&session.image_state);
         let bytes_received = Arc::clone(&session.bytes_received);
         let exited = Arc::clone(&session.exited);
         let notify_pending = Arc::clone(&session.notify_pending);
@@ -209,17 +283,25 @@ impl TerminalSession {
         let reply_tx = write_tx;
         let mut local_parser: Processor = Processor::new();
         let mut local_osc = OscScanner::new();
+        let mut local_img = InlineImageScanner::default();
         let mut events = Vec::new();
+        let mut img_cmds = Vec::new();
 
         let pty = orca_pty::spawn_with_sink(
             &opts,
             move |chunk| {
-                // Scan OSC metadata outside the Term lock so UI paints never wait on it.
+                // Scan OSC and inline image metadata outside the Term lock so UI paints never wait.
                 local_osc.scan(chunk, &mut events);
-                let replies = {
+                local_img.scan(chunk, &mut img_cmds);
+                let (replies, cursor_pt) = {
                     let mut term_guard = term.lock();
                     local_parser.advance(&mut *term_guard, chunk);
-                    event_proxy.take_replies()
+                    let pt = if !img_cmds.is_empty() {
+                        Some(term_guard.grid().cursor.point)
+                    } else {
+                        None
+                    };
+                    (event_proxy.take_replies(), pt)
                 };
                 bytes_received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 if !events.is_empty() {
@@ -233,6 +315,14 @@ impl TerminalSession {
                         }
                     } else {
                         events.clear();
+                    }
+                }
+                if !img_cmds.is_empty() {
+                    let anchor = cursor_pt.unwrap_or_else(|| Point::new(Line(0), Column(0)));
+                    if let Ok(mut imgs) = image_state.lock() {
+                        imgs.apply_commands(std::mem::take(&mut img_cmds), anchor);
+                    } else {
+                        img_cmds.clear();
                     }
                 }
                 if !replies.is_empty() {
@@ -289,15 +379,25 @@ impl TerminalSession {
     /// Feeds raw ANSI bytes directly into the grid (used for seeded content and tests).
     pub fn feed_bytes(&self, data: &[u8]) {
         let mut events = Vec::new();
+        let mut img_cmds = Vec::new();
         {
             let mut osc_guard = self.osc.lock().unwrap_or_else(|e| e.into_inner());
             osc_guard.scan(data, &mut events);
         }
         {
+            let mut img_guard = self.image_scanner.lock().unwrap_or_else(|e| e.into_inner());
+            img_guard.scan(data, &mut img_cmds);
+        }
+        let cursor_pt = {
             let mut term_guard = self.term.lock();
             let mut parser_guard = self.parser.lock().unwrap_or_else(|e| e.into_inner());
             parser_guard.advance(&mut *term_guard, data);
-        }
+            if !img_cmds.is_empty() {
+                Some(term_guard.grid().cursor.point)
+            } else {
+                None
+            }
+        };
         self.bytes_received
             .fetch_add(data.len() as u64, Ordering::Relaxed);
         if !events.is_empty()
@@ -311,8 +411,42 @@ impl TerminalSession {
                 }
             }
         }
+        if !img_cmds.is_empty()
+            && let Ok(mut imgs) = self.image_state.lock()
+        {
+            let anchor = cursor_pt.unwrap_or_else(|| Point::new(Line(0), Column(0)));
+            imgs.apply_commands(img_cmds, anchor);
+        }
         let mut tx = self.notify_tx.clone();
         let _ = tx.try_send(());
+    }
+
+    #[must_use]
+    pub fn image_cache_stats(&self) -> ImageCacheStats {
+        self.image_state
+            .lock()
+            .map(|s| s.cache.stats())
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn image_placements(&self) -> Vec<ImagePlacement> {
+        self.image_state
+            .lock()
+            .map(|s| s.placements.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn evict_idle_images(&self, now: Instant) -> usize {
+        self.image_state
+            .lock()
+            .map(|mut s| s.cache.evict_idle(now))
+            .unwrap_or(0)
+    }
+
+    #[must_use]
+    pub(crate) fn image_state(&self) -> Arc<Mutex<ImageState>> {
+        Arc::clone(&self.image_state)
     }
 
     /// Non-blocking write of keyboard/paste bytes to the PTY.
@@ -523,5 +657,33 @@ mod tests {
         session.feed_bytes(b"\x1b]2;demo-shell\x07\x1b]7;file://localhost/tmp/work\x07ready");
         assert_eq!(session.title().as_deref(), Some("demo-shell"));
         assert_eq!(session.cwd().as_deref(), Some("/tmp/work"));
+    }
+
+    #[test]
+    fn inline_images_decode_cache_and_delete_without_polluting_grid() {
+        let session = TerminalSession::headless(40, 10, 1_000);
+        // Sixel 4x6 green bar + Kitty RGBA 2x2 red square (id=9).
+        session.feed_bytes(
+            b"img:\r\n\x1bP0;1q\"1;1;4;6#1;2;0;100;0!4~\x1b\\\r\n\
+              \x1b_Ga=T,f=32,s=2,v=2,i=9;/wAA//8AAP//AAD//wAA/w==\x1b\\done",
+        );
+        let placements = session.image_placements();
+        assert_eq!(placements.len(), 2);
+        let stats = session.image_cache_stats();
+        assert_eq!(stats.entries, 2);
+        assert_eq!(stats.total_bytes, 4 * 6 * 4 + 2 * 2 * 4);
+        assert!(session.visible_text().contains("img:"));
+        assert!(session.visible_text().contains("done"));
+        assert!(!session.visible_text().contains("Ga=T"));
+
+        // Delete Kitty image id=9.
+        session.feed_bytes(b"\x1b_Ga=d,d=i,i=9\x1b\\");
+        assert_eq!(session.image_placements().len(), 1);
+        assert_eq!(session.image_cache_stats().entries, 1);
+
+        // Delete all.
+        session.feed_bytes(b"\x1b_Ga=d,d=a\x1b\\");
+        assert_eq!(session.image_placements().len(), 0);
+        assert_eq!(session.image_cache_stats().entries, 0);
     }
 }

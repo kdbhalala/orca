@@ -18,9 +18,19 @@ pub enum TerminalShortcut {
     Search,
     SearchNext,
     SearchPrev,
+    SplitHorizontal,
+    SplitVertical,
+    ClosePane,
+    FocusNextPane,
+    FocusPrevPane,
+    FocusPaneLeft,
+    FocusPaneRight,
+    FocusPaneUp,
+    FocusPaneDown,
+    ToggleFloatingTerminal,
 }
 
-/// Detect terminal shortcuts using Cmd on macOS and Ctrl+Shift / F3 on Linux/Windows.
+/// Detect terminal shortcuts using Cmd on macOS and Ctrl+Shift / Ctrl+Alt / F3 on Linux/Windows.
 #[must_use]
 pub fn match_shortcut(ks: &Keystroke) -> Option<TerminalShortcut> {
     match_shortcut_for(ks, cfg!(target_os = "macos"))
@@ -39,11 +49,29 @@ pub fn match_shortcut_for(ks: &Keystroke, is_mac: bool) -> Option<TerminalShortc
                 "a" => Some(TerminalShortcut::SelectAll),
                 "f" => Some(TerminalShortcut::Search),
                 "g" => Some(TerminalShortcut::SearchNext),
+                "d" => Some(TerminalShortcut::SplitHorizontal),
+                "w" => Some(TerminalShortcut::ClosePane),
+                "]" => Some(TerminalShortcut::FocusNextPane),
+                "[" => Some(TerminalShortcut::FocusPrevPane),
                 _ => None,
             };
         }
-        if m.platform && m.shift && !m.control && !m.alt && key == "g" {
-            return Some(TerminalShortcut::SearchPrev);
+        if m.platform && m.shift && !m.control && !m.alt {
+            return match key.as_str() {
+                "g" => Some(TerminalShortcut::SearchPrev),
+                "d" => Some(TerminalShortcut::SplitVertical),
+                "o" => Some(TerminalShortcut::ToggleFloatingTerminal),
+                _ => None,
+            };
+        }
+        if m.platform && m.alt && !m.control && !m.shift {
+            return match key.as_str() {
+                "left" => Some(TerminalShortcut::FocusPaneLeft),
+                "right" => Some(TerminalShortcut::FocusPaneRight),
+                "up" => Some(TerminalShortcut::FocusPaneUp),
+                "down" => Some(TerminalShortcut::FocusPaneDown),
+                _ => None,
+            };
         }
         return None;
     }
@@ -54,6 +82,21 @@ pub fn match_shortcut_for(ks: &Keystroke, is_mac: bool) -> Option<TerminalShortc
             "v" => Some(TerminalShortcut::Paste),
             "a" => Some(TerminalShortcut::SelectAll),
             "f" => Some(TerminalShortcut::Search),
+            "d" => Some(TerminalShortcut::SplitHorizontal),
+            "e" => Some(TerminalShortcut::SplitVertical),
+            "w" => Some(TerminalShortcut::ClosePane),
+            "]" => Some(TerminalShortcut::FocusNextPane),
+            "[" => Some(TerminalShortcut::FocusPrevPane),
+            "o" => Some(TerminalShortcut::ToggleFloatingTerminal),
+            _ => None,
+        };
+    }
+    if m.control && m.alt && !m.platform && !m.shift {
+        return match key.as_str() {
+            "left" => Some(TerminalShortcut::FocusPaneLeft),
+            "right" => Some(TerminalShortcut::FocusPaneRight),
+            "up" => Some(TerminalShortcut::FocusPaneUp),
+            "down" => Some(TerminalShortcut::FocusPaneDown),
             _ => None,
         };
     }
