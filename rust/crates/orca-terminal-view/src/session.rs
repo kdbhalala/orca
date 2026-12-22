@@ -5,7 +5,6 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -137,8 +136,7 @@ pub struct TerminalSession {
     pty: Option<Arc<PtySession>>,
     bytes_received: Arc<AtomicU64>,
     exited: Arc<AtomicBool>,
-    epoch: Instant,
-    last_write_nanos: Arc<AtomicU64>,
+    notify_pending: Arc<AtomicBool>,
     notify_rx: Option<futures_mpsc::Receiver<()>>,
     notify_tx: futures_mpsc::Sender<()>,
 }
@@ -167,8 +165,7 @@ impl TerminalSession {
             pty: None,
             bytes_received: Arc::new(AtomicU64::new(0)),
             exited: Arc::new(AtomicBool::new(false)),
-            epoch: Instant::now(),
-            last_write_nanos: Arc::new(AtomicU64::new(0)),
+            notify_pending: Arc::new(AtomicBool::new(false)),
             notify_rx: Some(notify_rx),
             notify_tx,
         }
@@ -192,13 +189,68 @@ impl TerminalSession {
     pub fn spawn_pty(opts: PtyOptions, scrollback: usize) -> Result<Self, TerminalSessionError> {
         let handle = shared_runtime()?;
         let _guard = handle.enter();
-        let (pty, mut output) = orca_pty::spawn(&opts)?;
 
         let mut session = Self::headless(opts.cols as usize, opts.rows as usize, scrollback);
         let (write_tx, mut write_rx) = tokio_mpsc::unbounded_channel::<Vec<u8>>();
         let (resize_tx, mut resize_rx) = tokio_mpsc::unbounded_channel::<(u16, u16)>();
         session.write_tx = Some(write_tx.clone());
         session.resize_tx = Some(resize_tx);
+
+        // Parse PTY bytes directly on the reader thread to eliminate cross-thread channel hops.
+        let term = Arc::clone(&session.term);
+        let event_proxy = session.event_proxy.clone();
+        let metadata = Arc::clone(&session.metadata);
+        let bytes_received = Arc::clone(&session.bytes_received);
+        let exited = Arc::clone(&session.exited);
+        let notify_pending = Arc::clone(&session.notify_pending);
+        let mut notify_tx = session.notify_tx.clone();
+        let mut eof_notify_tx = session.notify_tx.clone();
+        let eof_notify_pending = Arc::clone(&session.notify_pending);
+        let reply_tx = write_tx;
+        let mut local_parser: Processor = Processor::new();
+        let mut local_osc = OscScanner::new();
+        let mut events = Vec::new();
+
+        let pty = orca_pty::spawn_with_sink(
+            &opts,
+            move |chunk| {
+                // Scan OSC metadata outside the Term lock so UI paints never wait on it.
+                local_osc.scan(chunk, &mut events);
+                let replies = {
+                    let mut term_guard = term.lock();
+                    local_parser.advance(&mut *term_guard, chunk);
+                    event_proxy.take_replies()
+                };
+                bytes_received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                if !events.is_empty() {
+                    if let Ok(mut meta) = metadata.lock() {
+                        for ev in events.drain(..) {
+                            match ev {
+                                OscEvent::Title(t) => meta.title = Some(t),
+                                OscEvent::Cwd(c) => meta.cwd = Some(c),
+                                _ => {}
+                            }
+                        }
+                    } else {
+                        events.clear();
+                    }
+                }
+                if !replies.is_empty() {
+                    let _ = reply_tx.send(replies);
+                }
+                // Only send one wakeup until the UI consumes it.
+                if !notify_pending.swap(true, Ordering::Relaxed) {
+                    let _ = notify_tx.try_send(());
+                }
+                true
+            },
+            move || {
+                exited.store(true, Ordering::Release);
+                if !eof_notify_pending.swap(true, Ordering::Relaxed) {
+                    let _ = eof_notify_tx.try_send(());
+                }
+            },
+        )?;
         session.pty = Some(Arc::clone(&pty));
 
         // Writer task: drains user input and VT reply bytes without blocking GPUI.
@@ -224,106 +276,30 @@ impl TerminalSession {
             }
         });
 
-        // Reader task: parses PTY stdout directly into `alacritty_terminal::Term`.
-        let term = Arc::clone(&session.term);
-        let parser = Arc::clone(&session.parser);
-        let osc = Arc::clone(&session.osc);
-        let event_proxy = session.event_proxy.clone();
-        let metadata = Arc::clone(&session.metadata);
-        let bytes_received = Arc::clone(&session.bytes_received);
-        let exited = Arc::clone(&session.exited);
-        let mut notify_tx = session.notify_tx.clone();
-        let reply_tx = write_tx;
-        let epoch = session.epoch;
-        let last_write_nanos = Arc::clone(&session.last_write_nanos);
-
-        handle.spawn(async move {
-            let mut events = Vec::new();
-            while let Some(chunk) = output.recv().await {
-                let mut total_bytes = chunk.len() as u64;
-                // Drain ready chunks while holding the lock briefly to boost bulk throughput.
-                let replies = {
-                    let mut term_guard = term.lock();
-                    let mut parser_guard = parser.lock().unwrap_or_else(|e| e.into_inner());
-                    let mut osc_guard = osc.lock().unwrap_or_else(|e| e.into_inner());
-                    apply_chunk(
-                        &mut term_guard,
-                        &mut parser_guard,
-                        &mut osc_guard,
-                        &mut events,
-                        &chunk,
-                    );
-                    let mut drained = 0usize;
-                    while drained < 4 {
-                        match output.recv_now() {
-                            Some(more) => {
-                                total_bytes += more.len() as u64;
-                                apply_chunk(
-                                    &mut term_guard,
-                                    &mut parser_guard,
-                                    &mut osc_guard,
-                                    &mut events,
-                                    &more,
-                                );
-                                drained += 1;
-                            }
-                            None => break,
-                        }
-                    }
-                    event_proxy.take_replies()
-                };
-                bytes_received.fetch_add(total_bytes, Ordering::Relaxed);
-                last_write_nanos.store(epoch.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                if !events.is_empty() {
-                    if let Ok(mut meta) = metadata.lock() {
-                        for ev in events.drain(..) {
-                            match ev {
-                                OscEvent::Title(t) => meta.title = Some(t),
-                                OscEvent::Cwd(c) => meta.cwd = Some(c),
-                                _ => {}
-                            }
-                        }
-                    } else {
-                        events.clear();
-                    }
-                }
-                if !replies.is_empty() {
-                    let _ = reply_tx.send(replies);
-                }
-                // Bounded channel coalesces wakeups when output arrives faster than frame rate.
-                let _ = notify_tx.try_send(());
-            }
-            exited.store(true, Ordering::Release);
-            let _ = notify_tx.try_send(());
-        });
-
         Ok(session)
     }
 
-    /// Takes the coalesced redraw notification receiver (once).
-    pub fn take_notify_rx(&mut self) -> Option<futures_mpsc::Receiver<()>> {
-        self.notify_rx.take()
+    /// Takes the coalesced redraw notification receiver and pending flag (once).
+    pub fn take_notify_rx(&mut self) -> Option<(futures_mpsc::Receiver<()>, Arc<AtomicBool>)> {
+        self.notify_rx
+            .take()
+            .map(|rx| (rx, Arc::clone(&self.notify_pending)))
     }
 
     /// Feeds raw ANSI bytes directly into the grid (used for seeded content and tests).
     pub fn feed_bytes(&self, data: &[u8]) {
         let mut events = Vec::new();
         {
+            let mut osc_guard = self.osc.lock().unwrap_or_else(|e| e.into_inner());
+            osc_guard.scan(data, &mut events);
+        }
+        {
             let mut term_guard = self.term.lock();
             let mut parser_guard = self.parser.lock().unwrap_or_else(|e| e.into_inner());
-            let mut osc_guard = self.osc.lock().unwrap_or_else(|e| e.into_inner());
-            apply_chunk(
-                &mut term_guard,
-                &mut parser_guard,
-                &mut osc_guard,
-                &mut events,
-                data,
-            );
+            parser_guard.advance(&mut *term_guard, data);
         }
         self.bytes_received
             .fetch_add(data.len() as u64, Ordering::Relaxed);
-        self.last_write_nanos
-            .store(self.epoch.elapsed().as_nanos() as u64, Ordering::Relaxed);
         if !events.is_empty()
             && let Ok(mut meta) = self.metadata.lock()
         {
@@ -485,37 +461,6 @@ impl Drop for TerminalSession {
             let _ = pty.kill();
         }
     }
-}
-
-trait PtyOutputExt {
-    fn recv_now(&mut self) -> Option<Vec<u8>>;
-}
-
-impl PtyOutputExt for orca_pty::PtyOutput {
-    fn recv_now(&mut self) -> Option<Vec<u8>> {
-        // `orca_pty::PtyOutput` only exposes async `recv`; use a no-op waker poll.
-        use std::future::Future;
-        use std::task::{Context, Poll, Waker};
-        let waker = Waker::noop();
-        let mut cx = Context::from_waker(waker);
-        let fut = self.recv();
-        let mut pinned = std::pin::pin!(fut);
-        match pinned.as_mut().poll(&mut cx) {
-            Poll::Ready(val) => val,
-            Poll::Pending => None,
-        }
-    }
-}
-
-fn apply_chunk(
-    term: &mut Term<TermEventProxy>,
-    parser: &mut Processor,
-    osc: &mut OscScanner,
-    events: &mut Vec<OscEvent>,
-    chunk: &[u8],
-) {
-    osc.scan(chunk, events);
-    parser.advance(term, chunk);
 }
 
 pub(crate) fn resize_term_and_pty(

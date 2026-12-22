@@ -1,56 +1,89 @@
 //! Interactive GPUI view wrapping `TerminalElement`, keyboard/mouse handlers,
-//! clipboard copy/paste, and scrollback scrolling.
+//! IME preedit, search overlay, OSC 8/plain URL hover + click, and scrollback.
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::selection::SelectionType;
 use futures::StreamExt as _;
 use gpui::{
-    ClipboardItem, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Render, ScrollDelta, ScrollEvent, Styled as _, Subscription, Task, Window, div, px,
+    Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point as GpuiPoint, Render,
+    ScrollDelta, ScrollEvent, Styled as _, Subscription, Task, TextInputConfiguration,
+    UTF16Selection, Window, div, point, px, size,
 };
 use orca_ui::OrcaTheme;
 
 use crate::colors::TerminalPalette;
 use crate::element::{TerminalBounds, TerminalElement, TerminalElementStyle};
 use crate::keys::{TerminalShortcut, encode_paste, keystroke_to_bytes, match_shortcut};
+use crate::links::{HoveredLink, detect_link_at, is_open_link_modifier, is_safe_url};
+use crate::search::{SearchHighlights, SearchState, scroll_to_match};
 use crate::session::TerminalSession;
 
 const SCROLL_PIXELS_PER_LINE: f32 = 18.0;
+/// Cap burst repaints to ~120 Hz while firing the first wakeup immediately (0 ms delay).
+const MIN_REPAINT_INTERVAL: Duration = Duration::from_millis(8);
+
+#[derive(Clone, Debug)]
+struct ImeState {
+    marked_text: String,
+    selected_range_utf16: Range<usize>,
+}
 
 pub struct TerminalView {
     session: TerminalSession,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     option_as_alt: bool,
     selecting: bool,
     last_bounds: Rc<Cell<Option<TerminalBounds>>>,
     scroll_remainder_px: f32,
     font_family: Option<String>,
     font_size_px: Option<f32>,
+    ime_state: Option<ImeState>,
+    pub(crate) search: SearchState,
+    hovered_link: Option<HoveredLink>,
     _pty_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl TerminalView {
-    /// Creates a `TerminalView` attached to `session` and subscribes to coalesced PTY redraws.
+    /// Creates a `TerminalView` attached to `session` and subscribes to frame-capped PTY redraws.
     #[must_use]
     pub fn new(mut session: TerminalSession, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let notify_rx = session.take_notify_rx();
-        let pty_task = notify_rx.map(|mut rx| {
+        let pty_task = notify_rx.map(|(mut rx, notify_pending)| {
             cx.spawn(async move |this, cx| {
+                let mut last_repaint: Option<Instant> = None;
                 while rx.next().await.is_some() {
+                    if let Some(last) = last_repaint {
+                        let elapsed = last.elapsed();
+                        if elapsed < MIN_REPAINT_INTERVAL {
+                            cx.background_executor()
+                                .timer(MIN_REPAINT_INTERVAL - elapsed)
+                                .await;
+                        }
+                    }
+                    notify_pending.store(false, std::sync::atomic::Ordering::Release);
                     let ok = this
-                        .update(cx, |_view, cx| {
+                        .update(cx, |view, cx| {
+                            if view.search.open && !view.search.query.is_empty() {
+                                let guard = view.session.term();
+                                let term = guard.lock();
+                                view.search.refresh(&term);
+                            }
                             cx.notify();
                         })
                         .is_ok();
                     if !ok {
                         break;
                     }
+                    last_repaint = Some(Instant::now());
                 }
             })
         });
@@ -70,6 +103,9 @@ impl TerminalView {
             scroll_remainder_px: 0.0,
             font_family: None,
             font_size_px: None,
+            ime_state: None,
+            search: SearchState::new(),
+            hovered_link: None,
             _pty_task: pty_task,
             _subscriptions: subscriptions,
         }
@@ -98,6 +134,94 @@ impl TerminalView {
         &self.session
     }
 
+    #[must_use]
+    pub fn search(&self) -> &SearchState {
+        &self.search
+    }
+
+    #[must_use]
+    pub fn hovered_link(&self) -> Option<&HoveredLink> {
+        self.hovered_link.as_ref()
+    }
+
+    #[must_use]
+    pub fn ime_preedit(&self) -> Option<&str> {
+        self.ime_state.as_ref().map(|s| s.marked_text.as_str())
+    }
+
+    pub fn open_search(&mut self, cx: &mut Context<Self>) {
+        self.search.open();
+        self.refresh_search(false);
+        cx.notify();
+    }
+
+    pub fn close_search(&mut self, cx: &mut Context<Self>) {
+        self.search.close();
+        cx.notify();
+    }
+
+    pub fn set_search_query(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
+        self.search.query = query.into();
+        self.search.active_index = None;
+        self.refresh_search(true);
+        cx.notify();
+    }
+
+    pub fn set_search_case_sensitive(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.search.case_sensitive = enabled;
+        self.search.active_index = None;
+        self.refresh_search(true);
+        cx.notify();
+    }
+
+    pub fn set_search_regex(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.search.use_regex = enabled;
+        self.search.active_index = None;
+        self.refresh_search(true);
+        cx.notify();
+    }
+
+    pub fn search_next(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.search.select_next() {
+            let term = self.session.term();
+            let mut guard = term.lock();
+            scroll_to_match(&mut guard, target);
+        }
+        cx.notify();
+    }
+
+    pub fn search_prev(&mut self, cx: &mut Context<Self>) {
+        if let Some(target) = self.search.select_prev() {
+            let term = self.session.term();
+            let mut guard = term.lock();
+            scroll_to_match(&mut guard, target);
+        }
+        cx.notify();
+    }
+
+    /// Update hovered link state directly for a viewport cell (also used by offscreen shots/tests).
+    pub fn set_hovered_link_at_cell(&mut self, row: usize, col: usize, cx: &mut Context<Self>) {
+        let point = self.session.viewport_to_point(row, col);
+        let term = self.session.term();
+        let next = {
+            let guard = term.lock();
+            detect_link_at(&guard, point)
+        };
+        if next != self.hovered_link {
+            self.hovered_link = next;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn refresh_search(&mut self, scroll_to_active: bool) {
+        let term = self.session.term();
+        let mut guard = term.lock();
+        self.search.refresh(&guard);
+        if scroll_to_active && let Some(target) = self.search.active_match() {
+            scroll_to_match(&mut guard, target);
+        }
+    }
+
     fn copy_selection(&self, cx: &mut Context<Self>) {
         if let Some(text) = self.session.selection_text()
             && !text.is_empty()
@@ -106,16 +230,37 @@ impl TerminalView {
         }
     }
 
-    fn paste_clipboard(&self, cx: &mut Context<Self>) {
+    fn paste_text(&self, text: &str, cx: &mut Context<Self>) {
+        let bytes = encode_paste(text, self.session.mode());
+        self.session.scroll_to_bottom();
+        self.session.clear_selection();
+        self.session.write_bytes(bytes);
+        cx.notify();
+    }
+
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         if let Some(item) = cx.read_from_clipboard()
             && let Some(text) = item.text()
         {
-            let bytes = encode_paste(&text, self.session.mode());
-            self.session.scroll_to_bottom();
-            self.session.clear_selection();
-            self.session.write_bytes(bytes);
-            cx.notify();
+            if self.search.open && self.search.focused {
+                self.search.query.push_str(&text);
+                self.search.active_index = None;
+                self.refresh_search(true);
+                cx.notify();
+            } else {
+                self.paste_text(&text, cx);
+            }
         }
+    }
+
+    fn commit_terminal_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        self.session.scroll_to_bottom();
+        self.session.clear_selection();
+        self.session.write_bytes(text.as_bytes().to_vec());
+        cx.notify();
     }
 
     fn handle_key_down(
@@ -132,8 +277,34 @@ impl TerminalView {
                     self.session.select_all();
                     cx.notify();
                 }
+                TerminalShortcut::Search => self.open_search(cx),
+                TerminalShortcut::SearchNext => {
+                    if self.search.open {
+                        self.search_next(cx);
+                    }
+                }
+                TerminalShortcut::SearchPrev => {
+                    if self.search.open {
+                        self.search_prev(cx);
+                    }
+                }
             }
             cx.stop_propagation();
+            return;
+        }
+
+        if self.search.open && self.search.focused && self.handle_search_key_down(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
+
+        // Let GPUI's InputHandler compose dead keys / Option chars when option_as_alt is disabled.
+        if cfg!(target_os = "macos")
+            && !self.option_as_alt
+            && event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.platform
+        {
             return;
         }
 
@@ -154,6 +325,9 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        if self.search.focused {
+            self.search.focused = false;
+        }
         if event.button != MouseButton::Left {
             return;
         }
@@ -162,6 +336,22 @@ impl TerminalView {
         };
         let (row, col, side) = bounds.position_to_cell(event.position);
         let point = self.session.viewport_to_point(row, col);
+
+        if is_open_link_modifier(&event.modifiers) {
+            let term = self.session.term();
+            let link = {
+                let guard = term.lock();
+                detect_link_at(&guard, point)
+            };
+            if let Some(link) = link
+                && is_safe_url(&link.uri)
+            {
+                cx.open_url(&link.uri);
+                cx.stop_propagation();
+                return;
+            }
+        }
+
         let kind = match event.click_count {
             2 => SelectionType::Semantic,
             n if n >= 3 => SelectionType::Lines,
@@ -178,20 +368,31 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.selecting {
-            return;
-        }
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.selecting = false;
-            return;
-        }
         let Some(bounds) = self.last_bounds.get() else {
             return;
         };
         let (row, col, side) = bounds.position_to_cell(event.position);
         let point = self.session.viewport_to_point(row, col);
-        self.session.update_selection(point, side);
-        cx.notify();
+
+        if self.selecting {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.selecting = false;
+            } else {
+                self.session.update_selection(point, side);
+                cx.notify();
+                return;
+            }
+        }
+
+        let term = self.session.term();
+        let next = {
+            let guard = term.lock();
+            detect_link_at(&guard, point)
+        };
+        if next != self.hovered_link {
+            self.hovered_link = next;
+            cx.notify();
+        }
     }
 
     fn handle_mouse_up(
@@ -234,6 +435,158 @@ impl TerminalView {
     }
 }
 
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let state = self.ime_state.as_ref()?;
+        let utf16: Vec<u16> = state.marked_text.encode_utf16().collect();
+        let start = range.start.min(utf16.len());
+        let end = range.end.min(utf16.len());
+        *adjusted_range = Some(start..end);
+        Some(String::from_utf16_lossy(&utf16[start..end]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let range = match &self.ime_state {
+            Some(state) => state.selected_range_utf16.clone(),
+            None => 0..0,
+        };
+        Some(UTF16Selection {
+            range,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.ime_state
+            .as_ref()
+            .map(|state| 0..state.marked_text.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.ime_state.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn paste(&mut self, item: ClipboardItem, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            if self.search.open && self.search.focused {
+                self.search.query.push_str(&text);
+                self.search.active_index = None;
+                self.refresh_search(true);
+                cx.notify();
+            } else {
+                self.paste_text(&text, cx);
+            }
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ime_state = None;
+        if self.search.open && self.search.focused {
+            if !text.is_empty() {
+                self.search.query.push_str(text);
+                self.search.active_index = None;
+                self.refresh_search(true);
+            }
+            cx.notify();
+            return;
+        }
+        self.commit_terminal_text(text, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if new_text.is_empty() {
+            self.ime_state = None;
+        } else {
+            let len_utf16 = new_text.encode_utf16().count();
+            let sel = new_selected_range
+                .map(|r| r.start.min(len_utf16)..r.end.min(len_utf16))
+                .unwrap_or(len_utf16..len_utf16);
+            self.ime_state = Some(ImeState {
+                marked_text: new_text.to_owned(),
+                selected_range_utf16: sel,
+            });
+        }
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let bounds = self.last_bounds.get()?;
+        let term = self.session.term();
+        let guard = term.lock();
+        let content = guard.renderable_content();
+        let display_line = content.cursor.point.line.0 + content.display_offset as i32;
+        let col = content.cursor.point.column.0 as f32;
+        Some(Bounds::new(
+            point(
+                bounds.origin.x + bounds.cell_width * col,
+                bounds.origin.y + bounds.line_height * display_line as f32,
+            ),
+            size(bounds.cell_width, bounds.line_height),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: GpuiPoint<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        true
+    }
+
+    fn text_input_configuration(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> TextInputConfiguration {
+        TextInputConfiguration {
+            autocorrect: false,
+            suggestions: false,
+            ..TextInputConfiguration::default()
+        }
+    }
+}
+
 impl Focusable for TerminalView {
     fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
         self.focus_handle.clone()
@@ -256,8 +609,20 @@ impl Render for TerminalView {
         let bounds_slot = Rc::clone(&self.last_bounds);
         let term = self.session.term();
         let resize_tx = self.session.resize_sender();
+        let input_focus = self.focus_handle.clone();
+        let input_entity = cx.entity();
+        let search_highlights = SearchHighlights::from_state(&self.search);
+        let hovered_link = self.hovered_link.clone();
+        let preedit = if !self.search.focused {
+            self.ime_state.as_ref().map(|s| s.marked_text.clone())
+        } else {
+            None
+        };
 
         let element = TerminalElement::new("terminal-grid", &self.session, style, focused)
+            .search_highlights(search_highlights)
+            .hovered_link(hovered_link)
+            .preedit(preedit)
             .on_bounds(move |measured, _window, _cx| {
                 bounds_slot.set(Some(measured));
                 crate::session::resize_term_and_pty(
@@ -266,9 +631,17 @@ impl Render for TerminalView {
                     measured.cols,
                     measured.rows,
                 );
+            })
+            .on_paint_input(move |bounds, window, cx| {
+                window.handle_input(
+                    &input_focus,
+                    ElementInputHandler::new(bounds, input_entity),
+                    cx,
+                );
             });
 
-        div()
+        let mut root = div()
+            .relative()
             .size_full()
             .min_w_0()
             .min_h_0()
@@ -280,6 +653,11 @@ impl Render for TerminalView {
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .on_scroll(cx.listener(Self::handle_scroll_wheel))
-            .child(element)
+            .child(element);
+
+        if self.search.open {
+            root = root.child(self.render_search_overlay(&theme, cx));
+        }
+        root
     }
 }

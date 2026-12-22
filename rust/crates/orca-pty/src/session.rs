@@ -1,18 +1,105 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 
-/// Max bytes per output chunk.
+/// Max bytes per read/write syscall chunk.
 const READ_CHUNK: usize = 64 * 1024;
-/// Output channel depth: 64 x 64 KiB = 4 MiB worst case, then the reader blocks
-/// and the kernel PTY buffer applies backpressure to the child.
-const OUTPUT_QUEUE_CHUNKS: usize = 64;
+/// Output buffer cap: 4 MiB worst case, then the reader blocks and the kernel PTY
+/// buffer applies backpressure to the child.
+const MAX_OUTPUT_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 /// Input queue depth; `write` awaits when the child stops reading.
 const INPUT_QUEUE_CHUNKS: usize = 256;
+
+struct OutputBufferState {
+    buf: Vec<u8>,
+    closed: bool,
+    dropped: bool,
+}
+
+/// Shared coalescing output buffer between the blocking PTY reader thread and async consumers.
+/// Eliminates per-read heap allocations and coalesces tiny reads (e.g. macOS 15-byte PTY reads)
+/// while waking idle consumers immediately on the first byte.
+struct OutputBuffer {
+    state: Mutex<OutputBufferState>,
+    space_available: Condvar,
+    data_available: Notify,
+}
+
+impl OutputBuffer {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(OutputBufferState {
+                buf: Vec::with_capacity(READ_CHUNK),
+                closed: false,
+                dropped: false,
+            }),
+            space_available: Condvar::new(),
+            data_available: Notify::new(),
+        }
+    }
+
+    /// Push bytes from the blocking reader thread. Returns `false` if consumer dropped.
+    fn push(&self, data: &[u8]) -> bool {
+        let notify = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            while guard.buf.len() >= MAX_OUTPUT_BUFFER_BYTES && !guard.dropped {
+                guard = self
+                    .space_available
+                    .wait(guard)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+            if guard.dropped {
+                return false;
+            }
+            let was_empty = guard.buf.is_empty();
+            guard.buf.extend_from_slice(data);
+            was_empty
+        };
+        if notify {
+            self.data_available.notify_one();
+        }
+        true
+    }
+
+    fn close(&self) {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.closed = true;
+        }
+        self.data_available.notify_one();
+    }
+
+    fn drop_consumer(&self) {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.dropped = true;
+            guard.buf.clear();
+        }
+        self.space_available.notify_all();
+    }
+
+    fn take_into(&self, dst: &mut Vec<u8>) -> Option<bool> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.buf.is_empty() {
+            let was_full = guard.buf.len() >= MAX_OUTPUT_BUFFER_BYTES;
+            dst.clear();
+            std::mem::swap(&mut guard.buf, dst);
+            drop(guard);
+            if was_full {
+                self.space_available.notify_all();
+            }
+            return Some(true);
+        }
+        if guard.closed {
+            return Some(false);
+        }
+        None
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PtyError {
@@ -41,14 +128,38 @@ pub struct PtyExit {
     pub code: u32,
 }
 
-/// Read side: bounded stream of output chunks. Ends (`None`) after the child exits and output drains.
+/// Read side: bounded coalescing stream of output bytes. Ends (`None` / `false`) after the
+/// child exits and output drains.
 pub struct PtyOutput {
-    rx: mpsc::Receiver<Vec<u8>>,
+    shared: Arc<OutputBuffer>,
 }
 
 impl PtyOutput {
     pub async fn recv(&mut self) -> Option<Vec<u8>> {
-        self.rx.recv().await
+        let mut out = Vec::with_capacity(READ_CHUNK);
+        if self.recv_into(&mut out).await {
+            Some(out)
+        } else {
+            None
+        }
+    }
+
+    /// Swap coalesced output bytes into `dst`, reusing its allocation.
+    /// Returns `false` after EOF once all buffered output has been delivered.
+    pub async fn recv_into(&mut self, dst: &mut Vec<u8>) -> bool {
+        loop {
+            let notified = self.shared.data_available.notified();
+            match self.shared.take_into(dst) {
+                Some(has_data) => return has_data,
+                None => notified.await,
+            }
+        }
+    }
+}
+
+impl Drop for PtyOutput {
+    fn drop(&mut self) {
+        self.shared.drop_consumer();
     }
 }
 
@@ -135,6 +246,25 @@ pub async fn spawn_async(opts: PtyOptions) -> Result<(Arc<PtySession>, PtyOutput
 
 /// Spawn `opts` in a new PTY. Requires a tokio runtime only for the returned channels.
 pub fn spawn(opts: &PtyOptions) -> Result<(Arc<PtySession>, PtyOutput), PtyError> {
+    let out_buf = Arc::new(OutputBuffer::new());
+    let out_reader = Arc::clone(&out_buf);
+    let out_eof = Arc::clone(&out_buf);
+    let session = spawn_with_sink(
+        opts,
+        move |bytes| out_reader.push(bytes),
+        move || out_eof.close(),
+    )?;
+    Ok((session, PtyOutput { shared: out_buf }))
+}
+
+/// Spawn `opts` in a new PTY and deliver output slices directly on the reader thread.
+/// Eliminates the extra channel/thread hop when the caller drives a VT parser directly.
+/// `on_data` returns `false` to stop reading and close the PTY reader loop.
+pub fn spawn_with_sink(
+    opts: &PtyOptions,
+    mut on_data: impl FnMut(&[u8]) -> bool + Send + 'static,
+    on_eof: impl FnOnce() + Send + 'static,
+) -> Result<Arc<PtySession>, PtyError> {
     if !opts.cwd.is_dir() {
         return Err(PtyError::Spawn {
             shell: opts.shell_path.clone(),
@@ -175,7 +305,6 @@ pub fn spawn(opts: &PtyOptions) -> Result<(Arc<PtySession>, PtyOutput), PtyError
 
     let pid = child.process_id();
     let killer = child.clone_killer();
-    let (out_tx, out_rx) = mpsc::channel::<Vec<u8>>(OUTPUT_QUEUE_CHUNKS);
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(INPUT_QUEUE_CHUNKS);
     let (exit_tx, exit_rx) = watch::channel(None);
 
@@ -188,12 +317,13 @@ pub fn spawn(opts: &PtyOptions) -> Result<(Arc<PtySession>, PtyOutput), PtyError
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if out_tx.blocking_send(buf[..n].to_vec()).is_err() {
+                        if !on_data(&buf[..n]) {
                             break;
                         }
                     }
                 }
             }
+            on_eof();
         })
         .map_err(|e| PtyError::Open(e.to_string()))?;
 
@@ -220,13 +350,12 @@ pub fn spawn(opts: &PtyOptions) -> Result<(Arc<PtySession>, PtyOutput), PtyError
         })
         .map_err(|e| PtyError::Open(e.to_string()))?;
 
-    let session = Arc::new(PtySession {
+    Ok(Arc::new(PtySession {
         write_lock: tokio::sync::Mutex::new(()),
         input: in_tx,
         master: Mutex::new(pair.master),
         killer: Mutex::new(killer),
         exit: exit_rx,
         pid,
-    });
-    Ok((session, PtyOutput { rx: out_rx }))
+    }))
 }
