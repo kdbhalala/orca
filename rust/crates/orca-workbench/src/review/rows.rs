@@ -222,8 +222,8 @@ impl Document {
             }),
         )
     }
-    pub fn styled(&self, l: &Line, t: &OrcaTheme, selection: Option<Range<usize>>) -> StyledText {
-        let mut styles = vec![];
+    pub fn runs(&self, l: &Line, t: &OrcaTheme, selection: Option<Range<usize>>) -> Vec<TextRun> {
+        let mut runs = vec![];
         let base =
             l.n.checked_sub(1)
                 .and_then(|i| self.lines.get(i))
@@ -242,10 +242,10 @@ impl Document {
         });
         let mut i = 0;
         while i < l.text.len() {
-            let mut style = HighlightStyle::default();
+            let mut style = orca_editor::text_run(0, t.foreground());
             let mut end = l.text.len();
             if let Some(&id) = colors.get(i) {
-                style.color = Some(palette[id as usize]);
+                style.color = palette[id as usize];
                 if let Some(delta) = colors[i..].iter().position(|&c| c != id) {
                     end = i + delta;
                 }
@@ -274,12 +274,11 @@ impl Document {
                 }
             }
             end = l.text.ceil_char_boundary(end);
-            if style.color.is_some() || style.background_color.is_some() {
-                styles.push((i..end, style))
-            }
+            style.len = end - i;
+            runs.push(style);
             i = end;
         }
-        StyledText::new(l.text.to_string()).with_highlights(styles)
+        runs
     }
 }
 impl Document {

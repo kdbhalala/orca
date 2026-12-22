@@ -23,17 +23,14 @@ pub fn remove(id: &str) {
     });
 }
 
+pub fn record(id: &str, bounds: Bounds<Pixels>) {
+    BOUNDS.with(|map| map.borrow_mut().insert(id.to_owned(), bounds));
+}
+
 pub fn probe(id: impl Into<String>) -> AnyElement {
     let id = id.into();
-    canvas(
-        move |bounds, _, _| {
-            BOUNDS.with(|map| {
-                map.borrow_mut().insert(id.clone(), bounds);
-            });
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .inset_0()
-    .into_any_element()
+    canvas(move |bounds, _, _| record(&id, bounds), |_, _, _, _| {})
+        .absolute()
+        .inset_0()
+        .into_any_element()
 }

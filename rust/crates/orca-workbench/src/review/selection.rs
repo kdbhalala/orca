@@ -42,58 +42,30 @@ impl Selection {
     }
 }
 impl Review {
-    pub(super) fn selectable(
-        &self,
-        text: StyledText,
-        row: usize,
+    pub(super) fn press(
+        &mut self,
+        anchor: (usize, usize),
         left: bool,
-        base: usize,
-        cx: &Context<Self>,
-    ) -> Div {
-        let down = text.layout().clone();
-        let drag = down.clone();
-        div()
-            .flex_shrink_0()
-            .cursor_text()
-            .relative()
-            .children(probe("review-text"))
-            .child(text)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |v, event: &MouseDownEvent, w, cx| {
-                    let anchor = (
-                        row,
-                        base + down
-                            .index_for_position(event.position)
-                            .unwrap_or_else(|i| i),
-                    );
-                    v.selection = Some(Selection {
-                        anchor,
-                        end: anchor,
-                        left,
-                    });
-                    w.focus(&v.focus, cx);
-                    cx.notify()
-                }),
-            )
-            .on_mouse_move(cx.listener(move |v, event: &MouseMoveEvent, _, cx| {
-                if event.pressed_button == Some(MouseButton::Left)
-                    && let Some(s) = &mut v.selection
-                    && s.left == left
-                    && v.rows[s.anchor.0].0 == v.rows[row].0
-                {
-                    let end = (
-                        row,
-                        base + drag
-                            .index_for_position(event.position)
-                            .unwrap_or_else(|i| i),
-                    );
-                    if s.end != end {
-                        s.end = end;
-                        cx.notify()
-                    }
-                }
-            }))
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selection = Some(Selection {
+            anchor,
+            end: anchor,
+            left,
+        });
+        window.focus(&self.focus, cx);
+        cx.notify()
+    }
+    pub(super) fn drag_select(&mut self, end: (usize, usize), left: bool, cx: &mut Context<Self>) {
+        if let Some(s) = &mut self.selection
+            && s.left == left
+            && self.rows[s.anchor.0].0 == self.rows[end.0].0
+            && s.end != end
+        {
+            s.end = end;
+            cx.notify()
+        }
     }
     pub(super) fn copy_key(
         &mut self,
