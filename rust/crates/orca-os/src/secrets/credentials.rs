@@ -232,13 +232,26 @@ mod tests {
         let store = SecretStore::mac(&value).unwrap();
         let save = || format.save(&path, &store, &value, 512);
         save().unwrap();
+        let parent = path.parent().unwrap();
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(format.read(&path, &store, 512).unwrap().unwrap().expose() == value.expose());
+        assert_eq!(
+            fs::metadata(parent).unwrap().permissions().mode() & 0o7777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
         assert!(format.read(&path, &store, 1).is_err());
         fs::write(&path, b"invalid").unwrap();
         assert!(matches!(save(), Err(Error::Decrypt)));
         assert!(fs::read(&path).unwrap() == b"invalid");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let link = root.path().join("link");
+        fs::hard_link(&path, &link).unwrap();
         assert!(matches!(save(), Err(Error::File)));
+        fs::remove_file(link).unwrap();
         fs::remove_file(&path).unwrap();
         save().unwrap();
         let file = PrivateFile::open(&path, true).unwrap().unwrap();

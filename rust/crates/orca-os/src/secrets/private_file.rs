@@ -13,6 +13,7 @@ use std::{
 
 pub(super) struct PrivateFile<'a> {
     dir: File,
+    saving: bool,
     name: &'a std::ffi::OsStr,
 }
 const FLAGS: OFlags = OFlags::NOFOLLOW
@@ -38,14 +39,15 @@ impl<'a> PrivateFile<'a> {
             Err(Errno::NOENT) if !create => return Ok(None),
             _ => return Err(Error::File),
         };
-        let meta = dir.metadata().map_err(|_| Error::File)?;
-        if meta.uid() != geteuid().as_raw() || meta.mode() & 0o7777 != 0o700 {
-            return Err(Error::File);
-        }
+        harden(&dir, true, create)?;
         if create {
             flock(&dir, FlockOperation::LockExclusive).map_err(|_| Error::File)?;
         }
-        Ok(Some(Self { dir, name }))
+        Ok(Some(Self {
+            dir,
+            name,
+            saving: create,
+        }))
     }
 
     pub fn read(&self, limit: usize) -> Result<Option<Secret>, Error> {
@@ -54,7 +56,7 @@ impl<'a> PrivateFile<'a> {
             Err(Errno::NOENT) => return Ok(None),
             _ => return Err(Error::File),
         };
-        check(&file)?;
+        harden(&file, false, self.saving)?;
         let len = file.metadata().map_err(|_| Error::File)?.len();
         if len == 0 || len > limit as u64 {
             return Err(Error::File);
@@ -81,7 +83,7 @@ impl<'a> PrivateFile<'a> {
             .map_err(|_| Error::File)?,
         );
         let result = (|| {
-            check(&f)?;
+            harden(&f, false, true)?;
             f.write_all(data.expose())
                 .and_then(|_| f.sync_all())
                 .map_err(|_| Error::File)?;
@@ -102,11 +104,21 @@ impl<'a> PrivateFile<'a> {
         result
     }
 }
-fn check(f: &File) -> Result<(), Error> {
-    let m = f.metadata().map_err(|_| Error::File)?;
-    if !m.is_file() || m.nlink() != 1 || m.uid() != geteuid().as_raw() || m.mode() & 0o7777 != 0o600
+fn harden(file: &File, directory: bool, saving: bool) -> Result<(), Error> {
+    let meta = file.metadata().map_err(|_| Error::File)?;
+    if meta.uid() != geteuid().as_raw()
+        || (directory && !meta.is_dir())
+        || (!directory && (!meta.is_file() || meta.nlink() != 1))
     {
         return Err(Error::File);
     }
-    Ok(())
+    let mode = if directory { 0o700 } else { 0o600 };
+    if meta.mode() & 0o7777 == mode {
+        return Ok(());
+    }
+    match rustix::fs::fchmod(file, Mode::from_raw_mode(mode as _)) {
+        Ok(()) => Ok(()),
+        Err(Errno::PERM | Errno::ACCESS | Errno::ROFS) if !saving => Ok(()),
+        Err(_) => Err(Error::File),
+    }
 }

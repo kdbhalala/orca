@@ -78,7 +78,8 @@ impl User {
                 .to_str()
                 .map_err(|_| Error::File)?;
             let flags = if dir { "OICI" } else { "" };
-            let sddl = format!("D:P(A;{flags};FA;;;SY)(A;{flags};FA;;;BA)(A;{flags};FA;;;{sid})\0");
+            let sddl =
+                format!("O:{sid}D:P(A;{flags};FA;;;SY)(A;{flags};FA;;;BA)(A;{flags};FA;;;{sid})\0");
             let mut sd = null_mut();
             if ConvertStringSecurityDescriptorToSecurityDescriptorA(
                 sddl.as_ptr(),
@@ -97,6 +98,42 @@ impl User {
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.is_dir() != dir {
             return Err(Error::File);
         }
+        if self.secure(file, dir)? {
+            return Ok(());
+        }
+        let sd = self.descriptor(dir)?;
+        // Reopen the same object for WRITE_DAC only when repair is necessary.
+        unsafe {
+            let h = ReOpenFile(
+                file.as_raw_handle(),
+                WRITE_DAC,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            );
+            if h == INVALID_HANDLE_VALUE {
+                return Err(Error::File);
+            }
+            let handle = OwnedHandle::from_raw_handle(h);
+            let (mut present, mut acl, mut defaulted) = (0, null_mut(), 0);
+            if GetSecurityDescriptorDacl(sd.0, &mut present, &mut acl, &mut defaulted) == 0
+                || present == 0
+                || acl.is_null()
+                || SetSecurityInfo(
+                    handle.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    acl,
+                    null_mut(),
+                ) != ERROR_SUCCESS
+            {
+                return Err(Error::File);
+            }
+        }
+        self.secure(file, dir)?.then_some(()).ok_or(Error::File)
+    }
+    fn secure(&self, file: &File, dir: bool) -> Result<bool, Error> {
         // Owner, ACL and ACE pointers borrow the descriptor until LocalFree.
         unsafe {
             let h = file.as_raw_handle();
@@ -120,13 +157,16 @@ impl User {
             }
             let _owned = Local(sd);
             let (mut control, mut revision) = (0, 0);
+            // Elevated Electron installs can leave Administrators as the owner.
             if owner.is_null()
-                || EqualSid(owner, self.sid()) == 0
-                || acl.is_null()
+                || (EqualSid(owner, self.sid()) == 0
+                    && IsWellKnownSid(owner, WinBuiltinAdministratorsSid) == 0)
                 || GetSecurityDescriptorControl(sd, &mut control, &mut revision) == 0
-                || control & SE_DACL_PROTECTED == 0
             {
                 return Err(Error::File);
+            }
+            if acl.is_null() || control & SE_DACL_PROTECTED == 0 {
+                return Ok(false);
             }
             let mut usable = false;
             for index in 0..(*acl).AceCount {
@@ -139,7 +179,7 @@ impl User {
                     continue;
                 }
                 if header.AceType != 0 {
-                    return Err(Error::File);
+                    return Ok(false);
                 }
                 let allow = &*ace.cast::<ACCESS_ALLOWED_ACE>();
                 let sid = std::ptr::addr_of!(allow.SidStart).cast_mut().cast();
@@ -151,14 +191,11 @@ impl User {
                 } else if IsWellKnownSid(sid, WinLocalSystemSid) == 0
                     && IsWellKnownSid(sid, WinBuiltinAdministratorsSid) == 0
                 {
-                    return Err(Error::File);
+                    return Ok(false);
                 }
             }
-            if !usable {
-                return Err(Error::File);
-            }
+            Ok(usable)
         }
-        Ok(())
     }
 }
 
