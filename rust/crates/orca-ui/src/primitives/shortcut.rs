@@ -6,6 +6,7 @@ use gpui::{
 
 use crate::platform::PlatformKind;
 use crate::theme::OrcaTheme;
+use orca_keymap::{Platform, format_keybinding};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShortcutSize {
@@ -29,6 +30,27 @@ impl ShortcutKeyCombo {
             platform: PlatformKind::current(),
             size: ShortcutSize::Default,
             double_tap: false,
+        }
+    }
+
+    /// Build shortcut chips directly from an Orca keybinding string (e.g. `"Mod+Shift+P"`).
+    #[must_use]
+    pub fn from_binding(binding: &str, platform: PlatformKind) -> Self {
+        let km_platform = match platform {
+            PlatformKind::MacOs => Platform::Darwin,
+            PlatformKind::Linux => Platform::Linux,
+            PlatformKind::Windows => Platform::Win32,
+        };
+        let keys: Vec<SharedString> = format_keybinding(binding, km_platform)
+            .into_iter()
+            .map(Into::into)
+            .collect();
+        let double_tap = orca_keymap::is_double_tap_binding(binding);
+        Self {
+            keys,
+            platform,
+            size: ShortcutSize::Default,
+            double_tap,
         }
     }
 

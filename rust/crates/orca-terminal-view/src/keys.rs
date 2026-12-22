@@ -30,6 +30,61 @@ pub enum TerminalShortcut {
     ToggleFloatingTerminal,
 }
 
+/// Map an `orca-keymap` action ID onto a terminal shortcut if applicable.
+#[must_use]
+pub fn action_id_to_terminal_shortcut(action_id: &str) -> Option<TerminalShortcut> {
+    match action_id {
+        "terminal.copySelection" => Some(TerminalShortcut::Copy),
+        "terminal.paste" => Some(TerminalShortcut::Paste),
+        "terminal.selectAll" => Some(TerminalShortcut::SelectAll),
+        "terminal.search" => Some(TerminalShortcut::Search),
+        "terminal.splitRight" => Some(TerminalShortcut::SplitHorizontal),
+        "terminal.splitDown" => Some(TerminalShortcut::SplitVertical),
+        "terminal.closePane" => Some(TerminalShortcut::ClosePane),
+        "terminal.focusNextPane" => Some(TerminalShortcut::FocusNextPane),
+        "terminal.focusPreviousPane" => Some(TerminalShortcut::FocusPrevPane),
+        "floatingTerminal.toggle" => Some(TerminalShortcut::ToggleFloatingTerminal),
+        _ => None,
+    }
+}
+
+/// Resolve a terminal shortcut using `orca-keymap`'s active `KeymapState` when initialized,
+/// falling back to the built-in platform defaults.
+/// Never steals bare `Ctrl+C` on Linux/Windows without a shift modifier so SIGINT reaches the PTY.
+#[must_use]
+pub fn resolve_terminal_shortcut(
+    ks: &Keystroke,
+    state: Option<&orca_keymap::KeymapState>,
+    has_selection: bool,
+) -> Option<TerminalShortcut> {
+    if let Some(km) = state {
+        let opts = orca_keymap::KeybindingMatchOptions {
+            context: orca_keymap::KeybindingContext::Terminal,
+            terminal_shortcut_policy: orca_keymap::TerminalShortcutPolicy::OrcaFirst,
+        };
+        if let Some(action_id) = km.dispatcher.match_gpui_keystroke(ks, opts)
+            && let Some(shortcut) = action_id_to_terminal_shortcut(action_id)
+        {
+            if shortcut == TerminalShortcut::Copy
+                && !km.snapshot.platform.is_mac()
+                && !ks.modifiers.shift
+                && !has_selection
+            {
+                return None;
+            }
+            if shortcut == TerminalShortcut::Paste
+                && !km.snapshot.platform.is_mac()
+                && !ks.modifiers.shift
+                && !km.snapshot.overrides.contains_key("terminal.paste")
+            {
+                return None;
+            }
+            return Some(shortcut);
+        }
+    }
+    match_shortcut(ks)
+}
+
 /// Detect terminal shortcuts using Cmd on macOS and Ctrl+Shift / Ctrl+Alt / F3 on Linux/Windows.
 #[must_use]
 pub fn match_shortcut(ks: &Keystroke) -> Option<TerminalShortcut> {

@@ -20,6 +20,7 @@ headless-render = [
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]
+orca-keymap = { path = "../orca-keymap" }
 orca-ui = { path = "../orca-ui" }
 orca-terminal-view = { path = "../orca-terminal-view" }
 orca-pty = { path = "../orca-pty" }
