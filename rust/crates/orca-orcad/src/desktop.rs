@@ -27,8 +27,19 @@ pub(super) async fn serve(
     } else {
         let opts: PtyOptions = serde_json::from_value(p["options"].take())
             .map_err(|_| RpcError::new("invalid_argument", "Invalid local terminal options"))?;
-        sessions.create(opts, SCROLLBACK).await.map_err(failure)?
+        let history = p["history"]
+            .as_u64()
+            .unwrap_or(SCROLLBACK as u64)
+            .clamp(1000, 50000) as usize;
+        sessions.create(opts, history).await.map_err(failure)?
     };
+    if let Some(agent) = p["retireAgent"].as_bool() {
+        sessions.retire(id, !agent).await.map_err(failure)?;
+        let _ = w
+            .write_all(reply(json!({"protocol":wire::VERSION})).as_bytes())
+            .await;
+        return Ok(());
+    }
     let Ok(attachment) = sessions.attach(id, None).await else {
         return Err(RpcError::new("gone", "Terminal closed"));
     };
@@ -59,9 +70,6 @@ async fn input(s: &Registry, id: u64, mut r: impl AsyncRead + Unpin) -> Option<(
                 .await
                 .ok()?;
             }
-            Opcode::Unsubscribe if f.payload == b"kill" || f.payload == b"retire" => {
-                return s.retire(id, f.payload == b"retire").await.ok();
-            }
             _ => return None,
         }
     }
@@ -74,24 +82,40 @@ async fn output(
 ) -> io::Result<()> {
     let mut seq = 0;
     loop {
-        let snap = std::mem::take(&mut a.snapshot.snapshot_ansi);
-        let size = json!({"cols":a.snapshot.cols,"rows":a.snapshot.rows}).to_string();
+        let snap = &mut a.snapshot;
+        let size =
+            json!({"cols":snap.cols,"rows":snap.rows,"cwd":snap.cwd,"title":snap.last_title})
+                .to_string();
         wire::send(&mut w, Opcode::SnapshotStart, seq, size.as_bytes()).await?;
         seq += 1;
-        for chunk in snap
-            .as_bytes()
-            .chunks(terminal_stream::MAX_SNAPSHOT_CHUNK_BYTES)
-        {
-            wire::send(&mut w, Opcode::SnapshotChunk, seq, chunk).await?;
-            seq += 1;
+        for part in [
+            &mut snap.scrollback_ansi,
+            &mut snap.rehydrate_sequences,
+            &mut snap.snapshot_ansi,
+            snap.pending_escape_tail_ansi.get_or_insert_default(),
+        ] {
+            for chunk in std::mem::take(part)
+                .as_bytes()
+                .chunks(terminal_stream::MAX_SNAPSHOT_CHUNK_BYTES)
+            {
+                wire::send(&mut w, Opcode::SnapshotChunk, seq, chunk).await?;
+                seq += 1;
+            }
         }
-        drop(snap);
         wire::send(&mut w, Opcode::SnapshotEnd, seq, &[]).await?;
         loop {
             seq += 1;
             match a.recv().await {
                 Ok(Some(Frame::Output { bytes, .. })) => {
-                    wire::send(&mut w, Opcode::Output, seq, &bytes).await?
+                    for (i, chunk) in bytes
+                        .chunks(terminal_stream::MAX_SNAPSHOT_CHUNK_BYTES)
+                        .enumerate()
+                    {
+                        if i > 0 {
+                            seq += 1;
+                        }
+                        wire::send(&mut w, Opcode::Output, seq, chunk).await?;
+                    }
                 }
                 Ok(Some(Frame::Resized { cols, rows })) => {
                     wire::send(

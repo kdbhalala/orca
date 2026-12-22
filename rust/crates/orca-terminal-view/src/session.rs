@@ -26,6 +26,9 @@ use crate::images::{
     ImageTextureCache, InlineImageScanner,
 };
 
+#[path = "desktop.rs"]
+mod desktop;
+use desktop::{Desktop, Resize};
 pub const DEFAULT_SCROLLBACK: usize = 5_000;
 const MIN_COLS: usize = 2;
 const MAX_COLS: usize = 1024;
@@ -285,7 +288,8 @@ pub struct TerminalSession {
     metadata: Arc<Mutex<TerminalMetadata>>,
     status: Arc<Mutex<StatusCell>>,
     write_tx: Option<tokio_mpsc::UnboundedSender<Vec<u8>>>,
-    resize_tx: Option<tokio_mpsc::UnboundedSender<(u16, u16)>>,
+    desktop: Option<Desktop>,
+    resize_tx: Option<Resize>,
     pty: Option<Arc<PtySession>>,
     bytes_received: Arc<AtomicU64>,
     exited: Arc<AtomicBool>,
@@ -317,6 +321,7 @@ impl TerminalSession {
             metadata: Arc::new(Mutex::new(TerminalMetadata::default())),
             status: Arc::new(Mutex::new(StatusCell::default())),
             write_tx: None,
+            desktop: None,
             resize_tx: None,
             pty: None,
             bytes_received: Arc::new(AtomicU64::new(0)),
@@ -334,6 +339,15 @@ impl TerminalSession {
         rows: usize,
         scrollback: usize,
     ) -> Result<Self, TerminalSessionError> {
+        Self::restore_shell(cwd, cols, rows, scrollback, None)
+    }
+    pub fn restore_shell(
+        cwd: &std::path::Path,
+        cols: usize,
+        rows: usize,
+        scrollback: usize,
+        saved: Option<(&str, u64)>,
+    ) -> Result<Self, TerminalSessionError> {
         let req = ShellRequest {
             cwd: Some(cwd.to_path_buf()),
             ..Default::default()
@@ -344,7 +358,10 @@ impl TerminalSession {
                 .collect(),
             ..Default::default()
         };
-        Self::spawn_shell(&req, &env_opts, cols, rows, scrollback)
+        let size = GridSize::clamped(cols, rows);
+        let (opts, _) =
+            PtyOptions::from_shell(&req, &env_opts, size.cols as u16, size.rows as u16)?;
+        Self::launch(opts, scrollback, saved)
     }
 
     /// Spawns a resolved executable directly in `cwd` without a shell string.
@@ -399,6 +416,38 @@ impl TerminalSession {
 
     /// Spawns an explicit `PtyOptions` command through `orca-pty`.
     pub fn spawn_pty(opts: PtyOptions, scrollback: usize) -> Result<Self, TerminalSessionError> {
+        Self::launch(opts, scrollback, None)
+    }
+    fn launch(
+        mut opts: PtyOptions,
+        scrollback: usize,
+        saved: Option<(&str, u64)>,
+    ) -> Result<Self, TerminalSessionError> {
+        if let Some(result) = desktop::open(&mut opts, scrollback, saved) {
+            return result;
+        }
+        let session = Self::spawn_in_process(opts, scrollback)?;
+        desktop::warn_once(&session);
+        Ok(session)
+    }
+    pub fn in_process_shell(
+        cwd: &std::path::Path,
+        scrollback: usize,
+    ) -> Result<Self, TerminalSessionError> {
+        let request = ShellRequest {
+            cwd: Some(cwd.into()),
+            ..Default::default()
+        };
+        let env = PtyEnvOptions {
+            inherited: std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                .collect(),
+            ..Default::default()
+        };
+        let (opts, _) = PtyOptions::from_shell(&request, &env, 120, 36)?;
+        Self::spawn_in_process(opts, scrollback)
+    }
+    fn spawn_in_process(opts: PtyOptions, scrollback: usize) -> Result<Self, TerminalSessionError> {
         let handle = shared_runtime()?;
         let _guard = handle.enter();
 
@@ -406,7 +455,7 @@ impl TerminalSession {
         let (write_tx, mut write_rx) = tokio_mpsc::unbounded_channel::<Vec<u8>>();
         let (resize_tx, mut resize_rx) = tokio_mpsc::unbounded_channel::<(u16, u16)>();
         session.write_tx = Some(write_tx.clone());
-        session.resize_tx = Some(resize_tx);
+        session.resize_tx = Some(Resize::Local(resize_tx));
 
         // Parse PTY bytes directly on the reader thread to eliminate cross-thread channel hops.
         let term = Arc::clone(&session.term);
@@ -589,11 +638,19 @@ impl TerminalSession {
         size: tokio_mpsc::UnboundedSender<(u16, u16)>,
     ) {
         self.write_tx = Some(input);
-        self.resize_tx = Some(size);
+        self.resize_tx = Some(Resize::Local(size));
     }
 
     pub fn write_bytes(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
+            return;
+        }
+        if let Some(d) = &self.desktop {
+            if !self.is_exited() && !d.input(bytes) {
+                self.feed_bytes(
+                    b"\r\nTerminal busy. Input was not sent. Retry when output resumes.\r\n",
+                );
+            }
             return;
         }
         if let Some(tx) = &self.write_tx {
@@ -607,7 +664,7 @@ impl TerminalSession {
     }
 
     #[must_use]
-    pub fn resize_sender(&self) -> Option<tokio_mpsc::UnboundedSender<(u16, u16)>> {
+    pub(crate) fn resize_sender(&self) -> Option<Resize> {
         self.resize_tx.clone()
     }
 
@@ -758,12 +815,15 @@ impl TerminalSession {
 
     #[must_use]
     pub fn has_pty(&self) -> bool {
-        self.pty.is_some() || self.write_tx.is_some()
+        self.desktop.is_some() || self.pty.is_some() || self.write_tx.is_some()
     }
 
     #[must_use]
     pub fn pid(&self) -> Option<u32> {
-        self.pty.as_ref().and_then(|p| p.pid())
+        self.desktop
+            .as_ref()
+            .and_then(|d| d.pid)
+            .or_else(|| self.pty.as_ref().and_then(|p| p.pid()))
     }
 
     #[must_use]
@@ -774,6 +834,10 @@ impl TerminalSession {
     /// Claims retirement synchronously on the caller's thread so `Drop` neither races nor blocks,
     /// then runs the `ps` snapshot, job sweep, and SIGHUP grace wait on a background thread.
     pub fn terminate_async(&self, is_agent: bool) {
+        if let Some(d) = &self.desktop {
+            d.retire(is_agent);
+            return;
+        }
         let Some(pty) = self.pty.clone() else {
             return;
         };
@@ -826,7 +890,7 @@ impl Drop for TerminalSession {
 
 pub(crate) fn resize_term_and_pty(
     term: &Arc<FairMutex<Term<TermEventProxy>>>,
-    resize_tx: Option<&tokio_mpsc::UnboundedSender<(u16, u16)>>,
+    resize_tx: Option<&Resize>,
     cols: usize,
     rows: usize,
 ) {
@@ -839,7 +903,7 @@ pub(crate) fn resize_term_and_pty(
         guard.resize(size);
     }
     if let Some(tx) = resize_tx {
-        let _ = tx.send((size.cols as u16, size.rows as u16));
+        tx.send((size.cols as u16, size.rows as u16));
     }
 }
 

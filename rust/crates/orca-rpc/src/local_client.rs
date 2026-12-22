@@ -79,11 +79,25 @@ impl Client {
             {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            tokio::net::windows::named_pipe::ClientOptions::new().open(&self.endpoint)
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+            let pipe =
+                tokio::net::windows::named_pipe::ClientOptions::new().open(&self.endpoint)?;
+            let mut pid = 0;
+            // SAFETY: the pipe owns a live handle and pid is writable.
+            if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0
+                || pid != self.pid
+            {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(pipe)
         }
     }
     pub async fn open(&self, mut params: Value) -> io::Result<(Value, BufReader<Socket>)> {
         timeout(Duration::from_secs(3), async {
+            if !params.is_object() {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
             let mut s = self.connect().await?;
             params["runtimeId"] = json!(self.instance);
             params["protocol"] = json!(VERSION);
@@ -125,7 +139,7 @@ impl Client {
             }
             if !started {
                 let mut c = Command::new(binary);
-                c.args(["serve", "--no-pairing", "--json", "--data-dir"])
+                c.args(["serve", "--desktop", "--no-pairing", "--json", "--data-dir"])
                     .arg(root)
                     .env("ORCA_USER_DATA", root)
                     .stdin(Stdio::null())

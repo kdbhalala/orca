@@ -16,7 +16,7 @@ impl Drop for Guard {
     fn drop(&mut self) {
         if let Ok(c) = Client::discover(&self.0) {
             let args = std::process::Command::new("ps")
-                .args(["-p", &c.pid.to_string(), "-o", "command="])
+                .args(["-ww", "-p", &c.pid.to_string(), "-o", "command="])
                 .output()
                 .unwrap();
             let cmd = String::from_utf8_lossy(&args.stdout);
@@ -38,6 +38,7 @@ async fn desktop_lifecycle() {
     let (a, b) = tokio::join!(Client::ensure(root, exe), Client::ensure(root, exe));
     let c = a.unwrap();
     assert_eq!(c.instance, b.unwrap().instance);
+    assert!(!orca_state::profile_state_db_file(root, "default").exists());
     let (resp,s)=c.open(json!({"options":{"shell_path":"/bin/sh","shell_args":["-i"],"cwd":root,"env":{"HOME":root,"HISTFILE":root.join("history"),"ZDOTDIR":root},"cols":80,"rows":24}})).await.unwrap();
     drop(s);
     let p = json!({"session":resp["session"]});

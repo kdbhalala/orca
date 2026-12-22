@@ -37,20 +37,80 @@ pub(crate) fn make_split_for_dir(
     ws_id: SharedString,
     tab_id: TabId,
     on_session: Option<OnTerminalSession>,
+    initial: Option<(PathBuf, TerminalSession)>,
+    local: bool,
     cx: &mut Context<TabGroupTreeView>,
 ) -> Entity<SplitTerminalView> {
-    let session = spawn_shell_or_error(&cwd);
+    let spawn = move |path: &Path| {
+        if local {
+            spawn_shell_or_error(path)
+        } else {
+            TerminalSession::in_process_shell(path, DEFAULT_SCROLLBACK)
+                .unwrap_or_else(|_| TerminalSession::headless(120, 36, DEFAULT_SCROLLBACK))
+        }
+    };
+    let session = match initial {
+        Some((path, s)) if path == cwd && local => s,
+        Some((_, s)) => {
+            s.terminate_async(false);
+            spawn(&cwd)
+        }
+        None => spawn(&cwd),
+    };
     if let Some(cb) = &on_session {
         cb(&session, ws_id.clone(), tab_id, 1);
     }
     let term = cx.new(|cx| TerminalView::new(session, cx));
     cx.new(|cx| {
         SplitTerminalView::new(term, cx).with_session_factory(move |pane_id| {
-            let s = spawn_shell_or_error(&cwd);
+            let s = spawn(&cwd);
             if let Some(cb) = &on_session {
                 cb(&s, ws_id.clone(), tab_id, pane_id);
             }
             s
         })
     })
+}
+
+pub struct Startup {
+    pub source: crate::OrcaStateDataSource,
+    first: Option<(PathBuf, TerminalSession)>,
+}
+impl Startup {
+    pub fn prepare() -> Self {
+        let source = crate::catalog::load().unwrap_or_else(|e| {
+            eprintln!("Workspace catalog unavailable: {e}");
+            crate::OrcaStateDataSource::from_catalog(&Default::default())
+        });
+        let first = TerminalSession::daemon_root().and_then(|root| {
+            if root.join("terminal-layout.json").exists() {
+                return None;
+            }
+            let cwd = match source.snapshot().workspaces.first() {
+                Some(ws) if ws.host_kind == crate::HostKind::Local => {
+                    PathBuf::from(ws.path.as_deref()?)
+                }
+                None => default_shell_dir(),
+                _ => return None,
+            };
+            if !cwd.is_dir() {
+                return None;
+            }
+            let session = spawn_shell_or_error(&cwd);
+            Some((cwd, session))
+        });
+        Self { source, first }
+    }
+}
+impl Drop for Startup {
+    fn drop(&mut self) {
+        if let Some((_, session)) = self.first.take() {
+            session.terminate_async(false)
+        }
+    }
+}
+impl TabGroupTreeView {
+    pub fn take_startup(&mut self, startup: &mut Startup) {
+        self.initial_shell = startup.first.take();
+    }
 }

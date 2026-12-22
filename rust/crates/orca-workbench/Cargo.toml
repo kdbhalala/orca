@@ -30,6 +30,9 @@ orca-terminal-view = { path = "../orca-terminal-view" }
 orca-theme = { path = "../orca-theme" }
 orca-ui = { path = "../orca-ui" }
 serde_json.workspace = true
+serde.workspace = true
+tempfile = "3"
+orca-rpc = { path = "../orca-rpc" }
 tokio.workspace = true
 
 [[example]]
@@ -45,7 +48,7 @@ orca-terminal = { path = "../orca-terminal" }
 libc = "0.2"
 rand = "0.10"
 russh-sftp = "=4.0.0"
-tempfile = "3"
+
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610", default-features = false, features = ["font-kit", "test-support", "runtime_shaders"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

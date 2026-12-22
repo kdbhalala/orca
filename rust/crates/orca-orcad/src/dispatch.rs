@@ -41,7 +41,7 @@ struct ActiveSubscription {
 pub struct Orcad {
     runtime_id: String,
     version: &'static str,
-    sessions: Registry,
+    pub(crate) sessions: Registry,
     methods: MethodRouter,
     catalog: WorkspaceCatalog,
     wrapper_dir: Option<PathBuf>,

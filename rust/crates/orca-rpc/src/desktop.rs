@@ -26,6 +26,14 @@ pub async fn send(
     if data.len() > terminal_stream::MAX_SNAPSHOT_CHUNK_BYTES {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    if data.len() >= 4096 {
+        let header = terminal_stream::encode(op, 1, seq, 0, &[]);
+        let mut prefix = [0; 4 + terminal_stream::HEADER_BYTES];
+        prefix[..4].copy_from_slice(&((header.len() + data.len()) as u32).to_be_bytes());
+        prefix[4..].copy_from_slice(&header);
+        w.write_all(&prefix).await?;
+        return w.write_all(data).await;
+    }
     let frame = terminal_stream::encode(op, 1, seq, 0, data);
     w.write_u32(frame.len() as u32).await?;
     w.write_all(&frame).await

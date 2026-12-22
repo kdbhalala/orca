@@ -173,6 +173,23 @@ impl Registry {
     pub async fn write(&self, id: SessionId, data: Vec<u8>) -> Result<()> {
         Ok(self.get(id).await?.pty.write(data).await?)
     }
+    pub async fn shutdown(&self) {
+        let items: Vec<_> = self
+            .0
+            .lock()
+            .await
+            .live
+            .values()
+            .map(|h| (h.pty.clone(), false))
+            .collect();
+        let _ = tokio::task::spawn_blocking(move || {
+            orca_pty::retire_many(
+                &items,
+                orca_os::process::pty_retire::ROOT_SHELL_HANGUP_GRACE,
+            )
+        })
+        .await;
+    }
     pub async fn pid(&self, id: SessionId) -> Result<Option<u32>> {
         Ok(self.get(id).await?.pty.pid())
     }
@@ -237,6 +254,7 @@ async fn run(
 ) {
     let mut screen = Screen::Active(Box::new(Engine::new(config)));
     let mut clients = Clients::default();
+    let mut bytes = Vec::new();
     let (answers, mut replies) = mpsc::channel::<Vec<u8>>(16);
     let writer = pty.clone();
     tokio::spawn(async move {
@@ -274,20 +292,22 @@ async fn run(
                     let _ = tx.send(result.map_err(Error::Pty));
                 }
             },
-            chunk = output.recv() => {
-                let Some(bytes) = chunk else {
+            available = output.recv_into(&mut bytes) => {
+                if !available {
                     clients.publish(Frame::Exit(pty.wait_exit().await));
                     break;
                 };
                 let outcome = screen.active().write(&bytes);
                 clients.publish(Frame::Output {
-                    bytes: bytes.into(),
+                    bytes: Arc::from(bytes.as_slice()),
                     events: outcome.events.into(),
                 });
                 // A child flooding queries without reading replies must not block output.
                 if !outcome.replies.is_empty() {
                     let _ = answers.try_send(outcome.replies);
                 }
+                // A continuously readable PTY must let the socket pump drain its queue.
+                tokio::task::yield_now().await;
             },
             _ = tokio::time::sleep_until(deadline), if matches!(screen, Screen::Active(_)) => {
                 if let Screen::Active(mut engine) = screen {

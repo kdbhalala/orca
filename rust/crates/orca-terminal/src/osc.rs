@@ -68,7 +68,7 @@ impl OscScanner {
         let len = data.len();
         while i < len {
             if self.state == State::Ground && self.marks == [0; 2] {
-                match data[i..].iter().position(|&b| b == 0x1b) {
+                match memchr::memchr(0x1b, &data[i..]) {
                     Some(rel) => {
                         self.state = State::Esc;
                         i += rel + 1;

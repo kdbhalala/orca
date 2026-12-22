@@ -30,6 +30,8 @@ use crate::workspace_tabs::WorkspaceTabState;
 
 /// Tab-group host view managing pill tab strips, drag state, overflow menus, and split groups.
 pub struct TabGroupTreeView {
+    pub(crate) initial_shell: Option<(PathBuf, orca_terminal_view::TerminalSession)>,
+    pub(crate) restart: Option<crate::restart::Restart>,
     pub layout: TabGroupLayout,
     pub drag: Option<ActiveTabDrag>,
     pub(crate) overflow_open_group: Option<GroupId>,
@@ -60,6 +62,8 @@ impl TabGroupTreeView {
     #[must_use]
     pub fn new(layout: TabGroupLayout) -> Self {
         Self {
+            restart: None,
+            initial_shell: None,
             layout,
             drag: None,
             overflow_open_group: None,

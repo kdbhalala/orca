@@ -18,6 +18,8 @@ pub use orca_mobile::desktop::HostKeys;
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::secure;
 mod ws;
 pub use server::Server;
 
