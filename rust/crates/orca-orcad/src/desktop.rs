@@ -23,16 +23,15 @@ pub(super) async fn serve(
             .map(Value::as_u64)
             .collect::<Option<std::collections::HashSet<_>>>()
             .ok_or_else(|| RpcError::new("invalid_argument", "Invalid session list"))?;
-        let mut jobs = tokio::task::JoinSet::new();
         for id in sessions.desktop_ids().await {
             if !keep.contains(&id) {
                 let registry = sessions.clone();
-                jobs.spawn(async move {
+                // Not awaited: a slow exit must not spend the client's shared timeout.
+                tokio::spawn(async move {
                     let _ = registry.retire(id, false).await;
                 });
             }
         }
-        while jobs.join_next().await.is_some() {}
         let _ = w
             .write_all(reply(json!({"protocol":wire::VERSION})).as_bytes())
             .await;

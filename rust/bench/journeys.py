@@ -44,6 +44,7 @@ JOURNEYS = [
 
 REAL_HOME = Path.home()
 # Exclude ~/Library/Application Support/orca because the owner's live Electron Orca writes to it.
+# ~/.orca is excluded for the same reason; run_journey asserts HOME is the temp folder.
 # Isolation of orca-app itself is verified via lsof open-file inspection on its process tree.
 WATCHED_DIRS = [
     REAL_HOME / "Library/Application Support/orca-rust",
