@@ -5936,8 +5936,13 @@ dependencies = [
 name = "orca-os"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
+ "aes-gcm 0.10.3",
+ "base64 0.22.1",
  "block2 0.6.2",
+ "cbc 0.1.2",
  "directories",
+ "getrandom 0.3.4",
  "image",
  "ksni",
  "nix 0.30.1",
@@ -5945,6 +5950,13 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
+ "pbkdf2 0.12.2",
+ "rustix",
+ "secret-service",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha1 0.10.6",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -5957,6 +5969,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "zbus 5.19.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -7678,6 +7691,25 @@ dependencies = [
  "hybrid-array",
  "subtle",
  "zeroize",
+]
+
+[[package]]
+name = "secret-service"
+version = "5.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5107b24b91445dd2aa449a258a1807b63240942157292354dc5bfdbeb8bc6db8"
+dependencies = [
+ "aes 0.9.4",
+ "cbc 0.2.1",
+ "futures-util",
+ "getrandom 0.4.4",
+ "hkdf 0.13.0",
+ "hybrid-array",
+ "num",
+ "once_cell",
+ "serde",
+ "sha2 0.11.3",
+ "zbus 5.19.0",
 ]
 
 [[package]]
