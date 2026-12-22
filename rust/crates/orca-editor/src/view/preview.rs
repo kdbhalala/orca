@@ -26,8 +26,11 @@ impl Editor {
         self.preview = Some(view);
     }
 
-    /// The preview always shows the buffer, saved or not.
+    /// A shown preview follows the buffer, saved or not. A hidden one costs nothing.
     pub(super) fn update_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.rendered {
+            return;
+        }
         if let (Some(view), Some(b), Some(folder)) = (
             &self.preview,
             &self.buffer,
@@ -40,6 +43,7 @@ impl Editor {
 
     pub fn set_rendered(&mut self, rendered: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.rendered = rendered;
+        self.changed(cx);
         match &self.preview {
             Some(view) if rendered => view.update(cx, |view, cx| view.focus(w, cx)),
             _ => w.focus(&self.focus, cx),
@@ -52,8 +56,9 @@ impl Editor {
 
     /// Shows the preview scrolled to a heading.
     pub fn reveal_anchor(&mut self, anchor: &str, cx: &mut Context<Self>) {
-        if let Some(view) = &self.preview {
+        if let Some(view) = self.preview.clone() {
             self.rendered = true;
+            self.changed(cx);
             view.update(cx, |view, cx| view.reveal_anchor(anchor, cx));
             cx.notify();
         }

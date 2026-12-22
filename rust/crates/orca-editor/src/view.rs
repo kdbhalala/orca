@@ -99,6 +99,7 @@ impl Editor {
     pub fn find_text(&mut self, query: String, cx: &mut Context<Self>) {
         self.find = Some(false);
         self.rendered = false;
+        self.changed(cx);
         self.query.clone_from(&query);
         self.ensure_find_fields(cx);
         if let Some(f) = &self.find_field {
@@ -247,6 +248,13 @@ impl Editor {
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.update_preview(cx);
+        // The source is not on screen, so its syntax tree would only hold memory.
+        if self.rendered && self.preview.is_some() {
+            self.syntax = None;
+            self.parse_task = None;
+            self.parsed = None;
+            return;
+        }
         let Some(b) = &self.buffer else { return };
         let rev = b.state.revision;
         if b.text().len_bytes() > 10_000_000 {
