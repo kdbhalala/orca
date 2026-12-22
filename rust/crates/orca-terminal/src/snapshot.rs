@@ -1,7 +1,7 @@
 //! Snapshot shape matches `TerminalSnapshot` in `src/main/daemon/protocol/terminal-snapshot.ts`
 //! (JSON camelCase) so mobile and the renderer replay it unchanged.
 
-use alacritty_terminal::grid::{Dimensions, Grid};
+use alacritty_terminal::grid::{Cursor, Dimensions, Grid};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -211,11 +211,16 @@ pub(crate) fn serialize_grid(grid: &Grid<Cell>, history_rows: usize, cursor: boo
     };
     let mut link: Option<String> = None;
     let first = -(hist as i32);
+    let mut continued = false;
     for line in first..screen as i32 {
         let row = &grid[Line(line)];
         let mut end = cols;
         while end > 0 && is_blank(&row[Column(end - 1)]) {
             end -= 1;
+        }
+        // Replay wraps only when a cell is printed on the next row, even a blank one.
+        if continued {
+            end = end.max(1);
         }
         for x in 0..end {
             let cell = &row[Column(x)];
@@ -247,22 +252,43 @@ pub(crate) fn serialize_grid(grid: &Grid<Cell>, history_rows: usize, cursor: boo
         if line + 1 < screen as i32 && !wrapped {
             out.push_str("\r\n");
         }
+        continued = wrapped;
     }
     out.push_str("\x1b[0m");
     if cursor {
-        let saved = &grid.saved_cursor.point;
-        let _ = write!(
-            out,
-            "\x1b[{};{}H{}\x1b7",
-            saved.line.0 + 1,
-            saved.column.0 + 1,
-            Pen::of(&grid.saved_cursor.template).sgr()
-        );
-        out.push_str(&Pen::of(&grid.cursor.template).sgr());
-        let c = &grid.cursor.point;
-        let _ = write!(out, "\x1b[{};{}H", c.line.0 + 1, c.column.0 + 1);
+        push_cursor(&mut out, grid, &grid.saved_cursor);
+        out.push_str("\x1b7");
+        push_cursor(&mut out, grid, &grid.cursor);
     }
     out
+}
+
+/// Moves to `cursor` and sets its pen. A pending wrap has no escape sequence, so the last
+/// cell is printed again to re-arm it.
+fn push_cursor(out: &mut String, grid: &Grid<Cell>, cursor: &Cursor<Cell>) {
+    let line = cursor.point.line.0 + 1;
+    let pen = Pen::of(&cursor.template).sgr();
+    if !cursor.input_needs_wrap {
+        let _ = write!(out, "{pen}\x1b[{line};{}H", cursor.point.column.0 + 1);
+        return;
+    }
+    let row = &grid[cursor.point.line];
+    let mut column = cursor.point.column;
+    if row[column].flags.contains(Flags::WIDE_CHAR_SPACER) && column.0 > 0 {
+        column -= 1;
+    }
+    let cell = &row[column];
+    let uri = cell.hyperlink().map(|h| h.uri().to_owned());
+    let _ = write!(out, "\x1b[{line};{}H{}", column.0 + 1, Pen::of(cell).sgr());
+    if let Some(uri) = &uri {
+        let _ = write!(out, "\x1b]8;;{uri}\x1b\\");
+    }
+    out.push(cell.c);
+    out.extend(cell.zerowidth().into_iter().flatten());
+    if uri.is_some() {
+        out.push_str("\x1b]8;;\x1b\\");
+    }
+    out.push_str(&pen);
 }
 
 fn is_blank(c: &Cell) -> bool {

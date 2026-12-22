@@ -276,9 +276,6 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
             else None
         )
         env = minimal_env(folder, journey, shots, repo)
-        if journey == "golden-restart-terminals":
-            # The default prompt's width follows the host name; restore loses a wrapped trailing space.
-            (folder / "home" / ".zshrc").write_text("PROMPT='%% '\n")
         if Path(env["HOME"]).resolve() != folder / "home" or folder == REAL_HOME:
             raise RuntimeError("Journey HOME must be inside the temporary fixture")
         if journey == "golden-workspace-terminals":
