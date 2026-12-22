@@ -3,6 +3,7 @@ mod comments;
 mod navigation;
 mod selection;
 mod watch;
+mod wrap;
 use futures::StreamExt;
 use gpui::prelude::FluentBuilder;
 mod rows;
@@ -18,6 +19,10 @@ use std::sync::Arc;
 pub struct Review {
     target: Target,
     tabs: Option<WeakEntity<TabGroupTreeView>>,
+    wrap: bool,
+    width: std::rc::Rc<std::cell::Cell<f32>>,
+    horizontal: f32,
+    longest: usize,
     show_files: bool,
     panel: Option<WeakEntity<crate::right_sidebar::RightSidebarView>>,
     docs: Vec<Arc<Document>>,
@@ -107,6 +112,10 @@ impl Review {
         Self {
             target,
             tabs: None,
+            wrap: false,
+            width: Default::default(),
+            horizontal: 0.,
+            longest: 0,
             show_files: false,
             panel: None,
             docs: Default::default(),
@@ -156,6 +165,7 @@ impl Review {
                 }
             }
         }
+        self.wrap_rows();
     }
     fn reload(&mut self, action: Option<(usize, usize, bool)>, cx: &mut Context<Self>) {
         if self.busy {
@@ -402,6 +412,8 @@ impl Review {
                         .overflow_hidden()
                         .whitespace_nowrap();
                     let Some(l) = l else { return cell };
+                    let (slice, base) = self.visible_text(l);
+                    let l = slice.as_ref().unwrap_or(l);
                     let color = match l.sign {
                         '-' => t.git_deleted(),
                         '+' => t.git_added(),
@@ -417,7 +429,9 @@ impl Review {
                             .flex_shrink_0()
                             .w(px(if self.side { 54. } else { 100. }))
                             .text_color(color)
-                            .child(if self.side {
+                            .child(if l.offset > 0 {
+                                String::new()
+                            } else if self.side {
                                 format!("{} {}", if left { l.old } else { l.n }, l.sign)
                             } else {
                                 let a = if l.sign == '+' {
@@ -434,16 +448,23 @@ impl Review {
                             }),
                     )
                     .child(
-                        self.selectable(
-                            doc.styled(
-                                l,
-                                &t,
-                                self.selection
-                                    .and_then(|s| s.range(index, left, l.text.len())),
-                            ),
-                            index,
-                            left,
-                            cx,
+                        div().flex_1().min_w_0().overflow_hidden().flex().child(
+                            self.selectable(
+                                doc.styled(
+                                    l,
+                                    &t,
+                                    self.selection
+                                        .and_then(|s| s.range(index, left, base + l.text.len()))
+                                        .map(|r| {
+                                            r.start.saturating_sub(base)..r.end.saturating_sub(base)
+                                        }),
+                                ),
+                                index,
+                                left,
+                                base,
+                                cx,
+                            )
+                            .ml(px(base as f32 * 8. - self.horizontal)),
                         ),
                     )
                 };
@@ -481,7 +502,7 @@ impl Review {
                                     .on_click(cx.listener(|v, _, _, cx| v.save_comment(true, cx))),
                             )
                         }
-                    } else if !self.busy && self.draft.is_none() {
+                    } else if l.offset == 0 && !self.busy && self.draft.is_none() {
                         let note = div()
                             .id("note")
                             .relative()
@@ -553,6 +574,8 @@ impl Render for Review {
             self.rebuild()
         }
         let t = OrcaTheme::from_app(cx);
+        let width = self.width.clone();
+        let view = cx.weak_entity();
         let insert = self
             .draft
             .as_ref()
@@ -570,6 +593,26 @@ impl Render for Review {
             .text_color(t.foreground())
             .text_size(px(t.styleguide.subtext_font_px))
             .track_focus(&self.focus)
+            .on_scroll(cx.listener(Self::wheel))
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        if width.replace(bounds.size.width.into()) != f32::from(bounds.size.width) {
+                            cx.defer(move |cx| {
+                                let _ = view.update(cx, |v, cx| {
+                                    if v.wrap {
+                                        v.rebuild();
+                                        cx.notify()
+                                    }
+                                });
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .on_key_down(cx.listener(Self::copy_key))
             .child(
                 div()
@@ -648,6 +691,18 @@ impl Render for Review {
                             .cursor_pointer()
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.show_files = !v.show_files;
+                                cx.notify()
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("wrap")
+                            .cursor_pointer()
+                            .child(if self.wrap { "Wrap on" } else { "Wrap off" })
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.wrap = !v.wrap;
+                                v.horizontal = 0.;
+                                v.rebuild();
                                 cx.notify()
                             })),
                     )

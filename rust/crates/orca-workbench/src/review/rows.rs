@@ -16,10 +16,11 @@ pub(super) struct Document {
 }
 #[derive(Clone)]
 pub(super) struct Line {
-    colors: Arc<std::sync::OnceLock<Vec<u8>>>,
+    pub offset: usize,
+    pub colors: Arc<std::sync::OnceLock<Vec<u8>>>,
     pub old: usize,
     pub n: usize,
-    pub text: String,
+    pub text: Arc<str>,
     pub sign: char,
     original_offset: Option<usize>,
     pub marks: Vec<Range<usize>>,
@@ -91,6 +92,7 @@ impl Document {
                         old: a,
                         colors: Default::default(),
                         original_offset: None,
+                        offset: 0,
                         text: String::from_utf8_lossy(body)
                             .trim_end_matches(['\n', '\r'])
                             .into(),
@@ -183,6 +185,7 @@ impl Document {
                 text,
                 sign: ' ',
                 original_offset: None,
+                offset: 0,
                 marks: vec![],
             }),
         )
@@ -201,7 +204,7 @@ impl Document {
         let palette = syntax::palette(t);
         let colors = l.colors.get_or_init(|| match (tree, base) {
             (Some(s), Some(start)) if l.text.len() <= 10000 => {
-                s.colors(start..start + l.text.len())
+                s.colors(start + l.offset..start + l.offset + l.text.len())
             }
             _ => vec![],
         });
@@ -244,7 +247,7 @@ impl Document {
             }
             i = end;
         }
-        StyledText::new(l.text.clone()).with_highlights(styles)
+        StyledText::new(l.text.to_string()).with_highlights(styles)
     }
 }
 impl Document {

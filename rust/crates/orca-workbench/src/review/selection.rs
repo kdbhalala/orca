@@ -26,10 +26,19 @@ impl Selection {
                 } else {
                     b.as_ref()
                 }?;
-                line.text.get(self.range(i, self.left, line.text.len())?)
+                Some((
+                    line.offset,
+                    line.text.get(self.range(i, self.left, line.text.len())?)?,
+                ))
             })
-            .collect::<Vec<_>>()
-            .join("\n")
+            .enumerate()
+            .fold(String::new(), |mut out, (i, (offset, text))| {
+                if i > 0 && offset == 0 {
+                    out.push('\n')
+                }
+                out.push_str(text);
+                out
+            })
     }
 }
 impl Review {
@@ -38,6 +47,7 @@ impl Review {
         text: StyledText,
         row: usize,
         left: bool,
+        base: usize,
         cx: &Context<Self>,
     ) -> Div {
         let down = text.layout().clone();
@@ -51,7 +61,8 @@ impl Review {
                 cx.listener(move |v, event: &MouseDownEvent, w, cx| {
                     let anchor = (
                         row,
-                        down.index_for_position(event.position)
+                        base + down
+                            .index_for_position(event.position)
                             .unwrap_or_else(|i| i),
                     );
                     v.selection = Some(Selection {
@@ -71,7 +82,8 @@ impl Review {
                 {
                     let end = (
                         row,
-                        drag.index_for_position(event.position)
+                        base + drag
+                            .index_for_position(event.position)
                             .unwrap_or_else(|i| i),
                     );
                     if s.end != end {
