@@ -424,6 +424,10 @@ impl State {
         while block.text.ends_with('\n') {
             block.text.pop();
         }
+        let end = block.text.len();
+        for image in &mut block.images {
+            image.alt = image.alt.start.min(end)..image.alt.end.min(end);
+        }
         if let Kind::Heading(_) = block.kind {
             block.anchor = self.anchor(&block.text);
         }

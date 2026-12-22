@@ -98,3 +98,18 @@ fn only_lists_without_blank_lines_are_tight() {
     assert_eq!(tight("Intro\n\n- a\n- b"), [false, true, true]);
     assert_eq!(tight("- a\n\n- b"), [false, false]);
 }
+
+#[test]
+fn image_text_ranges_stay_inside_their_block() {
+    for text in [
+        "![foo\n](a.png)",
+        "![foo&#10;](a.png)",
+        "![&#10;](a.png) ![&#10;](b.png)",
+    ] {
+        for block in parse(text) {
+            for image in &block.images {
+                assert!(block.text.get(image.alt.clone()).is_some(), "{text:?}");
+            }
+        }
+    }
+}
