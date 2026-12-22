@@ -24,8 +24,8 @@ if __name__ == "__main__":
     shots.mkdir(exist_ok=True)
     run(APP, "md-shots", GATE_SHOTS=str(shots))
     print("first_ms draw_p99_ms frame_p99_ms present_p99_ms hidden_window_overruns "
-          "idle_percent rss_before_mib rss_md_mib rss_md_closed_mib rss_png_mib "
-          "rss_png_closed_mib rss_after_3_more_cycles_mib", flush=True)
+          "idle_percent, then MiB before, md, md_closed, png, png_closed, after_3_more_cycles "
+          "as rss x6 and footprint x6", flush=True)
     rows = []
     for _ in range(3):
         print("load", os.getloadavg(), flush=True)

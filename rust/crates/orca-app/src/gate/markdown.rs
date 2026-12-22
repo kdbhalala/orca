@@ -44,7 +44,7 @@ impl Gate {
         .save(&png)?;
         self.pause(Duration::from_secs(1), cx).await;
 
-        let before = rss()?;
+        let before = memory()?;
         let start = Instant::now();
         let id = self.open(&doc, cx).await?;
         let view = loop {
@@ -71,29 +71,45 @@ impl Gate {
         }
         let stats = samples.stats();
         self.pause(Duration::from_secs(1), cx).await;
-        let with_doc = rss()?;
+        let with_doc = memory()?;
+        hold("with_doc", self, cx).await;
         let cpu = cpu_seconds()?;
         self.pause(Duration::from_secs(12), cx).await;
         let idle = (cpu_seconds()? - cpu) / 12. * 100.;
         drop(view);
         self.close(id, cx).await?;
-        let after_doc = rss()?;
+        let after_doc = memory()?;
+        hold("after_doc", self, cx).await;
 
         let id = self.open(&png, cx).await?;
         self.wait_for_picture((4000, 3000), cx).await?;
         self.pause(Duration::from_secs(1), cx).await;
-        let with_png = rss()?;
+        let with_png = memory()?;
         self.close(id, cx).await?;
-        let after_png = rss()?;
+        let after_png = memory()?;
         for path in [&doc, &png, &doc, &png, &doc, &png] {
             let id = self.open(path, cx).await?;
             self.pause(Duration::from_millis(500), cx).await;
             self.close(id, cx).await?;
         }
-        let after_cycles = rss()?;
+        let after_cycles = memory()?;
+        let memory = [
+            before,
+            with_doc,
+            after_doc,
+            with_png,
+            after_png,
+            after_cycles,
+        ];
+        let joined = |i: usize| memory.map(|m| m[i].to_string()).join(" ");
         println!(
-            "markdown {first} {} {} {} {} {idle} {before} {with_doc} {after_doc} {with_png} {after_png} {after_cycles}",
-            stats[2], stats[0], stats[3], stats[1]
+            "markdown {first} {} {} {} {} {idle} {} {}",
+            stats[2],
+            stats[0],
+            stats[3],
+            stats[1],
+            joined(0),
+            joined(1)
         );
         Ok(())
     }
@@ -214,9 +230,29 @@ impl Gate {
     }
 }
 
-fn rss() -> anyhow::Result<f64> {
-    let out = std::process::Command::new("/bin/ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()?;
-    Ok(String::from_utf8(out.stdout)?.trim().parse::<f64>()? / 1024.)
+/// Resident size and physical footprint of this process, in MiB.
+fn memory() -> anyhow::Result<[f64; 2]> {
+    let pid = std::process::id().to_string();
+    let run = |tool: &str, args: &[&str]| -> anyhow::Result<String> {
+        let out = std::process::Command::new(tool).args(args).output()?;
+        Ok(String::from_utf8(out.stdout)?)
+    };
+    let rss: f64 = run("/bin/ps", &["-o", "rss=", "-p", &pid])?
+        .trim()
+        .parse()?;
+    let report = run("/usr/bin/footprint", &["-f", "bytes", "-p", &pid])?;
+    let bytes: f64 = report
+        .split_once("Footprint: ")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .ok_or_else(|| anyhow::anyhow!("No footprint"))?
+        .parse()?;
+    Ok([rss / 1024., bytes / 1024. / 1024.])
+}
+
+async fn hold(stage: &str, gate: &Gate, cx: &mut AsyncApp) {
+    if let Ok(seconds) = std::env::var("GATE_HOLD") {
+        eprintln!("HOLD {stage} {}", std::process::id());
+        let seconds = seconds.parse().unwrap_or(0);
+        gate.pause(Duration::from_secs(seconds), cx).await;
+    }
 }
