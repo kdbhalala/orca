@@ -156,13 +156,21 @@ impl Render for PrimitivesGallery {
                             .build(&theme),
                     )
                     .child(
-                        ShortcutKeyCombo::new(["⌘", "⇧", "P"])
-                            .platform(PlatformKind::MacOs)
+                        ShortcutKeyCombo::from_binding("Mod+Shift+P", PlatformKind::MacOs)
                             .build(&theme),
                     )
                     .child(
-                        ShortcutKeyCombo::new(["Ctrl", "Shift", "P"])
-                            .platform(PlatformKind::Linux)
+                        ShortcutKeyCombo::from_binding("Mod+K", PlatformKind::MacOs)
+                            .size(ShortcutSize::Compact)
+                            .build(&theme),
+                    )
+                    .child(
+                        ShortcutKeyCombo::from_binding("Mod+Shift+P", PlatformKind::Linux)
+                            .size(ShortcutSize::Compact)
+                            .build(&theme),
+                    )
+                    .child(
+                        ShortcutKeyCombo::from_binding("Mod+Alt+ArrowLeft", PlatformKind::Windows)
                             .size(ShortcutSize::Compact)
                             .build(&theme),
                     ),

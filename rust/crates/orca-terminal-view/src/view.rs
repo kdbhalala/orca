@@ -20,7 +20,7 @@ use orca_ui::OrcaTheme;
 
 use crate::colors::TerminalPalette;
 use crate::element::{TerminalBounds, TerminalElement, TerminalElementStyle};
-use crate::keys::{TerminalShortcut, encode_paste, keystroke_to_bytes, match_shortcut};
+use crate::keys::{TerminalShortcut, encode_paste, keystroke_to_bytes, resolve_terminal_shortcut};
 use crate::links::{HoveredLink, detect_link_at, is_open_link_modifier, is_safe_url};
 use crate::search::{SearchHighlights, SearchState, scroll_to_match};
 use crate::session::TerminalSession;
@@ -95,10 +95,15 @@ impl TerminalView {
             subscriptions.push(cx.observe(&theme, |_, _, cx| cx.notify()));
         }
 
+        let option_as_alt = cx
+            .try_global::<orca_keymap::KeymapState>()
+            .map(|km| km.option_as_alt_enabled())
+            .unwrap_or(cfg!(target_os = "macos"));
+
         Self {
             session,
             focus_handle,
-            option_as_alt: cfg!(target_os = "macos"),
+            option_as_alt,
             selecting: false,
             last_bounds: Rc::new(Cell::new(None)),
             scroll_remainder_px: 0.0,
@@ -283,7 +288,9 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(shortcut) = match_shortcut(&event.keystroke) {
+        let has_selection = self.session.selection_text().is_some_and(|t| !t.is_empty());
+        let resolved = resolve_terminal_shortcut(&event.keystroke, cx.try_global(), has_selection);
+        if let Some(shortcut) = resolved {
             match shortcut {
                 TerminalShortcut::Copy => self.copy_selection(cx),
                 TerminalShortcut::Paste => self.paste_clipboard(cx),

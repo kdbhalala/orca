@@ -5651,6 +5651,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "mimalloc",
+ "orca-keymap",
  "orca-pty",
  "orca-terminal-view",
  "orca-theme",
@@ -5740,6 +5741,20 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "orca-keymap"
+version = "0.1.0"
+dependencies = [
+ "core-foundation-sys",
+ "gpui",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -5919,6 +5934,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "orca-keymap",
  "orca-pty",
  "orca-terminal",
  "orca-theme",
@@ -5946,6 +5962,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "image",
+ "orca-keymap",
  "orca-theme",
  "serde",
  "serde_json",

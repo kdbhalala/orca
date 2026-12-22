@@ -14,7 +14,7 @@ use gpui::{
 use orca_ui::{LucideIcon, OrcaTheme, icon};
 
 use crate::floating::{FloatingDragKind, FloatingRect, FloatingTerminalState};
-use crate::keys::{TerminalShortcut, match_shortcut};
+use crate::keys::{TerminalShortcut, resolve_terminal_shortcut};
 use crate::session::{DEFAULT_SCROLLBACK, TerminalSession};
 pub use crate::split_layout::{FocusDirection, PaneId, SplitAxis, SplitLayout, SplitNode};
 use crate::view::TerminalView;
@@ -216,7 +216,8 @@ impl SplitTerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(shortcut) = match_shortcut(&event.keystroke) else {
+        let Some(shortcut) = resolve_terminal_shortcut(&event.keystroke, cx.try_global(), false)
+        else {
             return;
         };
         match shortcut {

@@ -5,6 +5,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{App, AppContext as _};
+use orca_keymap::{
+    AppMenuConfig, KeybindingFileSnapshot, KeybindingReadOptions, KeymapState,
+    MacOptionAsAltSetting, Platform, apply_app_menus, gpui_keymap, read_keybinding_file,
+    user_keybindings_path,
+};
 use orca_pty::{PtyEnvOptions, ShellRequest};
 use orca_terminal_view::{DEFAULT_SCROLLBACK, TerminalSession, TerminalView};
 #[cfg(feature = "headless-render")]
@@ -333,6 +338,11 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
     app.with_assets(OrcaAssets).run(move |cx: &mut App| {
         AppStore::init(cx, cfg.scheme);
         WindowRegistry::init(cx, default_geometry_path());
+        let platform = Platform::current();
+        let snapshot = load_startup_keybindings(platform);
+        KeymapState::init(cx, snapshot, MacOptionAsAltSetting::Auto);
+        register_app_actions(cx);
+        apply_app_menus(cx, &AppMenuConfig::default(), platform);
         if cfg.seeded {
             seed_demo_state(cx);
         }
@@ -355,6 +365,44 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
         }
     });
     Ok(())
+}
+
+fn load_startup_keybindings(platform: Platform) -> KeybindingFileSnapshot {
+    if let Ok(custom) = std::env::var("ORCA_KEYBINDINGS_PATH") {
+        let path = PathBuf::from(custom);
+        return read_keybinding_file(&path, platform, &KeybindingReadOptions::default());
+    }
+    if orca_ui::background_launch_enabled() {
+        return KeybindingFileSnapshot::empty(platform);
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        let path = user_keybindings_path(&PathBuf::from(home));
+        return read_keybinding_file(&path, platform, &KeybindingReadOptions::default());
+    }
+    KeybindingFileSnapshot::empty(platform)
+}
+
+fn register_app_actions(cx: &mut App) {
+    cx.on_action(|_: &gpui_keymap::Quit, cx| cx.quit());
+    cx.on_action(|_: &gpui_keymap::QuitCompletely, cx| cx.quit());
+    cx.on_action(|_: &gpui_keymap::ToggleLeftSidebar, cx| {
+        if let Some(store) = cx.try_global::<AppStore>() {
+            let entity = store.sidebar_open.clone();
+            entity.update(cx, |open, cx| {
+                *open = !*open;
+                cx.notify();
+            });
+        }
+    });
+    cx.on_action(|_: &gpui_keymap::ToggleRightSidebar, cx| {
+        if let Some(store) = cx.try_global::<AppStore>() {
+            let entity = store.right_sidebar_open.clone();
+            entity.update(cx, |open, cx| {
+                *open = !*open;
+                cx.notify();
+            });
+        }
+    });
 }
 
 fn spawn_local_shell_session() -> TerminalSession {

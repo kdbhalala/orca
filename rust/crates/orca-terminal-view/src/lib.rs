@@ -22,7 +22,10 @@ pub use images::{
     ImageDeleteTarget, ImageError, ImageLimits, ImagePlacement, ImageProtocol, ImageTextureCache,
     InlineImageScanner,
 };
-pub use keys::{TerminalShortcut, encode_paste, keystroke_to_bytes, match_shortcut};
+pub use keys::{
+    TerminalShortcut, action_id_to_terminal_shortcut, encode_paste, keystroke_to_bytes,
+    match_shortcut, resolve_terminal_shortcut,
+};
 pub use links::{
     HoveredLink, LinkSpan, detect_link_at, is_open_link_modifier, is_open_link_modifier_for,
     is_safe_url,
