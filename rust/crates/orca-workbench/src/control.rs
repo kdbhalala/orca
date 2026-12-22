@@ -90,9 +90,10 @@ impl RightSidebarView {
             .p(px(8.0))
             .border_b_1()
             .border_color(theme.sidebar_border())
-            .child(
-                div()
+            .child({
+                let el = div()
                     .id("panel-input")
+                    .relative()
                     .on_click(cx.listener(|s, _, w, cx| {
                         if let Some(input) = &s.input {
                             input.focus(w, cx);
@@ -103,8 +104,11 @@ impl RightSidebarView {
                             .value(sc.commit_message.clone())
                             .density(InputDensity::Compact)
                             .build(theme),
-                    ),
-            )
+                    );
+                #[cfg(feature = "gate")]
+                let el = el.child(crate::gate_bounds::probe("sc-commit-input"));
+                el
+            })
             .child(
                 div()
                     .flex()
@@ -117,9 +121,10 @@ impl RightSidebarView {
                             .text_color(theme.muted_foreground())
                             .child(format!("{} staged", staged.len())),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let el = div()
                             .id("commit-click")
+                            .relative()
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if s.source_control.can_commit() {
                                     s.run(ScAction::Commit, cx);
@@ -131,8 +136,11 @@ impl RightSidebarView {
                                     .size(ButtonSize::Xs)
                                     .disabled(!sc.can_commit())
                                     .build(theme),
-                            ),
-                    ),
+                            );
+                        #[cfg(feature = "gate")]
+                        let el = el.child(crate::gate_bounds::probe("sc-commit-btn"));
+                        el
+                    }),
             );
         if let Some(err) = &sc.error {
             commit_box = commit_box.child(
@@ -305,9 +313,10 @@ impl RightSidebarView {
             .pl(px(22.0))
             .pr(px(8.0))
             .hover(move |s| s.bg(hover_bg))
-            .child(
-                div()
+            .child({
+                let el = div()
                     .id("review-file")
+                    .relative()
                     .cursor_pointer()
                     .on_click(move |_, _, cx| {
                         if let Some(cb) = &open {
@@ -332,8 +341,14 @@ impl RightSidebarView {
                             .text_color(theme.muted_foreground())
                             .truncate()
                             .child(dir_hint),
-                    ),
-            )
+                    );
+                #[cfg(feature = "gate")]
+                let el = el.child(crate::gate_bounds::probe(format!(
+                    "sc-open-{}-{path}",
+                    if is_staged { "s" } else { "u" }
+                )));
+                el
+            })
             .child(
                 div()
                     .flex()
@@ -347,13 +362,15 @@ impl RightSidebarView {
                             .text_color(letter_color)
                             .child(status_badge_letter(status)),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!(
-                                "sc-act-{}-{}",
-                                if is_staged { "u" } else { "s" },
-                                path_owned
-                            )))
+                    .child({
+                        let action_id = format!(
+                            "sc-act-{}-{}",
+                            if is_staged { "u" } else { "s" },
+                            path_owned
+                        );
+                        let el = div()
+                            .id(SharedString::from(action_id.clone()))
+                            .relative()
                             .flex()
                             .size(px(18.0))
                             .items_center()
@@ -373,8 +390,11 @@ impl RightSidebarView {
                                     this.run(action, cx);
                                 }
                             }))
-                            .child(icon(action_icon, px(11.0), theme.muted_foreground())),
-                    ),
+                            .child(icon(action_icon, px(11.0), theme.muted_foreground()));
+                        #[cfg(feature = "gate")]
+                        let el = el.child(crate::gate_bounds::probe(action_id));
+                        el
+                    }),
             )
             .into_any_element()
     }

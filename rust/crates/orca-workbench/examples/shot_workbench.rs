@@ -30,14 +30,14 @@ fn seeded_terminal() -> TerminalSession {
     session
 }
 
-fn render_one(scheme: ThemeScheme, out_path: &PathBuf) -> gpui::Result<()> {
+fn render_one(scheme: ThemeScheme, out_path: &std::path::Path) -> gpui::Result<()> {
     let text_system = gpui_platform::current_platform(true).text_system();
     let options = OffscreenOptions {
         scheme,
         width: 1280.0,
         height: 800.0,
         idle_duration: Duration::from_millis(0),
-        screenshot_path: Some(out_path.as_path()),
+        screenshot_path: Some(out_path),
     };
     let metrics = render_view_offscreen(
         text_system,

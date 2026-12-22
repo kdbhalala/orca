@@ -126,6 +126,9 @@ impl Editor {
     pub fn dirty(&self) -> bool {
         self.buffer.as_ref().is_some_and(Buffer::dirty)
     }
+    pub fn text(&self) -> Option<String> {
+        self.buffer.as_ref().map(|b| b.text().to_string())
+    }
     fn save(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.busy || (!force && (self.conflict.is_some() || !self.dirty())) {
             return;

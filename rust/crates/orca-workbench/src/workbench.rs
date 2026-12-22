@@ -259,9 +259,10 @@ impl WorkbenchShell {
             .flex()
             .items_center()
             .gap(px(4.0))
-            .child(
-                div()
+            .child({
+                let el = div()
                     .id("add-workspace")
+                    .relative()
                     .cursor_pointer()
                     .child(
                         Button::new("workspace-button", "+ Workspace")
@@ -269,8 +270,11 @@ impl WorkbenchShell {
                             .variant(orca_ui::primitives::ButtonVariant::Outline)
                             .build(theme),
                     )
-                    .on_click(cx.listener(|s, _, _, cx| s.open_dialog(true, cx))),
-            )
+                    .on_click(cx.listener(|s, _, _, cx| s.open_dialog(true, cx)));
+                #[cfg(feature = "gate")]
+                let el = el.child(crate::gate_bounds::probe("add-workspace"));
+                el
+            })
             .child(
                 div()
                     .id("jump")
