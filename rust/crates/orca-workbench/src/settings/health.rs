@@ -5,12 +5,17 @@ use orca_ui::primitives::{Button, ButtonSize, ButtonVariant};
 
 #[derive(Default)]
 pub(super) struct State {
+    label: String,
     task: Option<Task<()>>,
     result: Option<Vec<(String, String)>>,
 }
 impl Page {
     pub(super) fn integrations(&self) -> bool {
-        self.search.is_empty() && SECTIONS[self.section].title.1 == "Integrations"
+        if self.search.trim().is_empty() {
+            SECTIONS[self.section].title.1 == "Integrations"
+        } else {
+            "integrations".contains(&self.search.trim().to_lowercase())
+        }
     }
 }
 fn terminal_access() -> Option<String> {
@@ -22,88 +27,129 @@ fn terminal_access() -> Option<String> {
         .ok()?;
     status.as_str().map(String::from)
 }
-fn snapshot(refresh: bool, target: Option<crate::data_source::WorkspaceRecord>) -> Option<Value> {
+fn host_label(target: Option<&crate::data_source::WorkspaceRecord>) -> String {
+    use crate::data_source::HostKind;
+    match target {
+        Some(ws) if ws.host_kind == HostKind::Ssh => orca_core::HostId::parse(&ws.host_id)
+            .ok()
+            .and_then(|id| id.ssh_target_id())
+            .map(|alias| format!("SSH · {alias}"))
+            .unwrap_or_else(|| "Unknown SSH host".into()),
+        Some(ws) if ws.host_kind == HostKind::Wsl => format!(
+            "WSL · {}",
+            ws.host_id.strip_prefix("wsl:").unwrap_or(&ws.host_id)
+        ),
+        _ => if cfg!(target_os = "macos") {
+            "This Mac"
+        } else {
+            "This computer"
+        }
+        .into(),
+    }
+}
+fn snapshot(
+    refresh: bool,
+    target: Option<crate::data_source::WorkspaceRecord>,
+) -> Result<Value, &'static str> {
     use crate::data_source::HostKind;
     if let Some(ws) = target {
         match ws.host_kind {
             HostKind::Ssh => {
                 let alias = orca_core::HostId::parse(&ws.host_id)
-                    .ok()?
-                    .ssh_target_id()?;
-                return crate::catalog::runtime().ok()?.block_on(async {
-                    let client = tokio::time::timeout(
-                        Duration::from_secs(15),
-                        crate::remote::editor_client(&alias),
-                    )
-                    .await
-                    .ok()?
-                    .ok()?;
-                    orca_health::remote::ssh(&client).await
-                });
+                    .ok()
+                    .and_then(|id| id.ssh_target_id())
+                    .ok_or("Unknown SSH host.")?;
+                return crate::catalog::runtime()
+                    .map_err(|_| "Cannot start the SSH check.")?
+                    .block_on(async {
+                        let client = tokio::time::timeout(
+                            Duration::from_secs(15),
+                            crate::remote::editor_client(&alias),
+                        )
+                        .await
+                        .map_err(|_| "SSH connection timed out.")?
+                        .map_err(|e| {
+                            if e == "Unknown SSH alias" {
+                                "Unknown SSH host."
+                            } else {
+                                "Cannot connect to the SSH host."
+                            }
+                        })?;
+                        orca_health::remote::ssh(&client).await
+                    });
             }
-            HostKind::Wsl => return orca_health::remote::wsl(ws.host_id.strip_prefix("wsl:")?),
+            HostKind::Wsl => {
+                return orca_health::remote::wsl(
+                    ws.host_id
+                        .strip_prefix("wsl:")
+                        .ok_or("Unknown WSL distribution.")?,
+                )
+                .ok_or("Cannot check tools in this WSL distribution.");
+            }
             HostKind::Local => {}
         }
     }
-    let mut host = orca_health::Host::local().ok()?;
+    let mut host =
+        orca_health::Host::local().map_err(|_| "Cannot create a temporary directory.")?;
     if refresh {
         host.refresh();
     }
-    Some(host.snapshot())
+    Ok(host.snapshot())
 }
 fn inspect(
     refresh: bool,
     target: Option<crate::data_source::WorkspaceRecord>,
 ) -> Vec<(String, String)> {
     let mut rows = vec![];
-    if let Some(check) = snapshot(refresh, target) {
-        for (label, key) in [
-            ("Git", "git"),
-            ("GitHub CLI", "gh"),
-            ("GitLab CLI", "glab"),
-            ("Claude", "claude"),
-            ("Codex", "codex"),
-        ] {
-            if matches!(key, "claude" | "codex") && check[key]["installed"] != true {
-                continue;
-            }
-            let v = &check[key];
-            let state = if v["installed"] != true {
-                "Not installed"
-            } else if v["authTimedOut"] == true {
-                "Sign-in check timed out"
-            } else {
-                match v["authenticated"].as_bool() {
-                    Some(true) => "Signed in",
-                    Some(false) => "Signed out",
-                    None => "Installed",
+    match snapshot(refresh, target) {
+        Ok(check) => {
+            for (label, key) in [
+                ("Git", "git"),
+                ("GitHub CLI", "gh"),
+                ("GitLab CLI", "glab"),
+                ("Claude", "claude"),
+                ("Codex", "codex"),
+            ] {
+                if matches!(key, "claude" | "codex") && check[key]["installed"] != true {
+                    continue;
                 }
-            };
-            let text = v["version"]
-                .as_str()
-                .map_or_else(|| state.into(), |version| format!("{version} · {state}"));
-            rows.push((label.into(), text));
+                let v = &check[key];
+                let state = if v["installed"] != true {
+                    "Not installed"
+                } else if v["authTimedOut"] == true {
+                    "Sign-in check timed out"
+                } else {
+                    match v["authenticated"].as_bool() {
+                        Some(true) => "Signed in",
+                        Some(false) => "Signed out",
+                        None => "Installed",
+                    }
+                };
+                let text = v["version"]
+                    .as_str()
+                    .map_or_else(|| state.into(), |version| format!("{version} · {state}"));
+                rows.push((label.into(), text));
+            }
+            let names = orca_health::agents::KNOWN_AGENTS
+                .iter()
+                .filter(|a| {
+                    check["agents"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|id| id == a.id))
+                })
+                .map(|a| a.display_name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            rows.push((
+                "Coding agents".into(),
+                if names.is_empty() {
+                    "None installed".into()
+                } else {
+                    names
+                },
+            ));
         }
-        let names = orca_health::agents::KNOWN_AGENTS
-            .iter()
-            .filter(|a| {
-                check["agents"]
-                    .as_array()
-                    .is_some_and(|ids| ids.iter().any(|id| id == a.id))
-            })
-            .map(|a| a.display_name)
-            .collect::<Vec<_>>()
-            .join(", ");
-        rows.push((
-            "Coding agents".into(),
-            if names.is_empty() {
-                "None installed".into()
-            } else {
-                names
-            },
-        ));
-    } else {
-        rows.push(("Tools".into(), "Check failed".into()))
+        Err(reason) => rows.push(("Tools".into(), reason.into())),
     }
     if cfg!(target_os = "macos") {
         let (app, terminal) = if DesktopPermit::acquire().is_some() {
@@ -141,6 +187,7 @@ impl WorkbenchShell {
             return;
         }
         let target = self.sidebar_model.read(cx).active_workspace_record(cx);
+        page.health.label = host_label(target.as_ref());
         page.health.task = Some(cx.spawn(async move |this, cx| {
             let rows = cx
                 .background_executor()
@@ -161,7 +208,7 @@ impl WorkbenchShell {
         self.settings
             .page
             .as_ref()
-            .filter(|p| p.health.task.is_none())
+            .filter(|p| p.integrations() && p.health.task.is_none())
             .and_then(|p| p.health.result.as_ref())
             .map(|r| format!("{r:?}"))
             .unwrap_or_default()
@@ -169,7 +216,6 @@ impl WorkbenchShell {
 }
 impl State {
     pub(super) fn render(&self, theme: &OrcaTheme, cx: &mut Context<WorkbenchShell>) -> AnyElement {
-        let busy = self.task.is_some();
         let action = |id: &'static str, title: &'static str| {
             div().id(id).relative().cursor_pointer().child(
                 Button::new(id, title)
@@ -178,19 +224,36 @@ impl State {
                     .build(theme),
             )
         };
-        let refresh = action("health-refresh", if busy { "Checking…" } else { "Refresh" })
-            .on_click(cx.listener(|shell, _, _, cx| shell.check_integrations(true, cx)));
+        let refresh = action(
+            "health-refresh",
+            if self.task.is_some() && self.result.is_some() {
+                "Checking…"
+            } else {
+                "Refresh"
+            },
+        )
+        .on_click(cx.listener(|shell, _, _, cx| shell.check_integrations(true, cx)));
         #[cfg(feature = "gate")]
         let refresh = refresh.child(crate::gate_bounds::probe("health-refresh"));
         let mut tools = SettingsGroup::new()
             .title("Integrations")
-            .row(SettingsRow::new("Command line tools", refresh));
+            .row(SettingsRow::new(self.label.clone(), refresh));
+        if self.result.is_none() {
+            tools = tools.row(SettingsRow::new(
+                "Command line tools",
+                div()
+                    .text_size(px(theme.styleguide.body_font_px))
+                    .text_color(theme.muted_foreground())
+                    .child("Checking…"),
+            ));
+        }
         let mut permissions = SettingsGroup::new().title("Full Disk Access");
         let mut denied = false;
         for (id, value) in self.result.iter().flatten() {
             let row = SettingsRow::new(
                 id.clone(),
                 div()
+                    .text_size(px(theme.styleguide.body_font_px))
                     .text_color(theme.muted_foreground())
                     .child(value.clone()),
             );

@@ -89,8 +89,13 @@ pub(super) async fn preflight(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<
     for (theme_name, expected) in [("dark", "None installed"), ("light", "Codex")] {
         gate.press_spec("cmd-,", cx)?;
         let start = std::time::Instant::now();
-        for _ in 0..4 {
-            gate.press_spec("down", cx)?;
+        if theme_name == "light" {
+            gate.press_spec("cmd-f", cx)?;
+            gate.type_text("integrations", cx).await?;
+        } else {
+            for _ in 0..4 {
+                gate.press_spec("down", cx)?;
+            }
         }
         let read = |cx: &mut AsyncApp| {
             gate.window

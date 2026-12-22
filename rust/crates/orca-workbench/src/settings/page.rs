@@ -149,6 +149,7 @@ impl WorkbenchShell {
                 page.search.clone_from(next);
                 page.focus = 0;
                 page.scroll.scroll_to_item(0);
+                shell.check_integrations(false, cx);
                 cx.notify();
             }
         });
