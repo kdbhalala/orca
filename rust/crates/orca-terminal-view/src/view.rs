@@ -26,6 +26,7 @@ use orca_os::desktop::DesktopPermit;
 use orca_ui::desktop::open_external;
 
 use crate::links::{HoveredLink, detect_link_at, is_open_link_modifier, is_safe_url};
+use crate::prefs::TerminalPrefs;
 use crate::search::{SearchHighlights, SearchState, scroll_to_match};
 use crate::session::TerminalSession;
 
@@ -106,6 +107,16 @@ impl TerminalView {
         });
 
         let mut subscriptions = Vec::new();
+        if let Some(prefs) = TerminalPrefs::get(cx) {
+            session.configure(prefs.cursor, crate::prefs::scrollback());
+        }
+        subscriptions.push(cx.observe_global::<TerminalPrefs>(|this, cx| {
+            if let Some(prefs) = TerminalPrefs::get(cx) {
+                this.session
+                    .configure(prefs.cursor, crate::prefs::scrollback());
+                cx.notify();
+            }
+        }));
         if let Some(store) = cx.try_global::<orca_ui::AppStore>() {
             let theme = store.theme.clone();
             subscriptions.push(cx.observe(&theme, |_, _, cx| cx.notify()));
@@ -478,6 +489,9 @@ impl TerminalView {
                 let (row, col, side) = bounds.position_to_cell(event.position);
                 let point = self.session.viewport_to_point(row, col);
                 self.session.update_selection(point, side);
+                if TerminalPrefs::get(cx).is_some_and(|p| p.copy_on_select) {
+                    self.copy_selection(cx);
+                }
             }
             cx.notify();
         }
@@ -660,6 +674,14 @@ impl Render for TerminalView {
         let theme = OrcaTheme::from_app(cx);
         let palette = self.effective_palette(&theme);
         let mut style = TerminalElementStyle::new(palette);
+        if let Some(prefs) = TerminalPrefs::get(cx) {
+            if let Some(family) = prefs.font_family {
+                style.font_family = family;
+            }
+            style.font_size = px(prefs.font_size);
+            // Monospace faces put their natural line near 1.2 em.
+            style.line_height_multiplier = 1.2 * prefs.line_height;
+        }
         if let Some(family) = &self.font_family {
             style.font_family.clone_from(family);
         }

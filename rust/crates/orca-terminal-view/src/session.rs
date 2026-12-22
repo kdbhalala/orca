@@ -13,7 +13,7 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 use futures::channel::mpsc as futures_mpsc;
 use orca_agents::status::{TerminalStatusMachine, TerminalStatusSnapshot, TerminalStatusUpdate};
 use orca_pty::{PtyEnvOptions, PtyError, PtyOptions, PtySession, ShellRequest};
@@ -483,6 +483,19 @@ impl TerminalSession {
     #[must_use]
     pub fn cwd(&self) -> Option<String> {
         self.metadata.lock().ok().and_then(|m| m.cwd.clone())
+    }
+
+    /// Applies the default cursor and history length; a program's own cursor choice still wins.
+    pub fn configure(&self, cursor: CursorShape, scrollback: usize) {
+        self.term.lock().set_options(Config {
+            scrolling_history: scrollback.clamp(1_000, 50_000),
+            kitty_keyboard: false,
+            default_cursor_style: CursorStyle {
+                shape: cursor,
+                blinking: false,
+            },
+            ..Config::default()
+        });
     }
 
     /// Registers a non-blocking callback for agent-status changes and exits.
