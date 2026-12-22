@@ -1,4 +1,5 @@
 //! Mutations execute on the repository host, including in guest daemons.
+pub mod conflict;
 pub mod diff;
 pub mod hooks;
 use crate::{GitCommand, GitError, GitOutput, GitRunner, HostTarget, Tier};
