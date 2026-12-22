@@ -18,7 +18,7 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 impl Target {
-    fn file(&self, path: &str) -> File {
+    pub(super) fn file(&self, path: &str) -> File {
         File {
             path: if self.host.is_some() {
                 format!("{}/{}", self.root, path).into()

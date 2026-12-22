@@ -88,6 +88,11 @@ impl Review {
         cx: &mut Context<Self>,
     ) {
         let k = &event.keystroke;
+        if k.key == "f7" && self.draft.is_none() {
+            self.jump(k.modifiers.alt, !k.modifiers.shift, cx);
+            cx.stop_propagation();
+            return;
+        }
         let primary = if cfg!(target_os = "macos") {
             k.modifiers.platform
         } else {

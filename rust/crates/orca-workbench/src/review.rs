@@ -1,5 +1,6 @@
 mod backend;
 mod comments;
+mod navigation;
 mod selection;
 mod watch;
 use futures::StreamExt;
@@ -16,6 +17,8 @@ use std::sync::Arc;
 
 pub struct Review {
     target: Target,
+    tabs: Option<WeakEntity<TabGroupTreeView>>,
+    show_files: bool,
     panel: Option<WeakEntity<crate::right_sidebar::RightSidebarView>>,
     docs: Vec<Arc<Document>>,
     rows: Vec<(usize, Row)>,
@@ -61,8 +64,10 @@ impl TabGroupTreeView {
             "Diff".into(),
             crate::tab_groups::WorkbenchTabKind::Editor,
         );
+        let tabs = cx.weak_entity();
         let view = cx.new(|cx| {
             let mut v = Review::new(target, cx);
+            v.tabs = Some(tabs);
             v.panel = Some(panel);
             v.watch(cx);
             v.reload(None, cx);
@@ -101,6 +106,8 @@ impl Review {
     fn new(target: Target, cx: &mut Context<Self>) -> Self {
         Self {
             target,
+            tabs: None,
+            show_files: false,
             panel: None,
             docs: Default::default(),
             rows: vec![],
@@ -309,6 +316,15 @@ impl Review {
                         .child(doc.path.clone()),
                 )
                 .child(format!("+{} −{}", doc.counts.0, doc.counts.1))
+                .when(doc.bytes.is_some() && !doc.staged, |b| {
+                    b.child(
+                        button("Open in editor").on_click(cx.listener(move |v, _, _, cx| {
+                            cx.stop_propagation();
+                            v.open(i, cx)
+                        })),
+                    )
+                })
+                .child(doc.status())
                 .child(doc.error.clone().unwrap_or_default())
                 .child(if doc.staged { "Staged" } else { "Changes" })
                 .child(if doc.diff.files().first().is_some_and(|f| f.binary) {
@@ -622,37 +638,22 @@ impl Render for Review {
                                 .id(label)
                                 .cursor_pointer()
                                 .child(label)
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    let at = v.scroll.logical_scroll_top_index();
-                                    let indices =
-                                        v.rows.iter().enumerate().filter_map(|(index, (_, r))| {
-                                            matches!(
-                                                (file, r),
-                                                (true, Row::File) | (false, Row::Hunk(_))
-                                            )
-                                            .then_some(index)
-                                        });
-                                    let to = if next {
-                                        indices
-                                            .clone()
-                                            .find(|i| *i > at)
-                                            .or_else(|| indices.clone().next())
-                                    } else {
-                                        indices
-                                            .clone()
-                                            .rev()
-                                            .find(|i| *i < at)
-                                            .or_else(|| indices.clone().next_back())
-                                    };
-                                    if let Some(i) = to {
-                                        v.scroll.scroll_to_item_strict(i, ScrollStrategy::Top);
-                                        cx.notify()
-                                    }
-                                }))
+                                .on_click(cx.listener(move |v, _, _, cx| v.jump(file, next, cx)))
                         }),
+                    )
+                    .child(
+                        div()
+                            .id("files")
+                            .child("Files")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.show_files = !v.show_files;
+                                cx.notify()
+                            })),
                     )
                     .child(self.message.clone()),
             )
+            .when(self.show_files, |el| el.child(self.files(cx)))
             .child(
                 uniform_list("review", self.rows.len() + usize::from(insert.is_some()), {
                     let view = cx.entity();
@@ -670,6 +671,7 @@ impl Render for Review {
                         })
                     }
                 })
+                .with_decoration(navigation::Sticky(cx.entity(), insert))
                 .track_scroll(&self.scroll)
                 .flex_1(),
             )

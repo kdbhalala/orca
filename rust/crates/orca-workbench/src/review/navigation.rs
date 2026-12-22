@@ -1,0 +1,100 @@
+use super::*;
+
+pub(super) struct Sticky(pub Entity<Review>, pub Option<usize>);
+impl UniformListDecoration for Sticky {
+    fn compute(
+        &self,
+        range: std::ops::Range<usize>,
+        _: Bounds<Pixels>,
+        _: Point<Pixels>,
+        _: Pixels,
+        _: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        self.0.update(cx, |v, cx| {
+            let at = range.start - usize::from(self.1.is_some_and(|i| i <= range.start));
+            if let Some(index) = v
+                .rows
+                .iter()
+                .take(at + 1)
+                .rposition(|(_, r)| matches!(r, Row::File))
+                && index < at
+            {
+                return div()
+                    .id("sticky")
+                    .w_full()
+                    .child(v.row(index, false, cx))
+                    .into_any_element();
+            }
+            div().into_any_element()
+        })
+    }
+}
+impl Review {
+    pub(super) fn jump(&mut self, file: bool, next: bool, cx: &mut Context<Self>) {
+        let at = self.scroll.logical_scroll_top_index() + usize::from(!file);
+        let indices = self.rows.iter().enumerate().filter_map(|(index, (_, r))| {
+            matches!((file, r), (true, Row::File) | (false, Row::Hunk(_))).then_some(index)
+        });
+        let to = if next {
+            indices
+                .clone()
+                .find(|i| *i > at)
+                .or_else(|| indices.clone().next())
+        } else {
+            indices
+                .clone()
+                .rev()
+                .find(|i| *i < at)
+                .or_else(|| indices.clone().next_back())
+        };
+        if let Some(i) = to {
+            self.scroll
+                .scroll_to_item_strict(i.saturating_sub(usize::from(!file)), ScrollStrategy::Top);
+            cx.notify()
+        }
+    }
+    pub(super) fn files(&self, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .id("review-files")
+            .max_h(px(180.))
+            .overflow_y_scroll()
+            .children(
+                self.docs
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| d.error.is_some() || !d.diff.files().is_empty())
+                    .map(|(i, d)| {
+                        div()
+                            .id(("file", i))
+                            .cursor_pointer()
+                            .child(format!("{}  +{} −{}", d.path, d.counts.0, d.counts.1))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.show_files = false;
+                                v.collapsed.remove(&i);
+                                v.rebuild();
+                                if let Some(index) = v.rows.iter().position(|(file, _)| *file == i)
+                                {
+                                    v.scroll.scroll_to_item_strict(index, ScrollStrategy::Top)
+                                }
+                                cx.notify()
+                            }))
+                    }),
+            )
+    }
+    pub(super) fn open(&self, i: usize, cx: &mut Context<Self>) {
+        if let Some(tabs) = &self.tabs {
+            let file = self.target.file(&self.docs[i].path);
+            let _ = tabs.update(cx, |tabs, cx| {
+                tabs.open_file(
+                    file.path,
+                    self.target.workspace.clone().into(),
+                    file.root,
+                    file.host,
+                    cx,
+                )
+            });
+        }
+    }
+}

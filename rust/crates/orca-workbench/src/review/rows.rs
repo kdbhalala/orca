@@ -247,3 +247,28 @@ impl Document {
         StyledText::new(l.text.clone()).with_highlights(styles)
     }
 }
+impl Document {
+    pub fn status(&self) -> String {
+        let Some(data) = self.diff.header(0) else {
+            return String::new();
+        };
+        let raw = String::from_utf8_lossy(data);
+        if raw.contains("\nnew file mode ") {
+            return "Added".into();
+        }
+        if raw.contains("\ndeleted file mode ") {
+            return "Deleted".into();
+        }
+        if let Some(old) = raw.lines().find_map(|l| l.strip_prefix("rename from ")) {
+            return format!("Renamed from {old}");
+        }
+        if raw.contains("\nold mode ") {
+            return raw
+                .lines()
+                .filter(|l| l.starts_with("old mode ") || l.starts_with("new mode "))
+                .collect::<Vec<_>>()
+                .join(" → ");
+        }
+        "Modified".into()
+    }
+}
