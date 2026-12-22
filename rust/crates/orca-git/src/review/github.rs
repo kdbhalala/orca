@@ -320,20 +320,25 @@ fn args(list: &[&str]) -> Vec<String> {
 
 const NO_WORKFLOW_RUN: &str = "no-workflow-run";
 
+pub fn signed_out(code: Option<i32>, lowercase: &str) -> bool {
+    code == Some(4)
+        || [
+            "gh auth login",
+            "not logged in",
+            "http 401",
+            "bad credentials",
+        ]
+        .iter()
+        .any(|phrase| lowercase.contains(phrase))
+}
+
 /// Turns a failed `gh` call into a short message without repeating its output.
 fn classify(out: &GitOutput) -> ReviewError {
     let text = format!("{}\n{}", out.stderr_lossy(), out.stdout_lossy()).to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| text.contains(n));
     if has(&["rate limit", "rate_limited"]) {
         ReviewError::RateLimited { resets_at: None }
-    } else if out.code == Some(4)
-        || has(&[
-            "gh auth login",
-            "not logged in",
-            "http 401",
-            "bad credentials",
-        ])
-    {
+    } else if signed_out(out.code, &text) {
         ReviewError::SignedOut
     } else if has(&[
         "error connecting to",

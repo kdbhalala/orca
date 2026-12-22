@@ -304,44 +304,78 @@ impl Host {
                         .lines()
                         .any(|p| root.join(p).is_file())
                 }
-                if git(&["remote"]).is_some_and(|o| !o.stdout.is_empty()) {
-                    r.add(
-                        "git",
-                        "git.fetch",
-                        "warn",
-                        "Remote access was not checked.",
-                        "Verify remote access in a trusted checkout.",
-                    );
-                } else {
-                    r.add(
-                        "git",
-                        "git.remote",
-                        "warn",
-                        "No Git remote is configured.",
-                        "Add a remote (git remote add origin <url>) so agents can push their work.",
-                    )
-                }
+                self.remote_checks(&bin, &root, &mut r);
             }
         }
         let script = read(&root.join("orca.yaml"))
             .and_then(|s| serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&s).ok())
             .and_then(|v| v["scripts"]["setup"].as_str().map(|s| s.trim().to_owned()))
             .filter(|s| !s.is_empty());
-        match script{
- None if needs.is_empty()=>r.add("setup","setup.script","pass","No setup script is configured.",""),
- None=>r.add("setup","setup.script","warn","orca.yaml has no setup script.","Add scripts.setup to orca.yaml so new workspaces install dependencies."),
- Some(s) if execute=>{
- let primary=common.as_deref().and_then(Path::parent).unwrap_or(&root);
- let result=self.setup(&root,primary,&s);
- if result.as_ref().is_some_and(|o|o.exit_code==Some(0)&&!o.timed_out){r.add("setup","setup.run","pass","Setup script ran and exited 0.","")}
- else{
- let msg=if result.as_ref().is_some_and(|o|o.timed_out){"Setup script did not finish in time.".to_owned()}else{format!("Setup script exited with code {}.",result.and_then(|o|o.exit_code).map_or("unknown".into(),|c|c.to_string()))};
- r.add("setup","setup.run","fail",&msg,"Fix scripts.setup in orca.yaml, then re-run.")
- }
- }
- Some(_) if launched=>r.add("setup","setup.run","pass","Setup script is configured and has run here. Use --run-setup to check its exit code.",""),
- Some(_)=>r.add("setup","setup.run","warn","Setup script is configured but has not run here.","Re-run the doctor with --run-setup to run it and check the result.")
- }
+        match script {
+            None if needs.is_empty() => {
+                r.add(
+                    "setup",
+                    "setup.script",
+                    "pass",
+                    "No setup script is configured.",
+                    "",
+                );
+            }
+            None => {
+                r.add(
+                    "setup",
+                    "setup.script",
+                    "warn",
+                    "orca.yaml has no setup script.",
+                    "Add scripts.setup to orca.yaml so new workspaces install dependencies.",
+                );
+            }
+            Some(script) if execute => {
+                let primary = common.as_deref().and_then(Path::parent).unwrap_or(&root);
+                let result = self.setup(&root, primary, &script);
+                if result
+                    .as_ref()
+                    .is_some_and(|o| o.exit_code == Some(0) && !o.timed_out)
+                {
+                    r.add(
+                        "setup",
+                        "setup.run",
+                        "pass",
+                        "Setup script ran and exited 0.",
+                        "",
+                    );
+                } else {
+                    let msg = if result.as_ref().is_some_and(|o| o.timed_out) {
+                        "Setup script did not finish in time.".to_owned()
+                    } else {
+                        let code = result
+                            .and_then(|o| o.exit_code)
+                            .map_or("unknown".into(), |c| c.to_string());
+                        format!("Setup script exited with code {code}.")
+                    };
+                    r.add(
+                        "setup",
+                        "setup.run",
+                        "fail",
+                        &msg,
+                        "Fix scripts.setup in orca.yaml, then re-run.",
+                    );
+                }
+            }
+            Some(_) if launched => {
+                r.add("setup", "setup.run", "pass",
+                    "Setup script is configured and has run here. Use --run-setup to check its exit code.", "");
+            }
+            Some(_) => {
+                r.add(
+                    "setup",
+                    "setup.run",
+                    "warn",
+                    "Setup script is configured but has not run here.",
+                    "Re-run the doctor with --run-setup to run it and check the result.",
+                );
+            }
+        }
         const GIB: u64 = 1 << 30;
         if let Some(bytes) = free(&root) {
             let label = format!("{:.1} GB free.", bytes as f64 / GIB as f64);
@@ -414,5 +448,154 @@ impl Host {
         spec.max_stdout_bytes = 256 * 1024;
         spec.max_stderr_bytes = 256 * 1024;
         run_bounded_blocking(spec).ok()
+    }
+}
+
+impl Host {
+    fn remote_checks(&self, bin: &Path, root: &Path, r: &mut Report) {
+        let local = |args: &[&str]| {
+            let o = self.run(bin, args, Some(root))?;
+            if o.exit_code != Some(0) || o.stdout_truncated {
+                return None;
+            }
+            let text = String::from_utf8(o.stdout).ok()?;
+            let text = text.trim();
+            (!text.is_empty() && text != ".").then(|| text.to_owned())
+        };
+        let config = |key: &str| local(&["config", "--local", "--no-includes", "--get", key]);
+        let branch = local(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        let branch_key = |key: &str| config(&format!("branch.{}.{key}", branch.as_ref()?));
+        let remote = branch_key("pushRemote")
+            .or_else(|| config("remote.pushDefault"))
+            .or_else(|| branch_key("remote"))
+            .or_else(|| {
+                let names = local(&["remote"])?;
+                names
+                    .lines()
+                    .find(|s| *s == "origin")
+                    .or_else(|| names.lines().next())
+                    .map(str::to_owned)
+            });
+        let Some(name) = remote else {
+            r.add(
+                "git",
+                "git.remote",
+                "warn",
+                "No Git remote is configured.",
+                "Add a remote (git remote add origin <url>) so agents can push their work.",
+            );
+            return;
+        };
+        let label = match name.as_str() {
+            "origin" | "upstream" => &name,
+            _ => "configured remote",
+        };
+        let safe = |url: &str| {
+            url.starts_with("https://")
+                && !url.contains(['@', '?', '#', '%', '\\'])
+                && orca_git::review::parse_remote_url(url).is_some()
+        };
+        let Some(url) = config(&format!("remote.{name}.url")).filter(|v| safe(v)) else {
+            r.add(
+                "git",
+                "git.fetch",
+                "warn",
+                "Remote access was not checked.",
+                "Use an HTTPS remote without embedded credentials.",
+            );
+            return;
+        };
+        // Git never sees checkout config, hooks or helpers during a network operation.
+        let network = |args: &[&str], objects: Option<&str>| {
+            let mut spec = self.spec(bin, args, None)?;
+            spec.clear_env = true;
+            for key in ["SystemRoot", "TEMP", "TMP", "TMPDIR", "LANG"] {
+                if let Ok(v) = std::env::var(key) {
+                    spec.env.push((key.into(), v))
+                }
+            }
+            spec.env
+                .push(("HOME".into(), self.cwd.path().to_str()?.into()));
+            spec.env.push(("GIT_ALLOW_PROTOCOL".into(), "https".into()));
+            spec.env.push((
+                "GIT_CEILING_DIRECTORIES".into(),
+                self.cwd.path().parent()?.to_str()?.into(),
+            ));
+            if let Some(objects) = objects {
+                spec.env
+                    .push(("GIT_OBJECT_DIRECTORY".into(), objects.into()))
+            }
+            spec.timeout = Some(Duration::from_secs(20));
+            run_bounded_blocking(spec)
+                .ok()
+                .filter(|o| o.exit_code == Some(0) && !o.timed_out)
+        };
+        if network(&["ls-remote", "--end-of-options", &url, "HEAD"], None).is_none() {
+            r.add(
+                "git",
+                "git.fetch",
+                "fail",
+                &format!("Cannot reach remote \"{label}\"."),
+                "Check network access and Git credentials for this environment.",
+            );
+            return;
+        }
+        r.add(
+            "git",
+            "git.fetch",
+            "pass",
+            &format!("Remote \"{label}\" is reachable."),
+            "",
+        );
+        let Some(head) = local(&["rev-parse", "--verify", "--quiet", "HEAD"])
+            .filter(|h| matches!(h.len(), 40 | 64) && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            r.add(
+                "git",
+                "git.push",
+                "warn",
+                "No commits yet, so push access was not checked.",
+                "Commit once, then re-run the doctor.",
+            );
+            return;
+        };
+        let push = config(&format!("remote.{name}.pushurl")).unwrap_or(url);
+        let objects = local(&["rev-parse", "--git-path", "objects"]).map(|p| root.join(p));
+        let success = safe(&push)
+            && network(&["init", "--bare", "--template=", "."], None).is_some()
+            && objects
+                .as_deref()
+                .and_then(Path::to_str)
+                .and_then(|dir| {
+                    network(
+                        &[
+                            "push",
+                            "--dry-run",
+                            "--porcelain",
+                            "--end-of-options",
+                            &push,
+                            &format!("{head}:refs/heads/orca-env-doctor-push-probe"),
+                        ],
+                        Some(dir),
+                    )
+                })
+                .is_some();
+        if success {
+            r.add(
+                "git",
+                "git.push",
+                "pass",
+                &format!("Push to \"{label}\" is authorized (dry run)."),
+                "",
+            )
+        } else {
+            r.add(
+                "git",
+                "git.push",
+                "fail",
+                &format!("A dry-run push to \"{label}\" was refused."),
+                "Give this environment a Git credential with write access to the repo.",
+            )
+        }
     }
 }

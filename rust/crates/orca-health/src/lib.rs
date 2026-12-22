@@ -41,6 +41,9 @@ impl Host {
         agents::detect_installed_in_path(Some(&self.path))
     }
     fn run(&self, program: &Path, args: &[&str], cwd: Option<&Path>) -> Option<ProcessOutput> {
+        run_bounded_blocking(self.spec(program, args, cwd)?).ok()
+    }
+    fn spec(&self, program: &Path, args: &[&str], cwd: Option<&Path>) -> Option<ProcessSpec> {
         let mut spec = ProcessSpec::new(program.to_str()?, args.iter().copied());
         spec.cwd = Some(cwd.unwrap_or(self.cwd.path()).into());
         spec.env = vec![("PATH".into(), self.path.to_str()?.into())];
@@ -65,7 +68,7 @@ impl Host {
         spec.max_stderr_bytes = 16384;
         spec.timeout = Some(Duration::from_secs(10));
         spec.new_session = true;
-        run_bounded_blocking(spec).ok()
+        Some(spec)
     }
     pub fn tool(&self, name: &str) -> Tool {
         let auth: &[&str] = match name {
@@ -145,25 +148,50 @@ fn signed_in(name: &str, o: &ProcessOutput) -> bool {
     }) || ok
         && [&o.stdout, &o.stderr].iter().all(|b| {
             let t = String::from_utf8_lossy(b).to_ascii_lowercase();
-            ![
-                "no token",
-                "not logged in",
-                "401",
-                "invalid token",
-                "token is invalid",
-                "failed to log in",
-            ]
-            .iter()
-            .any(|s| t.contains(s))
+            !(name == "gh" && orca_git::review::signed_out(o.exit_code, &t))
+                && ![
+                    "no token",
+                    "not logged in",
+                    "401",
+                    "invalid token",
+                    "token is invalid",
+                    "failed to log in",
+                ]
+                .iter()
+                .any(|s| t.contains(s))
         })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn timeout_reaps_descendants_and_keeps_hosts_separate() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tools");
+        let fake = dir.path().join("gh");
+        std::fs::write(&fake, "#!/bin/sh\n/bin/sleep 60 &\nwait\n").expect("script");
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700))
+            .expect("permissions");
+        let host = Host::with_path(dir.path().into()).expect("host");
+        let other = Host::with_path(Default::default()).expect("other");
+        assert!(other.find("gh").is_none());
+        let mut spec = host
+            .spec(&host.find("gh").expect("fake"), &["auth", "status"], None)
+            .expect("spec");
+        spec.timeout = Some(Duration::from_millis(300));
+        let out = run_bounded_blocking(spec).expect("process");
+        assert!(out.timed_out);
+        assert_eq!(out.tree_kill, Some(orca_os::process::KillVerdict::Exited));
+    }
     #[test]
     fn mixed_hosts_and_private_output() {
-        let o=ProcessOutput{exit_code:Some(1),stderr:b"github.com\n  OK Logged in to github.com\n  - Active account: true\n  - Token: SECRET".to_vec(),..Default::default()};
+        let o = ProcessOutput {
+            exit_code: Some(1),
+            stderr: b"github.com\n  OK Logged in to github.com\n  - Active account: true\n  - Token: SECRET".to_vec(),
+            ..Default::default()
+        };
         assert!(signed_in("gh", &o));
         let rejected = ProcessOutput {
             exit_code: Some(0),
