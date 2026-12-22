@@ -2,6 +2,24 @@ use super::*;
 use gpui::AppContext as _;
 impl RightSidebarView {
     pub fn run(&mut self, action: ScAction, cx: &mut Context<Self>) {
+        if let Some(tx) = &self.remote {
+            if self.source_control.busy || self.is_folder_workspace {
+                return;
+            }
+            let message = self.source_control.commit_message.clone();
+            if matches!(action, ScAction::Commit) && message.trim().is_empty() {
+                return;
+            }
+            self.source_control.busy = tx
+                .send(crate::remote::Request::Git(
+                    action,
+                    message,
+                    self.source_control.amend,
+                ))
+                .is_ok();
+            cx.notify();
+            return;
+        }
         let Some(root) = self.explorer.root.clone() else {
             return;
         };

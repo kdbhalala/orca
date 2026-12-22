@@ -146,7 +146,7 @@ impl<'a> Worktrees<'a> {
             .await
             .cloned()
     }
-    async fn base(&self, base: &str) -> Result<String, GitError> {
+    pub async fn base(&self, base: &str) -> Result<String, GitError> {
         let base = base.trim();
         if !is_safe_ref_name(base) {
             return Err(GitError::InvalidRevision);

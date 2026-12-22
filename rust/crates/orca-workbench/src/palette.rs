@@ -79,11 +79,24 @@ pub struct Dialog {
     pub query: String,
     selected: usize,
     git: bool,
+    pub hosts: Vec<String>,
+    pub host: usize,
     field: usize,
     base: String,
     name: String,
     busy: bool,
     error: String,
+}
+#[cfg(feature = "headless-render")]
+impl Dialog {
+    pub fn fixture(ssh: bool) -> Self {
+        Self {
+            create: true,
+            hosts: vec!["build-01".into()],
+            host: usize::from(ssh),
+            ..Default::default()
+        }
+    }
 }
 impl WorkbenchShell {
     pub fn open_dialog(&mut self, create: bool, cx: &mut Context<Self>) {
@@ -92,6 +105,11 @@ impl WorkbenchShell {
         }
         self.dialog = Some(Dialog {
             create,
+            hosts: if create {
+                crate::remote::aliases()
+            } else {
+                vec![]
+            },
             ..Default::default()
         });
         cx.notify();
@@ -175,8 +193,14 @@ impl WorkbenchShell {
             d.busy = true;
             let (path, base, name, git) = (d.query.clone(), d.base.clone(), d.name.clone(), d.git);
             let root = self.catalog_path.clone();
+            let alias = d.host.checked_sub(1).and_then(|i| d.hosts.get(i)).cloned();
             let job = cx.background_spawn(async move {
-                catalog::create(&root?, &path, git.then_some((base.as_str(), name.as_str())))
+                let git = git.then_some((base.as_str(), name.as_str()));
+                let root = root?;
+                match alias {
+                    Some(a) => crate::remote::create(&root, &a, &path, git),
+                    None => catalog::create(&root, &path, git),
+                }
             });
             cx.spawn_in(w, async move |weak, cx| {
                 let result = job.await;
@@ -194,15 +218,16 @@ impl WorkbenchShell {
                             }
                         };
                         let id = record.id.clone();
-                        let host = "local";
-                        let kind = HostKind::Local;
+                        let host_id = record.host_id.clone();
+                        let host = host_id.as_ref();
+                        let kind = record.host_kind;
                         shell.sidebar_model.update(cx, |m, cx| {
                             if !m.tree.hosts.iter().any(|h| h.id == host) {
                                 m.tree.hosts.push(HostRecord {
                                     id: host.to_owned().into(),
                                     kind,
                                     name: host.to_owned().into(),
-                                    connected: kind == HostKind::Local,
+                                    connected: true,
                                 });
                             }
                             if !m.tree.projects.iter().any(|p| p.id == record.project_id) {
@@ -283,13 +308,26 @@ impl WorkbenchShell {
                     div()
                         .id(("mode", git as usize))
                         .child(
-                            Button::new(label, label)
-                                .selected(git == d.git)
-                                .variant(ButtonVariant::Outline)
-                                .build(t),
+                            Button::new(
+                                label,
+                                if git == d.git {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_owned()
+                                },
+                            )
+                            .selected(git == d.git)
+                            .variant(if git == d.git {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Outline
+                            })
+                            .build(t),
                         )
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            if let Some(d) = s.dialog.as_mut() {
+                            if let Some(d) = s.dialog.as_mut()
+                                && !d.busy
+                            {
                                 d.git = git;
                                 d.field = 0;
                                 d.error.clear();
@@ -298,11 +336,40 @@ impl WorkbenchShell {
                         })),
                 );
             }
-            panel = panel.child(modes).child(
+            let current = d
+                .hosts
+                .get(d.host.wrapping_sub(1))
+                .map_or("Local".to_owned(), |s| format!("SSH · {s}"));
+            let mut picker = div().flex().items_center().gap_2().child("Host");
+            for (next, label) in [(false, "‹"), (true, "›")] {
+                if next {
+                    picker = picker.child(current.clone());
+                }
+                picker = picker.child(
+                    div()
+                        .id(("host", next as usize))
+                        .child(
+                            Button::new(label, label)
+                                .variant(ButtonVariant::Outline)
+                                .build(t),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(d) = s.dialog.as_mut()
+                                && !d.busy
+                            {
+                                let n = d.hosts.len() + 1;
+                                d.host = (d.host + if next { 1 } else { n - 1 }) % n;
+                                d.error.clear();
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+            panel = panel.child(picker).child(modes).child(
                 div()
                     .text_color(t.muted_foreground())
                     .text_size(px(t.styleguide.subtext_font_px))
-                    .child("Local only. SSH and WSL connections are unavailable in this build."),
+                    .child("WSL is unavailable in this build. SSH aliases require a verified host key."),
             );
             for (i, (label, value)) in [
                 (
@@ -419,7 +486,11 @@ impl WorkbenchShell {
                             .truncate()
                             .child(highlight(&info, &pattern, &mut matcher, t)),
                     )
-                    .child(Badge::new(items[i].host_id.clone()).build(t))
+                    .child(
+                        Badge::new(items[i].host_id.clone())
+                            .variant(orca_ui::primitives::BadgeVariant::HostContext)
+                            .build(t),
+                    )
                     .child(match items[i].agent_status {
                         AgentStatus::Idle => "Idle",
                         AgentStatus::Working { .. } => "Working",
@@ -442,6 +513,7 @@ impl WorkbenchShell {
                 .absolute()
                 .size_full()
                 .occlude()
+                .bg(gpui::black().opacity(0.55))
                 .flex()
                 .justify_center()
                 .items_start()

@@ -51,6 +51,7 @@ pub struct RightSidebarView {
     pub source_control: SourceControlModel,
     pub search: SearchModel,
     pub ports: PortsModel,
+    pub(crate) remote: Option<tokio::sync::mpsc::UnboundedSender<crate::remote::Request>>,
     input: Option<gpui::FocusHandle>,
     explorer_scroll: UniformListScrollHandle,
     on_open_file: Option<OnOpenFile>,
@@ -69,6 +70,7 @@ impl RightSidebarView {
             source_control: sc,
             search: SearchModel::default(),
             ports: PortsModel::default(),
+            remote: None,
             input: None,
             explorer_scroll: UniformListScrollHandle::new(),
             on_open_file: None,
@@ -152,6 +154,11 @@ impl RightSidebarView {
             .border_color(theme.sidebar_border());
 
         for &tab in tabs {
+            if self.remote.is_some()
+                && matches!(tab, RightSidebarTab::Ports | RightSidebarTab::Search)
+            {
+                continue;
+            }
             let active = self.active_tab == tab;
             let hover_bg = theme.worktree_sidebar_accent();
             let fg = if active {
@@ -317,7 +324,12 @@ impl RightSidebarView {
                                 entity_for_click.update(cx, |this, cx| {
                                     this.explorer.select(path_for_click.clone());
                                     if is_dir {
-                                        this.explorer.toggle_dir(&path_for_click);
+                                        if let Some(tx) = &this.remote {
+                                            let dir = path_for_click.to_string_lossy().to_string();
+                                            let _ = tx.send(crate::remote::Request::Files(dir));
+                                        } else {
+                                            this.explorer.toggle_dir(&path_for_click);
+                                        }
                                     }
                                     cx.notify();
                                 });

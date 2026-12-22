@@ -28,6 +28,7 @@ pub struct TabGroupTreeView {
     pub drag: Option<ActiveTabDrag>,
     overflow_open_group: Option<GroupId>,
     terminal_views: HashMap<GroupId, Entity<SplitTerminalView>>,
+    pub(crate) remote: Option<(TabId, AnyView)>,
     custom_views: HashMap<TabId, AnyView>,
 }
 
@@ -39,6 +40,7 @@ impl TabGroupTreeView {
             drag: None,
             overflow_open_group: None,
             terminal_views: HashMap::new(),
+            remote: None,
             custom_views: HashMap::new(),
         }
     }
@@ -588,7 +590,13 @@ impl TabGroupTreeView {
                 .into_any_element();
         };
 
-        if let Some(custom) = self.custom_views.get(&active.id) {
+        if let Some(custom) = self
+            .remote
+            .as_ref()
+            .filter(|(id, _)| active.id == *id)
+            .map(|(_, view)| view)
+            .or_else(|| self.custom_views.get(&active.id))
+        {
             return div()
                 .flex()
                 .flex_1()
