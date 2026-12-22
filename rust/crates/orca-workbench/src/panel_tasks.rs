@@ -1,5 +1,4 @@
 use super::*;
-use gpui::AppContext as _;
 impl RightSidebarView {
     pub fn run(&mut self, action: ScAction, cx: &mut Context<Self>) {
         if let Some(tx) = &self.remote {
@@ -96,6 +95,7 @@ impl RightSidebarView {
                     ScAction::Search => s.search = search,
                     _ => s.source_control = sc,
                 }
+                s.sync_fields(cx);
                 cx.notify();
             });
         })

@@ -56,6 +56,8 @@ pub struct TerminalView {
     palette_override: Option<TerminalPalette>,
     ime_state: Option<ImeState>,
     pub(crate) search: SearchState,
+    pub(crate) search_field: Option<gpui::Entity<orca_ui::TextField>>,
+    _search_sub: Option<Subscription>,
     hovered_link: Option<HoveredLink>,
     /// Set for SSH terminals: they run a POSIX shell and cannot see local files.
     remote: Option<Arc<dyn RemoteHost>>,
@@ -139,6 +141,8 @@ impl TerminalView {
             palette_override: None,
             ime_state: None,
             search: SearchState::new(),
+            search_field: None,
+            _search_sub: None,
             hovered_link: None,
             remote: None,
             uploads: 0,
@@ -238,17 +242,28 @@ impl TerminalView {
 
     pub fn open_search(&mut self, cx: &mut Context<Self>) {
         self.search.open();
+        if self.search_field.is_none() {
+            let (field, sub) = self.ensure_search_field(cx);
+            self.search_field = Some(field);
+            self._search_sub = Some(sub);
+        }
         self.refresh_search(false);
         cx.notify();
     }
 
     pub fn close_search(&mut self, cx: &mut Context<Self>) {
         self.search.close();
+        self.search_field = None;
+        self._search_sub = None;
         cx.notify();
     }
 
     pub fn set_search_query(&mut self, query: impl Into<String>, cx: &mut Context<Self>) {
-        self.search.query = query.into();
+        let q = query.into();
+        self.search.query.clone_from(&q);
+        if let Some(field) = &self.search_field {
+            field.update(cx, |f, cx| f.set_value(&q, cx));
+        }
         self.search.active_index = None;
         self.refresh_search(true);
         cx.notify();
@@ -330,7 +345,7 @@ impl TerminalView {
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.paste_error.take().is_some() {
@@ -346,7 +361,12 @@ impl TerminalView {
                     self.session.select_all();
                     cx.notify();
                 }
-                TerminalShortcut::Search => self.open_search(cx),
+                TerminalShortcut::Search => {
+                    self.open_search(cx);
+                    if let Some(field) = &self.search_field {
+                        orca_ui::text_field::focus_field(field, window, cx);
+                    }
+                }
                 TerminalShortcut::SearchNext => {
                     if self.search.open {
                         self.search_next(cx);
@@ -373,10 +393,7 @@ impl TerminalView {
             return;
         }
 
-        if self.search.open && self.search.focused && self.handle_search_key_down(event, cx) {
-            cx.stop_propagation();
-            return;
-        }
+        // Search overlay now owns its own `TextField` entity for editing and IME.
 
         // Let GPUI's InputHandler compose dead keys / Option chars when option_as_alt is disabled.
         if cfg!(target_os = "macos")
@@ -580,15 +597,6 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.ime_state = None;
-        if self.search.open && self.search.focused {
-            if !text.is_empty() {
-                self.search.query.push_str(text);
-                self.search.active_index = None;
-                self.refresh_search(true);
-            }
-            cx.notify();
-            return;
-        }
         self.commit_terminal_text(text, cx);
     }
 
@@ -740,7 +748,7 @@ impl Render for TerminalView {
             .child(element);
 
         if self.search.open {
-            root = root.child(self.render_search_overlay(&theme, cx));
+            root = root.child(self.render_search_overlay(&theme, window, cx));
         }
         let banner = match &self.paste_error {
             Some(error) => Some((error.clone(), theme.destructive())),

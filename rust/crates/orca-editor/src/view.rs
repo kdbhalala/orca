@@ -26,6 +26,9 @@ pub struct Editor {
     parsed: Option<u64>,
     parse_task: Option<Task<()>>,
     find: Option<bool>,
+    find_field: Option<Entity<orca_ui::TextField>>,
+    replace_field: Option<Entity<orca_ui::TextField>>,
+    _find_subs: Vec<Subscription>,
     query: String,
     replacement: String,
     regex: bool,
@@ -57,7 +60,78 @@ impl Editor {
     }
     pub fn find_text(&mut self, query: String, cx: &mut Context<Self>) {
         self.find = Some(false);
-        self.query = query;
+        self.query.clone_from(&query);
+        self.ensure_find_fields(cx);
+        if let Some(f) = &self.find_field {
+            f.update(cx, |f, cx| f.set_value(&query, cx));
+        }
+        cx.notify();
+    }
+    fn ensure_find_fields(&mut self, cx: &mut Context<Self>) {
+        if self.find_field.is_some() {
+            return;
+        }
+        let q = self.query.clone();
+        let r = self.replacement.clone();
+        let find_field = cx.new(|cx| {
+            orca_ui::TextField::new("Find", cx)
+                .with_value(q)
+                .density(orca_ui::primitives::InputDensity::Compact)
+        });
+        let replace_field = cx.new(|cx| {
+            orca_ui::TextField::new("Replace", cx)
+                .with_value(r)
+                .density(orca_ui::primitives::InputDensity::Compact)
+        });
+        let sub_f = cx.subscribe(
+            &find_field,
+            |this, _, event: &orca_ui::TextFieldEvent, cx| match event {
+                orca_ui::TextFieldEvent::Changed(next) => {
+                    this.query.clone_from(next);
+                    cx.notify();
+                }
+                orca_ui::TextFieldEvent::Focused => {
+                    this.find = Some(false);
+                    cx.notify();
+                }
+                orca_ui::TextFieldEvent::Submit => {
+                    this.search(false, cx);
+                    cx.notify();
+                }
+                orca_ui::TextFieldEvent::Cancel => {
+                    this.close_find(cx);
+                }
+            },
+        );
+        let sub_r = cx.subscribe(
+            &replace_field,
+            |this, _, event: &orca_ui::TextFieldEvent, cx| match event {
+                orca_ui::TextFieldEvent::Changed(next) => {
+                    this.replacement.clone_from(next);
+                    cx.notify();
+                }
+                orca_ui::TextFieldEvent::Focused => {
+                    this.find = Some(true);
+                    cx.notify();
+                }
+                orca_ui::TextFieldEvent::Submit => {
+                    this.search(false, cx);
+                    cx.notify();
+                }
+                orca_ui::TextFieldEvent::Cancel => {
+                    this.close_find(cx);
+                }
+            },
+        );
+        self.find_field = Some(find_field);
+        self.replace_field = Some(replace_field);
+        self._find_subs = vec![sub_f, sub_r];
+    }
+    fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.find = None;
+        self.find_field = None;
+        self.replace_field = None;
+        self._find_subs.clear();
         cx.notify();
     }
     fn empty(storage: Arc<dyn Storage>, ext: String, cx: &mut Context<Self>) -> Self {
@@ -79,6 +153,9 @@ impl Editor {
             parsed: None,
             parse_task: None,
             find: None,
+            find_field: None,
+            replace_field: None,
+            _find_subs: Vec::new(),
             query: String::new(),
             replacement: String::new(),
             regex: false,
@@ -453,18 +530,14 @@ impl Render for Editor {
                 .child(match label {
                     "Find" | "Replace" if self.find.is_some() => {
                         let rep = label == "Replace";
+                        let field = if rep {
+                            self.replace_field.as_ref()
+                        } else {
+                            self.find_field.as_ref()
+                        };
                         div()
                             .w(px(130.))
-                            .child(
-                                orca_ui::primitives::Input::new(label)
-                                    .focused(self.find == Some(rep))
-                                    .value(if rep {
-                                        self.replacement.clone()
-                                    } else {
-                                        self.query.clone()
-                                    })
-                                    .build(&theme),
-                            )
+                            .children(field.cloned())
                             .into_any_element()
                     }
                     "Previous" | "Next" | "Close" => orca_ui::primitives::Button::icon(
@@ -490,14 +563,28 @@ impl Render for Editor {
                     _ => div().child(label).into_any_element(),
                 })
                 .on_click(cx.listener(move |this, _, w, cx| {
-                    w.focus(&this.focus, cx);
+                    if !matches!(label, "Find" | "Replace") {
+                        w.focus(&this.focus, cx);
+                    }
                     match label {
                         "Keep mine" => this.save(true, cx),
                         "Reload" => this.read(cx),
                         "Discard" => this.discard = true,
                         "Cancel" => this.closing = false,
-                        "Find" => this.find = Some(false),
-                        "Replace" => this.find = Some(true),
+                        "Find" => {
+                            this.find = Some(false);
+                            this.ensure_find_fields(cx);
+                            if let Some(f) = &this.find_field {
+                                orca_ui::text_field::focus_field(f, w, cx);
+                            }
+                        }
+                        "Replace" => {
+                            this.find = Some(true);
+                            this.ensure_find_fields(cx);
+                            if let Some(f) = &this.replace_field {
+                                orca_ui::text_field::focus_field(f, w, cx);
+                            }
+                        }
                         "Previous" => {
                             if let Some(b) = &mut this.buffer {
                                 let at = b.text().char_to_byte(b.state.selections[0].start);
@@ -528,7 +615,7 @@ impl Render for Editor {
                         "Case" => this.case = !this.case,
                         "Wrap" => this.wrap = !this.wrap,
                         "Save" => this.save(false, cx),
-                        _ => this.find = None,
+                        _ => this.close_find(cx),
                     }
                     cx.notify()
                 }))

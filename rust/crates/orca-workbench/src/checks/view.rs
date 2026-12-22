@@ -8,9 +8,7 @@ use orca_git::review::{
     ReviewState,
 };
 use orca_os::desktop::DesktopPermit;
-use orca_ui::primitives::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Input, InputDensity,
-};
+use orca_ui::primitives::{Badge, BadgeVariant, Button, ButtonSize, ButtonVariant};
 use orca_ui::{LucideIcon, OrcaTheme, icon};
 
 use super::{ChecksPanel, Field, Loaded, Target, Write};
@@ -238,11 +236,12 @@ impl ChecksPanel {
             )
             .into_any_element(),
         ];
-        for (id, label, field, value) in [
-            ("checks-title", "Title", Field::Title, &form.review.title),
-            ("checks-body", "Description", Field::Body, &form.review.body),
-            ("checks-base", "Base branch", Field::Base, &form.review.base),
+        for (id, label, field) in [
+            ("checks-title", "Title", Field::Title),
+            ("checks-body", "Description", Field::Body),
+            ("checks-base", "Base branch", Field::Base),
         ] {
+            let entity = form.fields[field.index()].clone();
             let el = div()
                 .id(id)
                 .relative()
@@ -257,23 +256,21 @@ impl ChecksPanel {
                         .text_color(theme.muted_foreground())
                         .child(label),
                 )
-                .child(
-                    Input::new(label)
-                        .value(value.clone())
-                        .focused(form.field == field)
-                        .density(InputDensity::Compact)
-                        .multiline(field == Field::Body)
-                        .build(theme),
-                )
-                .on_click(cx.listener(move |panel, _, window, cx| {
-                    if let Some(form) = &mut panel.form {
-                        form.field = field;
-                    }
-                    if let Some(focus) = &panel.focus {
-                        focus.focus(window, cx);
-                    }
-                    cx.notify();
-                }));
+                .child(entity)
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |panel, _, window, cx| {
+                        if let Some(form) = &mut panel.form {
+                            form.field = field;
+                            orca_ui::text_field::focus_field(
+                                &form.fields[field.index()],
+                                window,
+                                cx,
+                            );
+                        }
+                        cx.notify();
+                    }),
+                );
             #[cfg(feature = "gate")]
             let el = el.child(crate::gate_bounds::probe(id));
             out.push(el.into_any_element());
@@ -546,52 +543,37 @@ impl ChecksPanel {
         row.into_any_element()
     }
 
-    fn type_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn type_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.form else {
             return;
         };
         let key = &event.keystroke;
-        let paste = if cfg!(target_os = "macos") {
-            key.modifiers.platform
-        } else {
-            key.modifiers.control
-        };
-        if paste && key.key == "v" {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                self.insert(&text, cx);
-            }
-            cx.stop_propagation();
-            return;
-        }
-        if key.modifiers.platform || key.modifiers.control {
-            return;
-        }
         match key.key.as_str() {
-            "escape" => self.form = None,
+            "escape" => {
+                self.form = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
             "tab" => {
-                form.field = match form.field {
-                    Field::Title => Field::Body,
-                    Field::Body => Field::Base,
-                    Field::Base => Field::Title,
-                }
+                form.field = if key.modifiers.shift {
+                    match form.field {
+                        Field::Title => Field::Base,
+                        Field::Body => Field::Title,
+                        Field::Base => Field::Body,
+                    }
+                } else {
+                    match form.field {
+                        Field::Title => Field::Body,
+                        Field::Body => Field::Base,
+                        Field::Base => Field::Title,
+                    }
+                };
+                orca_ui::text_field::focus_field(&form.fields[form.field.index()], window, cx);
+                cx.stop_propagation();
+                cx.notify();
             }
-            "backspace" => {
-                match form.field {
-                    Field::Title => &mut form.review.title,
-                    Field::Body => &mut form.review.body,
-                    Field::Base => &mut form.review.base,
-                }
-                .pop();
-            }
-            "enter" => self.insert("\n", cx),
-            _ => {
-                if let Some(typed) = &key.key_char {
-                    self.insert(typed, cx);
-                }
-            }
+            _ => {}
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 }
 
@@ -643,7 +625,7 @@ impl Render for ChecksPanel {
             .min_h_0()
             .w_full()
             .track_focus(&focus)
-            .on_key_down(cx.listener(|panel, event, _, cx| panel.type_key(event, cx)))
+            .on_key_down(cx.listener(|panel, event, window, cx| panel.type_key(event, window, cx)))
             .child(header)
             .child(list.children(self.body(&theme, cx)))
     }

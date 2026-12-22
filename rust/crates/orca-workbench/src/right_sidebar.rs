@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
@@ -15,10 +15,8 @@ mod control;
 #[path = "panel_tasks.rs"]
 mod tasks;
 use orca_git::parse::status::FileStatus;
-use orca_ui::primitives::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Input, InputDensity,
-};
-use orca_ui::{LucideIcon, OrcaTheme, icon};
+use orca_ui::primitives::{Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, InputDensity};
+use orca_ui::{LucideIcon, OrcaTheme, TextField, TextFieldEvent, icon};
 
 use crate::checks::ChecksPanel;
 use crate::right_sidebar_state::{
@@ -54,7 +52,9 @@ pub struct RightSidebarView {
     pub search: SearchModel,
     pub ports: PortsModel,
     pub(crate) remote: Option<tokio::sync::mpsc::UnboundedSender<crate::remote::Request>>,
-    input: Option<gpui::FocusHandle>,
+    search_field: Option<Entity<TextField>>,
+    commit_field: Option<Entity<TextField>>,
+    field_subs: Vec<gpui::Subscription>,
     explorer_scroll: UniformListScrollHandle,
     pub(crate) on_review: Option<OnReview>,
     on_open_file: Option<OnOpenFile>,
@@ -75,7 +75,9 @@ impl RightSidebarView {
             search: SearchModel::default(),
             ports: PortsModel::default(),
             remote: None,
-            input: None,
+            search_field: None,
+            commit_field: None,
+            field_subs: Vec::new(),
             explorer_scroll: UniformListScrollHandle::new(),
             on_review: None,
             on_open_file: None,
@@ -147,6 +149,69 @@ impl RightSidebarView {
             self.active_tab = RightSidebarTab::Explorer;
         }
         cx.notify();
+    }
+
+    fn ensure_fields(&mut self, cx: &mut Context<Self>) {
+        if self.search_field.is_none() {
+            let initial = self.search.query.clone();
+            let field = cx.new(|cx| {
+                TextField::new("Search files (ripgrep)", cx)
+                    .with_value(initial)
+                    .leading_icon(LucideIcon::Search)
+                    .density(InputDensity::Compact)
+            });
+            let sub = cx.subscribe(&field, |this, _, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Changed(next) => {
+                    this.search.query.clone_from(next);
+                    cx.notify();
+                }
+                TextFieldEvent::Submit => {
+                    this.run(ScAction::Search, cx);
+                }
+                TextFieldEvent::Cancel | TextFieldEvent::Focused => {}
+            });
+            self.search_field = Some(field);
+            self.field_subs.push(sub);
+        }
+        if self.commit_field.is_none() {
+            let initial = self.source_control.commit_message.clone();
+            let field = cx.new(|cx| {
+                TextField::new("Commit message", cx)
+                    .with_value(initial)
+                    .density(InputDensity::Compact)
+            });
+            let sub = cx.subscribe(&field, |this, _, event: &TextFieldEvent, cx| {
+                if let TextFieldEvent::Changed(next) = event {
+                    this.source_control.commit_message.clone_from(next);
+                    cx.notify();
+                }
+            });
+            self.commit_field = Some(field);
+            self.field_subs.push(sub);
+        }
+    }
+
+    pub(crate) fn sync_fields(&self, cx: &mut Context<Self>) {
+        if let Some(field) = &self.search_field {
+            let searching = self.search.searching;
+            let q = self.search.query.clone();
+            field.update(cx, |f, cx| {
+                f.set_disabled(searching, cx);
+                if f.value() != q {
+                    f.set_value(&q, cx);
+                }
+            });
+        }
+        if let Some(field) = &self.commit_field {
+            let busy = self.source_control.busy;
+            let msg = self.source_control.commit_message.clone();
+            field.update(cx, |f, cx| {
+                f.set_disabled(busy, cx);
+                if f.value() != msg {
+                    f.set_value(&msg, cx);
+                }
+            });
+        }
     }
 
     fn render_activity_bar(&self, theme: &OrcaTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -430,22 +495,7 @@ impl RightSidebarView {
             .p(px(8.0))
             .border_b_1()
             .border_color(theme.sidebar_border())
-            .child(
-                div()
-                    .id("panel-input")
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        if let Some(input) = &s.input {
-                            input.focus(w, cx);
-                        }
-                    }))
-                    .child(
-                        Input::new("Search files (ripgrep)")
-                            .value(s.query.clone())
-                            .leading_icon(LucideIcon::Search)
-                            .density(InputDensity::Compact)
-                            .build(theme),
-                    ),
-            )
+            .child(div().id("panel-input").children(self.search_field.clone()))
             .child(
                 div()
                     .flex()
@@ -685,7 +735,7 @@ impl RightSidebarView {
 
 impl Render for RightSidebarView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let input = self.input.get_or_insert_with(|| cx.focus_handle()).clone();
+        self.ensure_fields(cx);
         let theme = OrcaTheme::from_app(cx);
         let body = match self.active_tab {
             RightSidebarTab::Explorer => self.render_explorer(&theme, cx),
@@ -708,28 +758,6 @@ impl Render for RightSidebarView {
             .border_l_1()
             .border_color(theme.sidebar_border())
             .overflow_hidden()
-            .track_focus(&input)
-            .on_key_down(cx.listener(|s, e: &gpui::KeyDownEvent, _, cx| {
-                let k = &e.keystroke;
-                if k.key == "enter" && s.active_tab == RightSidebarTab::Search {
-                    s.run(ScAction::Search, cx);
-                    return;
-                }
-                let value = match s.active_tab {
-                    RightSidebarTab::Search if !s.search.searching => &mut s.search.query,
-                    RightSidebarTab::SourceControl if !s.source_control.busy => {
-                        &mut s.source_control.commit_message
-                    }
-                    _ => return,
-                };
-                if k.key == "backspace" {
-                    value.pop();
-                } else if let Some(c) = &k.key_char {
-                    value.push_str(c);
-                }
-                cx.stop_propagation();
-                cx.notify();
-            }))
             .child(self.render_activity_bar(&theme, cx))
             .child(body)
     }

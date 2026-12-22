@@ -526,7 +526,7 @@ impl WorkbenchShell {
 }
 
 impl Render for WorkbenchShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = OrcaTheme::from_app(cx);
 
         let mut body = div().flex().flex_1().min_h_0().w_full().child(
@@ -567,7 +567,7 @@ impl Render for WorkbenchShell {
             .on_action(cx.listener(|shell, _: &OpenSettings, window, cx| {
                 shell.open_settings(window, cx);
             }))
-            .children(self.overlay(&theme, cx))
+            .children(self.overlay(&theme, window, cx))
             .children(self.confirm_overlay(&theme, cx))
     }
 }

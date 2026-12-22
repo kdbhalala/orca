@@ -443,6 +443,30 @@ async fn worktree_create_switch(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Resul
     )
     .await?;
     let wt_name = "golden-switch";
+    // Exercise jump palette editing in the middle before creating the worktree.
+    gate.press_spec(
+        if cfg!(target_os = "macos") {
+            "cmd-j"
+        } else {
+            "ctrl-shift-j"
+        },
+        cx,
+    )?;
+    gate.frame(cx)?;
+    gate.type_text("abde", cx).await?;
+    gate.press_spec("left", cx)?;
+    gate.press_spec("left", cx)?;
+    gate.type_text("c", cx).await?;
+    gate.frame(cx)?;
+    let query = gate.window.update(cx, |shell, _, _| {
+        shell.dialog.as_ref().map(|d| d.query.clone())
+    })?;
+    anyhow::ensure!(
+        query.as_deref() == Some("abcde"),
+        "Palette middle edit failed: got {query:?}"
+    );
+    gate.press_spec("escape", cx)?;
+    gate.frame(cx)?;
     let child_id = gate
         .create_worktree_via_ui(&repo, "main", wt_name, cx)
         .await?;
@@ -650,7 +674,13 @@ async fn source_control_commit(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result
     )
     .await?;
     gate.click("sc-commit-input", cx).await?;
-    gate.type_text("test: golden daily loop", cx).await?;
+    // Type, move caret into the middle, and insert text to prove real TextField editing.
+    gate.type_text("test: golden loop", cx).await?;
+    for _ in 0..4 {
+        gate.press_spec("left", cx)?;
+    }
+    gate.type_text("daily ", cx).await?;
+    gate.frame(cx)?;
     gate.click("sc-commit-btn", cx).await?;
     gate.wait_for(
         "staged list cleared after commit",

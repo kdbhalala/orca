@@ -1,15 +1,6 @@
 use super::*;
 impl Editor {
     fn insert(&mut self, range: Option<Range<usize>>, s: &str, mark: bool, cx: &mut Context<Self>) {
-        if let Some(rep) = self.find {
-            if rep {
-                self.replacement.push_str(s)
-            } else {
-                self.query.push_str(s)
-            }
-            cx.notify();
-            return;
-        }
         let Some(b) = &mut self.buffer else { return };
         if let Some(r) = range.or(self.marked.take()) {
             let rope = b.text();
@@ -36,7 +27,7 @@ impl Editor {
         );
         self.changed(cx)
     }
-    pub(super) fn key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
         let cmd = if cfg!(target_os = "macos") {
@@ -46,35 +37,42 @@ impl Editor {
         };
         let Some(b) = &mut self.buffer else { return };
         match (cmd, key) {
-            (true, "f") => self.find = Some(false),
+            (true, "f") => {
+                self.find = Some(false);
+                self.ensure_find_fields(cx);
+                if let Some(f) = &self.find_field {
+                    orca_ui::text_field::focus_field(f, w, cx);
+                }
+            }
             (true, "s") => self.save(false, cx),
             (_, "escape") => {
-                self.find = None;
-                self.closing = false
+                self.close_find(cx);
+                self.closing = false;
+                w.focus(&self.focus, cx);
             }
             (true, "v") => {
                 if let Some(s) = cx.read_from_clipboard().and_then(|i| i.text()) {
                     self.insert(None, &s, false, cx)
                 }
             }
-            _ if self.find.is_some() => match key {
-                "enter" => self.search(false, cx),
-                "tab" => self.find = self.find.map(|x| !x),
-                "backspace" => {
-                    if self.find == Some(true) {
-                        self.replacement.pop();
-                    } else {
-                        self.query.pop();
-                    }
+            (_, "tab") if self.find.is_some() => {
+                let next = !self.find.unwrap_or(false);
+                self.find = Some(next);
+                let target = if next {
+                    &self.replace_field
+                } else {
+                    &self.find_field
+                };
+                if let Some(f) = target {
+                    orca_ui::text_field::focus_field(f, w, cx);
                 }
-                _ => return,
-            },
+            }
             (true, "a") => b.select(std::iter::once(0..b.text().len_chars()).collect()),
             (true, "z") => {
                 if m.shift {
-                    b.redo()
+                    b.redo();
                 } else {
-                    b.undo()
+                    b.undo();
                 }
                 self.changed(cx)
             }

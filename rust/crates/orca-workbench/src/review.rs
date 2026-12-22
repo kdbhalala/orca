@@ -4,7 +4,7 @@ use crate::tab_bar::TabGroupTreeView;
 use backend::Target;
 use gpui::*;
 use orca_git::source_control::diff;
-use orca_ui::{OrcaTheme, primitives::Input};
+use orca_ui::{OrcaTheme, TextField, TextFieldEvent};
 use rows::{Document, Line, Row};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -19,7 +19,7 @@ pub struct Review {
     message: String,
     busy: bool,
     comments: Vec<Value>,
-    draft: Option<(usize, usize, String)>,
+    draft: Option<(usize, usize, Entity<TextField>, Subscription)>,
     focus: FocusHandle,
     pub scroll: UniformListScrollHandle,
 }
@@ -161,10 +161,39 @@ impl Review {
                     || c["scope"] == if doc.staged { "staged" } else { "unstaged" })
         })
     }
+    fn open_comment(
+        &mut self,
+        i: usize,
+        n: usize,
+        initial: String,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let field = cx.new(|cx| {
+            TextField::new("Comment", cx)
+                .with_value(initial)
+                .density(orca_ui::primitives::InputDensity::Compact)
+        });
+        if let Some(w) = window {
+            orca_ui::text_field::focus_field(&field, w, cx);
+        }
+        let sub = cx.subscribe(&field, |v, _, event: &TextFieldEvent, cx| match event {
+            TextFieldEvent::Submit => v.save_comment(false, cx),
+            TextFieldEvent::Cancel => {
+                v.draft = None;
+                cx.notify();
+            }
+            TextFieldEvent::Changed(_) | TextFieldEvent::Focused => {}
+        });
+        self.draft = Some((i, n, field, sub));
+        self.pending = None;
+    }
+
     fn save_comment(&mut self, delete: bool, cx: &mut Context<Self>) {
-        let Some((i, n, body)) = self.draft.clone() else {
+        let Some((i, n, field, _)) = &self.draft else {
             return;
         };
+        let (i, n, body) = (*i, *n, field.read(cx).value());
         if self.busy || (!delete && body.trim().is_empty()) {
             return;
         }
@@ -345,18 +374,11 @@ impl Review {
                         .unwrap_or("")
                         .to_owned();
                     if comment
-                        && let Some((file, line, draft)) = &self.draft
+                        && let Some((file, line, field, _)) = &self.draft
                         && (*file, *line) == (i, n)
                     {
                         bar = bar
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new("Comment")
-                                        .focused(true)
-                                        .value(draft.clone())
-                                        .build(&t),
-                                ),
-                            )
+                            .child(div().flex_1().min_w_0().child(field.clone()))
                             .child(
                                 button("Save")
                                     .on_click(cx.listener(|v, _, _, cx| v.save_comment(false, cx))),
@@ -386,9 +408,7 @@ impl Review {
                                     text.clone()
                                 })
                                 .on_click(cx.listener(move |v, _, w, cx| {
-                                    v.draft = Some((i, n, text.clone()));
-                                    v.pending = None;
-                                    w.focus(&v.focus, cx);
+                                    v.open_comment(i, n, text.clone(), Some(w), cx);
                                     cx.notify()
                                 })),
                         )
@@ -406,7 +426,7 @@ impl Render for Review {
         let insert = self
             .draft
             .as_ref()
-            .and_then(|(file, line, _)| {
+            .and_then(|(file, line, _, _)| {
                 self.rows
                     .iter()
                     .position(|(f, r)| f == file && matches!(r,Row::Code(_,Some(l)) if l.n==*line))
@@ -420,26 +440,6 @@ impl Render for Review {
             .text_color(t.foreground())
             .text_size(px(t.styleguide.subtext_font_px))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|v, e: &KeyDownEvent, _, cx| {
-                if let Some((_, _, body)) = &mut v.draft
-                    && !v.busy
-                {
-                    match e.keystroke.key.as_str() {
-                        "escape" => v.draft = None,
-                        "enter" => v.save_comment(false, cx),
-                        "backspace" => {
-                            body.pop();
-                        }
-                        _ => {
-                            if let Some(s) = &e.keystroke.key_char {
-                                body.push_str(s)
-                            }
-                        }
-                    }
-                    cx.stop_propagation();
-                    cx.notify()
-                }
-            }))
             .child(
                 div()
                     .flex()
@@ -514,7 +514,11 @@ impl Review {
     pub fn fixture_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         self.side = mode == "split";
         self.pending = (mode == "discard").then_some((0, 0));
-        self.draft = (mode == "comment").then_some((0, 2, "Should we retry on timeout?".into()));
+        if mode == "comment" {
+            self.open_comment(0, 2, "Should we retry on timeout?".into(), None, cx);
+        } else {
+            self.draft = None;
+        }
         self.rebuild();
         cx.notify()
     }
