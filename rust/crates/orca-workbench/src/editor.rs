@@ -77,6 +77,7 @@ impl TabGroupTreeView {
             .to_string();
         let ext = path
             .extension()
+            .or_else(|| path.file_name())
             .unwrap_or_default()
             .to_string_lossy()
             .to_lowercase();

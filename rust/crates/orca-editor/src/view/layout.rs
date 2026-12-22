@@ -75,29 +75,23 @@ impl Editor {
         if bytes.is_empty() {
             return Vec::new();
         }
-        let palette = [
-            theme.foreground(),
-            theme.muted_foreground(),
-            theme.status_success(),
-            theme.status_warning_text(),
-        ];
-        // Low bits: palette index. High bit: IME underline.
-        let mut style = vec![0u8; bytes.len()];
-        if let Some(syntax) = &self.syntax {
-            syntax.visit(bytes.clone(), |node, hit| {
-                let k = node.kind();
-                let color = if k.contains("comment") {
-                    1
-                } else if k.contains("string") || k.contains("number") {
-                    2
-                } else if !node.is_named() || k.contains("type") {
-                    3
-                } else {
-                    0
-                };
-                style[hit.start - bytes.start..hit.end - bytes.start].fill(color);
-            });
+        let colors = if theme.is_dark() {
+            [
+                0x6a9955, 0xce9178, 0x569cd6, 0xb5cea8, 0x4ec9b0, 0xdcdcaa, 0x9cdcfe,
+            ]
+        } else {
+            [
+                0x008000, 0xa31515, 0x0000ff, 0x098658, 0x267f99, 0x795e26, 0x001080,
+            ]
+        };
+        let mut palette = [theme.foreground(); 8];
+        for (slot, color) in palette[1..].iter_mut().zip(colors) {
+            *slot = gpui::rgb(color).into();
         }
+        let mut style = self
+            .syntax
+            .as_ref()
+            .map_or_else(|| vec![0; bytes.len()], |s| s.colors(bytes.clone()));
         if let (Some(marked), Some(b)) = (&self.marked, &self.buffer) {
             let rope = b.text();
             let at =
