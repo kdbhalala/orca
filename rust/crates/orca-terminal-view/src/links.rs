@@ -49,24 +49,10 @@ pub fn is_open_link_modifier_for(mods: &Modifiers, is_mac: bool) -> bool {
     }
 }
 
-/// Only allow launching safe external schemes (`http`, `https`, `mailto`).
-/// Rejects `javascript:`, `file:`, `data:`, control chars, and empty URLs.
+/// Links worth underlining are exactly the ones `open_external` will open.
 #[must_use]
 pub fn is_safe_url(uri: &str) -> bool {
-    if uri.is_empty() || uri.chars().any(char::is_control) {
-        return false;
-    }
-    let lower = uri.to_ascii_lowercase();
-    if let Some(rest) = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"))
-    {
-        return !rest.is_empty() && !rest.chars().any(char::is_whitespace);
-    }
-    if let Some(rest) = lower.strip_prefix("mailto:") {
-        return rest.contains('@') && !rest.chars().any(char::is_whitespace);
-    }
-    false
+    orca_os::links::is_external_url(uri)
 }
 
 /// Detect an OSC 8 hyperlink or plain URL under `point` (including soft-wrapped lines).

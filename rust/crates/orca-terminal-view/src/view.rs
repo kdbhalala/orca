@@ -22,6 +22,9 @@ use orca_ui::OrcaTheme;
 use crate::colors::TerminalPalette;
 use crate::element::{TerminalBounds, TerminalElement, TerminalElementStyle};
 use crate::keys::{TerminalShortcut, keystroke_to_bytes, resolve_terminal_shortcut};
+use orca_os::desktop::DesktopPermit;
+use orca_ui::desktop::open_external;
+
 use crate::links::{HoveredLink, detect_link_at, is_open_link_modifier, is_safe_url};
 use crate::search::{SearchHighlights, SearchState, scroll_to_match};
 use crate::session::TerminalSession;
@@ -385,7 +388,9 @@ impl TerminalView {
             if let Some(link) = link
                 && is_safe_url(&link.uri)
             {
-                cx.open_url(&link.uri);
+                if let Some(permit) = DesktopPermit::acquire() {
+                    open_external(cx, permit, &link.uri);
+                }
                 cx.stop_propagation();
                 return;
             }

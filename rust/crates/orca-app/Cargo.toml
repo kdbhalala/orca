@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-gate = ["headless-render", "orca-workbench/headless-render", "dep:orca-editor", "dep:alacritty_terminal", "dep:futures", "dep:objc2", "dep:raw-window-handle"]
+gate = ["headless-render", "orca-workbench/headless-render", "dep:orca-editor", "dep:alacritty_terminal", "dep:futures", "dep:objc2"]
 runtime-shaders = ["gpui_platform/runtime_shaders"]
 headless-render = [
     "orca-ui/headless-render",
@@ -34,12 +34,13 @@ orca-workbench = { path = "../orca-workbench" }
 gpui = { git = "https://github.com/zed-industries/zed", rev = "6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610", default-features = false, features = ["font-kit"] }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610", default-features = false, features = ["font-kit"] }
 anyhow.workspace = true
+raw-window-handle = "0.6"
+tokio.workspace = true
 futures = { version = "0.3", optional = true }
 mimalloc = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true }
-raw-window-handle = { version = "0.6", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610", default-features = false, features = ["wayland", "x11"] }
