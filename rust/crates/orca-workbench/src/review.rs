@@ -29,6 +29,9 @@ pub struct Review {
     docs: Vec<Arc<Document>>,
     rows: Vec<(usize, Row)>,
     collapsed: std::collections::HashSet<usize>,
+    expanded: std::collections::HashMap<usize, Vec<std::ops::Range<usize>>>,
+    notes: std::collections::BTreeMap<(usize, usize), usize>,
+    last_good: std::collections::HashMap<usize, Arc<Document>>,
     layout_loaded: bool,
     side: bool,
     selection: Option<selection::Selection>,
@@ -135,6 +138,9 @@ impl Review {
             panel: None,
             docs: Default::default(),
             rows: vec![],
+            expanded: Default::default(),
+            notes: Default::default(),
+            last_good: Default::default(),
             collapsed: Default::default(),
             layout_loaded: false,
             side: false,
@@ -160,8 +166,11 @@ impl Review {
     fn rebuild(&mut self) {
         self.selection = None;
         self.rows.clear();
-        for (i, d) in self.docs.iter().enumerate() {
-            if d.error.is_none() && d.diff.files().is_empty() {
+        self.index_notes();
+        for i in 0..self.docs.len() {
+            let d = &self.docs[i];
+            let has_notes = self.notes.range((i, 0)..=(i, usize::MAX)).next().is_some();
+            if d.error.is_none() && d.diff.files().is_empty() && !has_notes {
                 continue;
             }
             if self.collapsed.contains(&i) {
@@ -170,15 +179,8 @@ impl Review {
             }
             let start = self.rows.len();
             d.append(i, self.side, &mut self.rows);
-            if !self.comments.is_empty() {
-                for j in (start..self.rows.len()).rev() {
-                    if let Row::Code(_, Some(line)) = &self.rows[j].1
-                        && self.note(i, line.n).is_some()
-                    {
-                        let n = line.n;
-                        self.rows.insert(j + 1, (i, Row::Note(n)));
-                    }
-                }
+            if has_notes || self.expanded.contains_key(&i) {
+                self.restore_context(i, start);
             }
         }
         self.wrap_rows();
@@ -301,10 +303,8 @@ impl Review {
                     .child(format!("Show {} unchanged lines", range.len()))
                     .cursor_pointer()
                     .on_click(cx.listener(move |v, _, _, cx| {
-                        let d = &v.docs[i];
-                        v.selection = None;
-                        v.rows
-                            .splice(index..=index, range.clone().map(|n| (i, d.context(n))));
+                        v.expanded.entry(i).or_default().push(range.clone());
+                        v.rebuild();
                         cx.notify()
                     }))
             }

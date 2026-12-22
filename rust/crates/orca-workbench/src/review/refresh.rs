@@ -37,8 +37,7 @@ impl Review {
                 });
                 while let Some((i, doc)) = loads.next().await {
                     this.update(cx, |v, cx| {
-                        v.remap(i, &doc);
-                        v.docs[i] = Arc::new(doc);
+                        v.replace_doc(i, doc);
                         v.rebuild();
                         cx.notify()
                     })
@@ -111,8 +110,22 @@ impl Review {
             .and_then(|id| self.mapped.get(id).copied())
             .unwrap_or_else(|| (c["startLine"].as_u64().map_or(end, |n| n as usize), end))
     }
+    fn replace_doc(&mut self, i: usize, doc: Document) {
+        if doc.error.is_some() {
+            if self.docs[i].bytes.is_some() {
+                self.last_good.insert(i, self.docs[i].clone());
+            }
+        } else {
+            self.remap(i, &doc);
+            self.last_good.remove(&i);
+        }
+        self.docs[i] = Arc::new(doc);
+    }
     fn remap(&mut self, i: usize, new: &Document) {
-        let (Some(old), Some(after)) = (&self.docs[i].bytes, &new.bytes) else {
+        let (Some(old), Some(after)) = (
+            &self.last_good.get(&i).unwrap_or(&self.docs[i]).bytes,
+            &new.bytes,
+        ) else {
             return;
         };
         if old == after {
@@ -126,11 +139,7 @@ impl Review {
             self.draft_start = self.draft_start.map(shift);
         }
         for c in &self.comments {
-            if c["filePath"] == new.path
-                && c["source"] == "diff"
-                && c["side"] != "original"
-                && (c["scope"].is_null()
-                    || c["scope"] == if new.staged { "staged" } else { "unstaged" })
+            if self.matches_note(new, c)
                 && let Some(id) = c["id"].as_str()
             {
                 let (start, end) = self.range_for(c);
@@ -204,5 +213,64 @@ mod tests {
         let old = b"first\r\nsecond\r\nthird";
         let new = b"first\r\ninserted\r\nsecond\r\nthird";
         assert_eq!([1, 2, 3].map(|n| super::relocate(old, new, n)), [1, 3, 4]);
+    }
+}
+#[cfg(test)]
+mod regressions {
+    use super::{Arc, Document, Review, Row, Target, diff, json};
+    use gpui::{AppContext as _, TestAppContext};
+
+    fn doc(staged: bool, text: &str) -> Document {
+        let mut parser = diff::Parser::new(Default::default());
+        parser.feed(b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -3 +3 @@\n-old\n+new\n");
+        Document::new(
+            "x".into(),
+            staged,
+            parser.finish(),
+            Some(text.as_bytes().to_vec()),
+        )
+    }
+    fn check(both: bool, check: impl FnOnce(&mut Review)) {
+        let mut cx = TestAppContext::single();
+        let view = cx.new(|cx| Review::new(Target::default(), cx));
+        view.update(&mut cx, |v, _| {
+            for staged in [false, true].into_iter().take(if both { 2 } else { 1 }) {
+                v.target.paths.push(("x".into(), staged));
+                v.docs.push(Arc::new(doc(staged, "first\nsecond\nnew\n")));
+            }
+            v.comments.push(
+                json!({"id":"note","filePath":"x","source":"diff","lineNumber":1,"body":"keep"}),
+            );
+            check(v)
+        });
+    }
+    #[test]
+    fn rebuilt_context_keeps_a_saved_note() {
+        check(false, |v| {
+            v.rows.push((0, v.docs[0].context(1)));
+            v.rebuild();
+            assert!(v.rows.windows(2).any(
+                |pair| matches!(&pair[0].1,Row::Code(_,Some(l)) if l.text.as_ref()=="first")
+                    && matches!(pair[1].1, Row::Note(1))
+            ));
+        })
+    }
+    #[test]
+    fn unscoped_note_tracks_only_the_worktree() {
+        check(true, |v| {
+            v.replace_doc(1, doc(true, "index\nfirst\nsecond\nnew\n"));
+            v.replace_doc(0, doc(false, "disk\nfirst\nsecond\nnew\n"));
+            assert_eq!(v.range_for(&v.comments[0]), (2, 2));
+        })
+    }
+    #[test]
+    fn failed_refresh_keeps_the_note_baseline() {
+        check(false, |v| {
+            let mut failed = Document::new("x".into(), false, Default::default(), None);
+            failed.error = Some("unavailable".into());
+            v.replace_doc(0, failed);
+            v.replace_doc(0, doc(false, "disk\nfirst\nsecond\nnew\n"));
+            assert_eq!(v.range_for(&v.comments[0]), (2, 2));
+        })
     }
 }

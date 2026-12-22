@@ -186,6 +186,9 @@ impl Document {
         }
         out.append(&mut additions)
     }
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
     pub fn context(&self, n: usize) -> Row {
         let text = String::from_utf8_lossy(
             &self.bytes.as_deref().unwrap_or_default()[self.lines[n - 1].clone()],

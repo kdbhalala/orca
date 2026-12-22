@@ -184,9 +184,7 @@ impl Target {
             if diff.truncated() {
                 return Err("Diff exceeds size limit".into());
             }
-            if !diff.files().is_empty() {
-                docs.push(Document::new(path.clone(), *staged, diff, bytes))
-            }
+            docs.push(Document::new(path.clone(), *staged, diff, bytes));
         }
         Ok(docs)
     }

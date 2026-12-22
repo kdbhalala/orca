@@ -1,15 +1,80 @@
 use super::*;
 impl Review {
     pub(super) fn note(&self, i: usize, n: usize) -> Option<usize> {
+        self.notes.get(&(i, n)).copied()
+    }
+    pub(super) fn matches_note(&self, doc: &Document, c: &Value) -> bool {
+        c["filePath"] == doc.path
+            && c["source"] != "markdown"
+            && c["side"] != "original"
+            && if c["scope"].is_null() {
+                !doc.staged || !self.target.paths.iter().any(|(p, s)| !s && p == &doc.path)
+            } else {
+                c["scope"] == if doc.staged { "staged" } else { "unstaged" }
+            }
+    }
+    pub(super) fn index_notes(&mut self) {
+        self.notes.clear();
+        for (i, doc) in self.docs.iter().enumerate() {
+            for (k, c) in self.comments.iter().enumerate() {
+                if self.matches_note(doc, c) {
+                    self.notes.entry((i, self.range_for(c).1)).or_insert(k);
+                }
+            }
+        }
+    }
+    pub(super) fn restore_context(&mut self, i: usize, start: usize) {
         let doc = &self.docs[i];
-        self.comments.iter().position(|c| {
-            c["filePath"] == doc.path
-                && c["source"] != "markdown"
-                && c["side"] != "original"
-                && self.range_for(c).1 == n
-                && (c["scope"].is_null()
-                    || c["scope"] == if doc.staged { "staged" } else { "unstaged" })
-        })
+        let mut rows = self.rows.split_off(start);
+        if doc.diff.files().is_empty() && doc.bytes.is_some() {
+            rows.push((i, Row::Gap(1..doc.line_count() + 1)));
+        }
+        for (_, row) in rows {
+            match row {
+                Row::Gap(gap) => {
+                    let mut spans: Vec<_> = self
+                        .expanded
+                        .get(&i)
+                        .into_iter()
+                        .flatten()
+                        .map(|r| r.start.max(gap.start)..r.end.min(gap.end))
+                        .filter(|r| !r.is_empty())
+                        .collect();
+                    spans.extend(
+                        self.notes
+                            .range((i, gap.start)..(i, gap.end))
+                            .map(|(&(_, n), _)| n..n + 1),
+                    );
+                    spans.sort_by_key(|r| r.start);
+                    let mut next = gap.start;
+                    for r in spans {
+                        if next < r.start {
+                            self.rows.push((i, Row::Gap(next..r.start)))
+                        }
+                        for n in next.max(r.start)..r.end {
+                            self.rows.push((i, doc.context(n)));
+                            if self.note(i, n).is_some() {
+                                self.rows.push((i, Row::Note(n)))
+                            }
+                        }
+                        next = next.max(r.end);
+                    }
+                    if next < gap.end {
+                        self.rows.push((i, Row::Gap(next..gap.end)))
+                    }
+                }
+                _ => {
+                    let note = match &row {
+                        Row::Code(_, Some(l)) if self.note(i, l.n).is_some() => Some(l.n),
+                        _ => None,
+                    };
+                    self.rows.push((i, row));
+                    if let Some(n) = note {
+                        self.rows.push((i, Row::Note(n)))
+                    }
+                }
+            }
+        }
     }
     pub(super) fn open_comment(
         &mut self,
