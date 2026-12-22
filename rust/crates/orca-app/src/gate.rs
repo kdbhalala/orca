@@ -1,171 +1,362 @@
-use super::*;
-use gpui::{HeadlessAppContext, px, size};
-use orca_editor::{Buffer, Editor, Storage};
-use orca_workbench::{FixtureDataSource, review::Review};
-use std::{sync::Arc, thread::sleep, time::Instant};
+//! Drives the hidden desktop window through the Phase 2 gate workloads (`bench/phase2.py`).
 
-struct Fixture;
-impl Storage for Fixture {
+use super::*;
+use alacritty_terminal::grid::Scroll;
+use futures::{FutureExt as _, StreamExt as _, channel::mpsc};
+use gpui::{AnyView, AnyWindowHandle, AsyncApp, Entity, Keystroke, WindowHandle};
+use objc2::{class, msg_send, runtime::AnyObject};
+use orca_editor::{Editor, Storage};
+use orca_workbench::{AgentStatus, WorkbenchShell, WorkbenchTabKind, catalog, review::Review};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
+
+const FRAME: Duration = Duration::from_micros(8_333);
+const HISTORY: usize = 50_000;
+
+struct Disk(PathBuf);
+impl Storage for Disk {
     fn read(&self) -> Result<Vec<u8>, String> {
-        Err("fixture".into())
+        std::fs::read(&self.0).map_err(|e| e.to_string())
     }
     fn save(&self, _: &[u8], _: &[u8]) -> Result<bool, String> {
         Ok(false)
     }
 }
-fn shell() -> anyhow::Result<TerminalSession> {
-    let s = TerminalSession::spawn_pty(
-        orca_pty::PtyOptions {
-            shell_path: "/bin/sh".into(),
-            shell_args: vec!["-i".into()],
-            cwd: std::env::current_dir()?,
-            env: std::env::vars()
-                .chain([("PS1".into(), "READY> ".into())])
-                .collect(),
-            cols: 120,
-            rows: 36,
-        },
-        50000,
-    )?;
-    wait(&s, |s| s.visible_text().contains("READY>"))?;
-    Ok(s)
+
+pub(super) fn mark(name: &str) {
+    if std::env::var_os("GATE_MODE").is_some() {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        println!("mark {name} {}", now.as_secs_f64());
+    }
 }
-fn wait(s: &TerminalSession, done: impl Fn(&TerminalSession) -> bool) -> anyhow::Result<()> {
-    let start = Instant::now();
-    while !done(s) {
-        anyhow::ensure!(
-            !s.is_exited() && start.elapsed().as_secs() < 90,
-            "PTY timeout after {} bytes: {}",
-            s.bytes_received(),
-            s.visible_text()
-        );
-        sleep(Duration::from_micros(100));
+
+/// Fills the temporary catalog with folder workspaces through the app's own writer.
+pub(super) fn seed() -> anyhow::Result<()> {
+    let root = catalog::catalog_root().map_err(anyhow::Error::msg)?;
+    let count: usize = std::env::var("GATE_WORKSPACES")?.parse()?;
+    for i in 0..count {
+        let path = std::env::current_dir()?.join(format!("workspaces/project-{i:03}"));
+        std::fs::create_dir_all(&path)?;
+        let path = path.to_string_lossy();
+        catalog::create(&root, &path, None).map_err(anyhow::Error::msg)?;
     }
     Ok(())
 }
-pub(super) fn run() -> anyhow::Result<()> {
-    let start = Instant::now();
-    let mode = std::env::var("GATE_MODE")?;
-    let agents = mode == "agents";
-    let mut cx = HeadlessAppContext::with_platform(
-        gpui_platform::current_platform(true).text_system(),
-        Arc::new(OrcaAssets),
-        gpui_platform::current_headless_renderer,
-    );
-    cx.update(|cx| {
-        AppStore::init(cx, ThemeScheme::Dark);
-        WindowRegistry::init(cx, None);
-    });
-    let platform = start.elapsed();
-    let session = shell()?;
-    let prompt = start.elapsed();
-    let term = cx.update(|cx| cx.new(|cx| TerminalView::new(session, cx)));
-    let source = if agents {
-        FixtureDataSource::benchmark(500, 20)
-    } else {
-        FixtureDataSource::benchmark(1, 0)
+
+pub(super) fn start(window: WindowHandle<WorkbenchShell>, term: Entity<TerminalView>, cx: &App) {
+    let Ok(mode) = std::env::var("GATE_MODE") else {
+        return;
     };
-    let viewport = size(px(1280.), px(800.));
-    let window = cx.open_window(viewport, |_, cx| {
-        shell_with_source(term.clone(), &source, cx)
-    })?;
-    let model = cx.read_window(&window, |v, cx| v.read(cx).sidebar_model.clone())?;
-    let draw = |cx: &mut HeadlessAppContext| {
-        cx.update_window(window.into(), |_, w, cx| {
-            if agents {
-                assert_eq!(model.update(cx, |m, cx| m.tick_active_spinners(cx)), 20);
-            }
-            term.update(cx, |_, cx| cx.notify());
-            w.draw(cx).clear(cx);
-        })
-    };
-    let opened = start.elapsed();
-    draw(&mut cx)?;
-    let drawn = start.elapsed();
-    cx.capture_screenshot(window.into())?;
-    let captured = start.elapsed();
-    println!("ready");
-    if std::env::var_os("GATE_PROFILE").is_some() {
-        eprintln!(
-            "platform {platform:?} shell {:?} window {:?} draw {:?} capture {:?}",
-            prompt - platform,
-            opened - prompt,
-            drawn - opened,
-            captured - drawn
-        );
-    }
-    if mode == "startup" {
-        return Ok(());
-    }
-    if mode == "traffic" {
-        cx.update(|cx| {
-            let s = term.read(cx).session();
-            s.write_bytes(b"stty echo; printf 'BE%s\\n' GIN; read line\n".to_vec());
-            wait(s, |s| s.visible_text().contains("BEGIN"))
-        })?;
-        let mut keys = vec![];
-        let mut frames = vec![];
-        for i in 0..100 {
-            let start = Instant::now();
-            cx.update(|cx| {
-                let s = term.read(cx).session();
-                s.write_bytes(vec![b'x']);
-                wait(s, |s| s.visible_text().matches('x').count() > i)
+    mark("window");
+    cx.spawn(async move |cx| {
+        let gate = Gate { window, term };
+        if let Err(e) = gate.run(&mode, cx).await {
+            eprintln!("Gate failed: {e:#}");
+            std::process::exit(1);
+        }
+    })
+    .detach();
+}
+
+struct Gate {
+    window: WindowHandle<WorkbenchShell>,
+    term: Entity<TerminalView>,
+}
+
+impl Gate {
+    /// Runs AppKit's own draw callback: layout, scene, `nextDrawable`, encode, present.
+    /// The window is never ordered in, so the presented drawable never reaches a display.
+    fn frame(&self, cx: &mut AsyncApp) -> anyhow::Result<f64> {
+        let view =
+            self.window.update(cx, |_, window, _| {
+                match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+                    Ok(RawWindowHandle::AppKit(h)) => Some(h.ns_view.cast::<AnyObject>()),
+                    _ => None,
+                }
             })?;
-            draw(&mut cx)?;
-            keys.push(start.elapsed().as_secs_f64() * 1000.);
-        }
+        let view = view.ok_or_else(|| anyhow::anyhow!("Missing AppKit view"))?;
+        // SAFETY: The open window owns this live GPUIView, and these are AppKit getters
+        // called on the main thread.
+        let shown: bool = unsafe {
+            let native: *mut AnyObject = msg_send![view.as_ptr(), window];
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let (visible, active): (bool, bool) =
+                (msg_send![native, isVisible], msg_send![app, isActive]);
+            visible || active
+        };
+        anyhow::ensure!(!shown, "Window became visible or active");
         let start = Instant::now();
-        cx.update(|cx| {
-            let s = term.read(cx).session();
-            let before = s.bytes_received();
-            s.write_bytes(b"\ncat payload; printf 'END%s\\n' MARK\n".to_vec());
-            wait(s, |s| {
-                s.bytes_received() >= before + 100_000_000 && s.visible_text().contains("ENDMARK")
-            })
-        })?;
-        println!("cat {}", start.elapsed().as_secs_f64());
-        for _ in 0..100 {
-            let start = Instant::now();
-            cx.update(|cx| {
-                term.read(cx)
-                    .session()
-                    .scroll_display(alacritty_terminal::grid::Scroll::Delta(499))
-            });
-            draw(&mut cx)?;
-            frames.push(start.elapsed().as_secs_f64() * 1000.);
+        // SAFETY: As above; `displayLayer:` is a registered GPUIView method and no App
+        // borrow is held here.
+        unsafe {
+            let layer: *mut AnyObject = msg_send![view.as_ptr(), layer];
+            let _: () = msg_send![view.as_ptr(), displayLayer: layer];
         }
-        println!("keys {keys:?}\nframes {frames:?}");
-        return Ok(());
+        Ok(start.elapsed().as_secs_f64() * 1000.)
     }
-    if mode == "loaded" {
-        for _ in 0..3 {
-            let s = shell()?;
-            cx.open_window(viewport, |_, cx| cx.new(|cx| TerminalView::new(s, cx)))?;
+
+    async fn pause(&self, time: Duration, cx: &AsyncApp) {
+        cx.background_executor().timer(time).await;
+    }
+
+    async fn wait(
+        &self,
+        term: &Entity<TerminalView>,
+        done: impl Fn(&TerminalSession) -> bool,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        let start = Instant::now();
+        while !cx.read_entity(term, |t, _| done(t.session())) {
+            anyhow::ensure!(start.elapsed().as_secs() < 60, "Terminal timeout");
+            self.pause(Duration::from_millis(1), cx).await;
         }
+        Ok(())
+    }
+
+    fn write(&self, term: &Entity<TerminalView>, text: &str, cx: &mut AsyncApp) {
+        cx.read_entity(term, |t, _| {
+            t.session().write_bytes(text.as_bytes().to_vec());
+        });
+    }
+
+    fn shot(&self, name: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        if let Some(dir) = std::env::var_os("GATE_SHOTS") {
+            let image = self.window.update(cx, |_, w, _| w.render_to_image())??;
+            image.save(PathBuf::from(dir).join(format!("gate-{name}.png")))?;
+        }
+        Ok(())
+    }
+
+    /// Adds a workbench tab, activates it and draws it once.
+    async fn tab(
+        &self,
+        title: String,
+        kind: WorkbenchTabKind,
+        build: impl FnOnce(&mut App) -> AnyView,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        self.window.update(cx, |shell, _, cx| {
+            let view = build(cx);
+            shell.tab_groups.update(cx, |tabs, cx| {
+                let group = tabs.layout.focused_group_id;
+                let id = tabs
+                    .layout
+                    .add_tab(group, "local".into(), title.into(), kind);
+                if let Some(group) = tabs.layout.groups.get_mut(&group) {
+                    group.activate(id);
+                }
+                tabs.attach_tab_view(id, view);
+                cx.notify();
+            });
+        })?;
+        self.frame(cx)?;
+        self.pause(Duration::from_millis(500), cx).await;
+        self.frame(cx)?;
+        Ok(())
+    }
+
+    async fn run(&self, mode: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        self.wait(&self.term, prompt_visible, cx).await?;
+        mark("prompt");
+        self.frame(cx)?;
+        mark("ready");
+        match mode {
+            "startup" => {
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
+            "traffic" => {
+                self.keys(cx).await?;
+                self.cat(cx).await?;
+                self.scroll(cx).await?;
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
+            "agents" => self.agents(cx)?,
+            "loaded" => self.load(cx).await?,
+            _ => {}
+        }
+        self.frame(cx)?;
+        self.shot(mode, cx)?;
+        if mode == "agents" {
+            // The shot proves that the spinner clock advances between frames.
+            self.pause(Duration::from_secs(1), cx).await;
+            self.frame(cx)?;
+            self.shot("agents-later", cx)?;
+        }
+        println!("settle");
+        // Occluded windows get no display link, so spinner repaints need an explicit frame.
+        if mode == "agents" {
+            loop {
+                self.pause(Duration::from_millis(333), cx).await;
+                self.frame(cx)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Key event through the focused input path, zsh echo, and the view's own repaint notice.
+    async fn keys(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        let (tx, mut changed) = mpsc::unbounded();
+        let observer = cx.update(|cx| {
+            cx.observe(&self.term, move |_, _| {
+                let _ = tx.unbounded_send(());
+            })
+        });
+        let count = |t: &TerminalView| t.session().visible_text().matches('x').count();
+        let before = cx.read_entity(&self.term, |t, _| count(t));
+        let key = Keystroke::parse("x")?;
+        let (mut echo, mut glyph) = (vec![], vec![]);
+        for i in 1..=200 {
+            self.pause(Duration::from_millis(30), cx).await;
+            while changed.next().now_or_never().flatten().is_some() {}
+            let start = Instant::now();
+            // The typed handle would lease the shell that handles the key.
+            AnyWindowHandle::from(self.window)
+                .update(cx, |_, w, cx| w.dispatch_keystroke(key.clone(), cx))?;
+            while cx.read_entity(&self.term, |t, _| count(t)) < before + i {
+                anyhow::ensure!(changed.next().await.is_some(), "Terminal closed");
+            }
+            echo.push(start.elapsed().as_secs_f64() * 1000.);
+            self.frame(cx)?;
+            glyph.push(start.elapsed().as_secs_f64() * 1000.);
+        }
+        drop(observer);
+        println!("echo {echo:?}\nkeys {glyph:?}");
+        self.write(&self.term, "\x15", cx);
+        Ok(())
+    }
+
+    /// Draws at 120 Hz while the PTY drains, as a visible window would.
+    async fn cat(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        let mut frames = vec![];
+        let start = Instant::now();
+        self.write(&self.term, "cat payload; printf 'END%s\\n' MARK\r", cx);
+        while !cx.read_entity(&self.term, |t, _| {
+            t.session().visible_text().contains("ENDMARK")
+        }) {
+            anyhow::ensure!(start.elapsed().as_secs() < 60, "cat timeout");
+            let frame = self.frame(cx)?;
+            frames.push(frame);
+            self.pause(
+                FRAME.saturating_sub(Duration::from_secs_f64(frame / 1000.)),
+                cx,
+            )
+            .await;
+        }
+        println!(
+            "cat {}\ncat_frames {frames:?}",
+            start.elapsed().as_secs_f64()
+        );
+        Ok(())
+    }
+
+    async fn scroll(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        let term = cx.update(|cx| cx.new(|cx| TerminalView::new(spawn_shell(HISTORY), cx)));
+        let view = term.clone();
+        self.tab(
+            "History".into(),
+            WorkbenchTabKind::Terminal,
+            |_| view.into(),
+            cx,
+        )
+        .await?;
+        self.wait(&term, prompt_visible, cx).await?;
+        self.write(&term, "seq -f 'history line %.0f' 60000\r", cx);
+        self.wait(&term, |s| s.visible_text().contains("line 60000"), cx)
+            .await?;
+        self.frame(cx)?;
+        let (mut frames, mut missed) = (vec![], 0);
+        let mut tick = Instant::now();
+        for _ in 0..500 {
+            tick += FRAME;
+            let rest = tick.saturating_duration_since(Instant::now());
+            self.pause(rest.saturating_sub(Duration::from_millis(3)), cx)
+                .await;
+            // Timers overshoot by up to 2 ms, so spin to the tick.
+            while Instant::now() < tick {
+                std::hint::spin_loop();
+            }
+            self.window.update(cx, |_, _, cx| {
+                term.update(cx, |t, cx| {
+                    t.session().scroll_display(Scroll::Delta(100));
+                    cx.notify();
+                });
+            })?;
+            frames.push(self.frame(cx)?);
+            while Instant::now() > tick + FRAME {
+                missed += 1;
+                tick += FRAME;
+            }
+        }
+        println!("scroll_frames {frames:?}\nscroll_missed {missed}");
+        let top = cx.read_entity(&term, |t, _| {
+            t.session().term().lock().grid().display_offset()
+        });
+        println!("scroll_offset {top}");
+        self.shot("scroll", cx)
+    }
+
+    fn agents(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        let source = catalog::load().map_err(anyhow::Error::msg)?;
+        let rows = &source.snapshot().workspaces;
+        anyhow::ensure!(rows.len() == 500, "Expected 500 workspaces");
+        self.window.update(cx, |shell, _, cx| {
+            shell.sidebar_model.update(cx, |model, cx| {
+                for row in &rows[..20] {
+                    let working = AgentStatus::Working { spinner_frame: 0 };
+                    model.set_agent_status(&row.id, working, cx);
+                }
+                assert_eq!(model.running_agent_count(), 20);
+            });
+        })
+    }
+
+    async fn load(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        for i in 2..=4 {
+            let build = |cx: &mut App| {
+                cx.new(|cx| TerminalView::new(spawn_local_shell_session(), cx))
+                    .into()
+            };
+            self.tab(
+                format!("Terminal {i}"),
+                WorkbenchTabKind::Terminal,
+                build,
+                cx,
+            )
+            .await?;
+        }
+        let root = std::env::current_dir()?;
         let mut paths = vec![];
         for i in 0..5 {
-            let path = format!("file{i}.rs");
-            let buffer = Buffer::load(&std::fs::read(&path)?)?;
-            cx.open_window(viewport, |_, cx| {
-                cx.new(|cx| Editor::from_buffer(Arc::new(Fixture), "rs".into(), buffer, cx))
-            })?;
-            paths.push((path, false));
+            let name = format!("file{i}.rs");
+            let path = root.join(&name);
+            paths.push((name.clone(), false));
+            let build = |cx: &mut App| {
+                cx.new(|cx| {
+                    let mut editor = Editor::open(Arc::new(Disk(path.clone())), "rs".into(), cx);
+                    editor.watch_local(path, cx);
+                    editor
+                })
+                .into()
+            };
+            self.tab(name, WorkbenchTabKind::Editor, build, cx).await?;
         }
-        let root = std::env::current_dir()?.display().to_string();
-        let review = cx.open_window(viewport, |_, cx| {
+        let root = root.display().to_string();
+        let build = |cx: &mut App| {
             cx.new(|cx| Review::fixture(root, paths, cx).expect("synthetic git fixture"))
-        })?;
-        cx.update_window(review.into(), |_, w, cx| w.draw(cx).clear(cx))?;
+                .into()
+        };
+        self.tab("Changes".into(), WorkbenchTabKind::Editor, build, cx)
+            .await
     }
-    println!("settle");
-    let start = Instant::now();
-    while start.elapsed().as_secs() < 150 {
-        cx.run_until_parked();
-        if agents {
-            draw(&mut cx)?;
-        }
-        sleep(Duration::from_millis(if agents { 666 } else { 100 }));
-    }
-    Ok(())
+}
+
+fn prompt_visible(s: &TerminalSession) -> bool {
+    s.visible_text().trim_end().ends_with('%')
 }

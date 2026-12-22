@@ -137,12 +137,16 @@ fn parse_args() -> LaunchConfig {
 mod gate;
 
 fn main() -> anyhow::Result<()> {
-    if std::env::args().any(|s| s == "--phase2-gate") {
-        anyhow::ensure!(std::env::var("ORCA_BACKGROUND_LAUNCH").as_deref() == Ok("1"));
-        #[cfg(all(feature = "gate", target_os = "macos"))]
-        return gate::run();
-        #[cfg(not(all(feature = "gate", target_os = "macos")))]
-        anyhow::bail!("Requires macOS and gate feature");
+    #[cfg(all(feature = "gate", target_os = "macos"))]
+    if let Ok(mode) = std::env::var("GATE_MODE") {
+        anyhow::ensure!(
+            orca_ui::background_launch_enabled(),
+            "Set ORCA_BACKGROUND_LAUNCH=1"
+        );
+        gate::mark("main");
+        if mode == "seed" {
+            return gate::seed();
+        }
     }
     let cfg = parse_args();
 
@@ -339,7 +343,11 @@ fn run_headless(cfg: LaunchConfig) -> anyhow::Result<()> {
 }
 
 fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
-    let app = if orca_ui::background_launch_enabled() {
+    let background = orca_ui::background_launch_enabled();
+    let app = if background && cfg!(target_os = "macos") {
+        // Accessory policy has to precede launch: no Dock icon, menu bar or activation.
+        gpui_platform::application().with_windowing(gpui::WindowingRequest::Headless)
+    } else if background {
         gpui_platform::headless()
     } else {
         gpui_platform::application()
@@ -356,7 +364,8 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
         if cfg.seeded {
             seed_demo_state(cx);
         }
-        if orca_ui::background_launch_enabled() {
+        // Only AppKit keeps an unshown window alive.
+        if background && !cfg!(target_os = "macos") {
             cx.quit();
             return;
         }
@@ -365,13 +374,23 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
         if primitives {
             let _ = open_role_window(cx, role, |_, cx| cx.new(|_| PrimitivesGallery::new()));
         } else {
-            let _ = open_role_window(cx, role, |window, cx| {
+            #[cfg(all(feature = "gate", target_os = "macos"))]
+            let mut terminal = None;
+            let _window = open_role_window(cx, role, |window, cx| {
                 let session = spawn_local_shell_session();
                 let term_view = cx.new(|cx| TerminalView::new(session, cx));
+                #[cfg(all(feature = "gate", target_os = "macos"))]
+                {
+                    terminal = Some(term_view.clone());
+                }
                 let handle = gpui::Focusable::focus_handle(term_view.read(cx), cx);
                 window.focus(&handle, cx);
                 workbench(term_view, cx)
             });
+            #[cfg(all(feature = "gate", target_os = "macos"))]
+            if let (Ok(window), Some(terminal)) = (_window, terminal) {
+                gate::start(window, terminal, cx);
+            }
         }
     });
     Ok(())
@@ -416,16 +435,20 @@ fn register_app_actions(cx: &mut App) {
 }
 
 fn spawn_local_shell_session() -> TerminalSession {
+    spawn_shell(DEFAULT_SCROLLBACK)
+}
+
+fn spawn_shell(scrollback: usize) -> TerminalSession {
     let cwd = std::env::temp_dir();
     let req = ShellRequest {
         cwd: Some(cwd),
         ..Default::default()
     };
     let env_opts = PtyEnvOptions::default();
-    match TerminalSession::spawn_shell(&req, &env_opts, 120, 36, DEFAULT_SCROLLBACK) {
+    match TerminalSession::spawn_shell(&req, &env_opts, 120, 36, scrollback) {
         Ok(session) => session,
         Err(err) => {
-            let fallback = TerminalSession::headless(120, 36, DEFAULT_SCROLLBACK);
+            let fallback = TerminalSession::headless(120, 36, scrollback);
             fallback.feed_bytes(format!("Failed to start local shell: {err}\r\n").as_bytes());
             fallback
         }
@@ -536,17 +559,9 @@ fn workbench(
         eprintln!("Workspace catalog unavailable: {e}");
         OrcaStateDataSource::from_catalog(&Default::default())
     });
-    shell_with_source(term_view, &source, cx)
-}
-fn shell_with_source(
-    term_view: gpui::Entity<TerminalView>,
-    source: &dyn orca_workbench::WorkspaceDataSource,
-    cx: &mut App,
-) -> gpui::Entity<orca_workbench::WorkbenchShell> {
     cx.new(|cx| {
-        use orca_workbench::*;
         let shell = WorkbenchShell::new(
-            source,
+            &source,
             TabGroupLayout::single(vec![WorkbenchTab {
                 id: 1,
                 workspace_id: "local".into(),

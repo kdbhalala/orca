@@ -330,6 +330,10 @@ pub fn window_options_for_role(
         },
         is_movable: true,
         window_decorations,
+        // A hidden window only draws on request, so the inactive throttle would just skip those.
+        inactive_frame_interval: WindowOptions::default()
+            .inactive_frame_interval
+            .filter(|_| !background_launch),
         ..Default::default()
     }
 }
