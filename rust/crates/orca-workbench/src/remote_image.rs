@@ -41,6 +41,8 @@ pub(crate) async fn fetch(url: &str) -> Result<Vec<u8>, String> {
         }
         let mut client = Client::builder()
             .redirect(Policy::none())
+            // A proxy resolves names itself, which would undo the address check.
+            .no_proxy()
             .timeout(Duration::from_secs(10));
         // Pins the checked addresses so a second DNS answer cannot differ.
         if let Some(domain) = url.domain() {
