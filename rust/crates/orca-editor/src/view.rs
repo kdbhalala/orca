@@ -7,6 +7,7 @@ mod bar;
 mod find;
 mod input;
 mod layout;
+mod tabs;
 
 pub trait Storage: Send + Sync {
     fn read(&self) -> Result<Vec<u8>, String>;

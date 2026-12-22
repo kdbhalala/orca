@@ -743,8 +743,8 @@ mod code_edits {
         b.select_one(4..4);
         b.type_code(")");
         assert_eq!(b.cursors(), [(5, 5)]);
-        b.delete_ranges(Vec::from([4..5]), Some(false));
-        b.delete_ranges(Vec::from([3..4]), Some(false));
+        b.delete_ranges(std::iter::once(4..5).collect(), Some(false));
+        b.delete_ranges(std::iter::once(3..4).collect(), Some(false));
         assert_eq!(b.text().to_string(), "(ab");
         assert!(b.undo());
         assert_eq!(b.cursors(), [(5, 5)]);
