@@ -455,6 +455,12 @@ impl Render for Review {
             self.rebuild()
         }
         let t = OrcaTheme::from_app(cx);
+        let conflicts = self
+            .panel
+            .as_ref()
+            .and_then(|p| p.upgrade())
+            .map(|p| p.read(cx).source_control.conflicts.clone())
+            .unwrap_or_default();
         let width = self.width.clone();
         let view = cx.weak_entity();
         let insert = self.draft_at();
@@ -590,6 +596,29 @@ impl Render for Review {
                     })
                     .child(self.message.clone()),
             )
+            .when(!conflicts.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .px(px(8.))
+                        .child(format!("Skipped {} conflicted files", conflicts.len()))
+                        .child(
+                            div()
+                                .id("review-conflicts")
+                                .cursor_pointer()
+                                .child(control("Review conflicts", &t))
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    if let Some(panel) = v.panel.as_ref().and_then(|p| p.upgrade())
+                                    {
+                                        panel.update(cx, |p, cx| {
+                                            p.open_conflict(&conflicts[0].0, w, cx)
+                                        })
+                                    }
+                                })),
+                        ),
+                )
+            })
             .when(self.draft.is_some() && insert.is_none(), |el| {
                 el.child(self.composer(true, cx))
             })

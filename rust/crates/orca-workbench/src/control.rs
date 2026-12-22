@@ -172,6 +172,34 @@ impl RightSidebarView {
             .py(px(6.0))
             .gap(px(6.0));
 
+        if !sc.conflicts.is_empty() {
+            sections = sections.child(
+                div()
+                    .px(px(8.))
+                    .text_color(theme.git_modified())
+                    .child(format!("Conflicts ({})", sc.conflicts.len())),
+            );
+            for (path, kind) in &sc.conflicts {
+                let file = path.clone();
+                sections = sections.child(
+                    div()
+                        .id(SharedString::from(format!("conflict-{path}")))
+                        .cursor_pointer()
+                        .flex()
+                        .justify_between()
+                        .px(px(8.))
+                        .text_size(px(theme.fonts().xs2.px))
+                        .child(div().truncate().child(path.clone()))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.muted_foreground())
+                                .child(*kind),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| s.open_conflict(&file, w, cx))),
+                );
+            }
+        }
         // Staged section with leading fold arrow per STYLEGUIDE.md.
         sections = sections.child(self.render_sc_section_header(
             "rsb-sc-staged-hdr",

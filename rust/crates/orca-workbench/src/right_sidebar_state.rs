@@ -336,6 +336,7 @@ pub struct SourceControlModel {
     pub is_folder_workspace: bool,
     pub branch: BranchMetadata,
     pub entries: Vec<StatusEntry>,
+    pub conflicts: Vec<(String, &'static str)>,
     pub commit_message: String,
     pub amend: bool,
     pub staged_collapsed: bool,
@@ -346,6 +347,29 @@ pub struct SourceControlModel {
 }
 
 impl SourceControlModel {
+    pub(crate) fn set_conflicts(&mut self, rows: &[String]) {
+        self.conflicts = rows
+            .iter()
+            .filter_map(|row| {
+                let mut fields = row.splitn(11, ' ');
+                if fields.next()? != "u" {
+                    return None;
+                }
+                let kind = match fields.next()? {
+                    "UU" => "both modified",
+                    "AA" => "both added",
+                    "DU" => "deleted by us",
+                    "UD" => "deleted by them",
+                    "AU" => "added by us",
+                    "UA" => "added by them",
+                    "DD" => "both deleted",
+                    _ => return None,
+                };
+                Some((fields.nth(8)?.to_owned(), kind))
+            })
+            .collect()
+    }
+
     #[must_use]
     pub fn staged(&self) -> Vec<&StatusEntry> {
         self.entries
@@ -376,6 +400,7 @@ impl SourceControlModel {
             self.repo_root = None;
             self.branch = BranchMetadata::default();
             self.entries.clear();
+            self.conflicts.clear();
             self.error = None;
             self.status_note = Some("Git is disabled for folder workspaces.".into());
         } else {
@@ -392,6 +417,7 @@ impl SourceControlModel {
         match runner.discover(root).await {
             Ok(Some(_)) => match runner.status(root, false, 1_000, Tier::Status).await {
                 Ok(parsed) => {
+                    self.set_conflicts(&parsed.unmerged_lines);
                     self.branch = parsed.branch;
                     self.entries = parsed.entries;
                     self.status_note = None;
@@ -461,6 +487,7 @@ impl SourceControlModel {
     #[must_use]
     pub fn demo() -> Self {
         Self {
+            conflicts: Vec::new(),
             repo_root: Some(PathBuf::from("/demo/orca/rust-t74b-workbench")),
             is_folder_workspace: false,
             branch: BranchMetadata {

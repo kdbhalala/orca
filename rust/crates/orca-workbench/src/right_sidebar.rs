@@ -63,6 +63,12 @@ pub struct RightSidebarView {
 }
 
 impl RightSidebarView {
+    pub(crate) fn open_conflict(&self, path: &str, w: &mut Window, cx: &mut gpui::App) {
+        if let (Some(open), Some(root)) = (&self.on_open_file, &self.explorer.root) {
+            open(root.join(path), w, cx)
+        }
+    }
+
     #[must_use]
     pub fn new(is_folder_workspace: bool) -> Self {
         let mut sc = SourceControlModel::default();

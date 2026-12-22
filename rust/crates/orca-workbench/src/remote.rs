@@ -484,6 +484,7 @@ fn apply_to_panel(
                 r.source_control.commit_message.clear();
                 r.source_control.amend = false;
             }
+            r.source_control.set_conflicts(&status.unmerged_lines);
             r.source_control.entries = status.entries;
             r.source_control.branch = status.branch;
         }
