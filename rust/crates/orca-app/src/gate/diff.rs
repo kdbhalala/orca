@@ -1,4 +1,7 @@
 use super::*;
+use gpui::{
+    AnyWindowHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+};
 impl Gate {
     pub(super) async fn diff(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         let root = std::env::current_dir()?.display().to_string();
@@ -54,6 +57,29 @@ impl Gate {
                     self.frame(cx)?;
                     self.shot(&format!("diff-{mode}-{theme}"), cx)?;
                 }
+                for mode in ["wrap", "hscroll"] {
+                    view.update(cx, |v, cx| v.fixture_mode(mode, cx));
+                    self.frame(cx)?;
+                    self.shot(&format!("diff-{mode}-{theme}"), cx)?;
+                }
+                // Real pointer and key events, so hit testing and copy are compared too.
+                for (mode, from, to) in [
+                    ("unified", (470., 153.), (540., 189.)),
+                    ("split", (767., 153.), (825., 189.)),
+                ] {
+                    view.update(cx, |v, cx| v.fixture_mode(mode, cx));
+                    self.frame(cx)?;
+                    self.pointer(from, Some(to), cx)?;
+                    self.frame(cx)?;
+                    self.shot(&format!("diff-select-{mode}-{theme}"), cx)?;
+                    println!("copied {mode} {}", self.copied(&view, cx)?);
+                }
+                view.update(cx, |v, cx| v.fixture_mode("unified", cx));
+                self.frame(cx)?;
+                self.pointer((500., 171.), None, cx)?;
+                self.frame(cx)?;
+                self.shot(&format!("diff-hover-{theme}"), cx)?;
+                self.pointer((5., 5.), None, cx)?;
             }
         } else {
             let mut samples = Frames::default();
@@ -87,6 +113,66 @@ impl Gate {
             );
         }
         Ok(())
+    }
+}
+
+impl Gate {
+    /// Moves the pointer, or drags to `to` with the left button.
+    fn pointer(
+        &self,
+        from: (f32, f32),
+        to: Option<(f32, f32)>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        let at = |(x, y): (f32, f32)| gpui::point(gpui::px(x), gpui::px(y));
+        let moved = |position, pressed_button| {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button,
+                modifiers: Default::default(),
+            })
+        };
+        AnyWindowHandle::from(self.window).update(cx, |_, window, cx| {
+            window.dispatch_event(moved(at(from), None), cx);
+            let Some(to) = to else { return };
+            let button = MouseButton::Left;
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position: at(from),
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(moved(at(to), Some(button)), cx);
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: at(to),
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })?;
+        Ok(())
+    }
+
+    fn copied(&self, view: &Entity<Review>, cx: &mut AsyncApp) -> anyhow::Result<String> {
+        let key = if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        };
+        let key = gpui::Keystroke::parse(key)?;
+        AnyWindowHandle::from(self.window).update(cx, |_, window, cx| {
+            window.dispatch_keystroke(key, cx);
+        })?;
+        let text = cx.read_entity(view, |v, cx| v.doc_text(cx));
+        let copied = text.split_once("[copied:").and_then(|(_, t)| t.split_once(']'));
+        Ok(copied.map_or_else(String::new, |(t, _)| t.replace('\n', "\\n")))
     }
 }
 

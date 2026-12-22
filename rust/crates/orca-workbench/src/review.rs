@@ -706,6 +706,8 @@ impl Review {
     pub fn fixture_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         self.side = mode == "split";
         self.pending = (mode == "discard").then_some((0, 0));
+        self.wrap = mode == "wrap";
+        self.horizontal = if mode == "hscroll" { 240. } else { 0. };
         if mode == "comment" {
             self.open_comment(0, 2, "Should we retry on timeout?".into(), None, cx);
         } else {
