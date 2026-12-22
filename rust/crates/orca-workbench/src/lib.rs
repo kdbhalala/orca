@@ -33,6 +33,7 @@ pub use tab_groups::{
 };
 pub use workbench::WorkbenchShell;
 
+pub mod catalog;
 pub mod palette;
 pub mod right_sidebar;
 pub mod right_sidebar_state;

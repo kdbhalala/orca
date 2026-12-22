@@ -83,6 +83,7 @@ pub struct Dialog {
     description: Option<SharedString>,
     surface: DialogSurface,
     primary_label: Option<SharedString>,
+    custom_footer: Option<AnyElement>,
     cancel_label: SharedString,
     destructive_action: bool,
     width: f32,
@@ -97,6 +98,7 @@ impl Dialog {
             description: None,
             surface: DialogSurface::Default,
             primary_label: None,
+            custom_footer: None,
             cancel_label: "Cancel".into(),
             destructive_action: false,
             width: 380.0,
@@ -116,6 +118,11 @@ impl Dialog {
         self
     }
 
+    #[must_use]
+    pub fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.custom_footer = Some(footer.into_any_element());
+        self
+    }
     #[must_use]
     pub fn primary_action(mut self, label: impl Into<SharedString>) -> Self {
         self.primary_label = Some(label.into());
@@ -182,9 +189,10 @@ impl Dialog {
                 .text_color(title_fg)
                 .child(self.title),
         );
-        title_row = title_row
-            .child(title_left)
-            .child(icon_sm(LucideIcon::X, muted_fg));
+        title_row = title_row.child(title_left);
+        if self.custom_footer.is_none() {
+            title_row = title_row.child(icon_sm(LucideIcon::X, muted_fg));
+        }
         header = header.child(title_row);
         if let Some(desc) = self.description {
             header = header.child(
@@ -196,6 +204,9 @@ impl Dialog {
         }
         card = card.child(header).children(self.body);
 
+        if let Some(footer) = self.custom_footer {
+            return card.child(footer).into_any_element();
+        }
         // Per STYLEGUIDE.md: Cancel stays quiet (ghost, no color, no shortcut chip).
         let mut footer = div()
             .flex()

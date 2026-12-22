@@ -524,7 +524,10 @@ fn workbench(
     cx.new(|cx| {
         use orca_workbench::*;
         let shell = WorkbenchShell::new(
-            &OrcaStateDataSource::from_catalog(&Default::default()),
+            &catalog::load().unwrap_or_else(|e| {
+                eprintln!("Workspace catalog unavailable: {e}");
+                OrcaStateDataSource::from_catalog(&Default::default())
+            }),
             TabGroupLayout::single(vec![WorkbenchTab {
                 id: 1,
                 workspace_id: "local".into(),

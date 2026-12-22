@@ -5987,6 +5987,8 @@ dependencies = [
  "orca-theme",
  "orca-ui",
  "serde_json",
+ "sysinfo",
+ "tempfile",
  "tokio",
 ]
 

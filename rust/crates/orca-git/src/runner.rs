@@ -157,11 +157,15 @@ impl GitRunner {
         {
             return Err(GitError::Cancelled);
         }
+        let mut config = cmd.config.clone();
+        if !cmd.write {
+            config.push(("core.fsmonitor".into(), "false".into()));
+        }
         let mut env = build_env(
             &self.inherited,
             &EnvOptions {
                 optional_locks_disabled: !cmd.write,
-                config: cmd.config.clone(),
+                config,
                 offline: cmd.offline,
             },
         );

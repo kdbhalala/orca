@@ -1,30 +1,68 @@
 use crate::*;
 use gpui::{
     AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    StatefulInteractiveElement as _, Styled as _, div, px,
 };
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
     pattern::{CaseMatching, Normalization, Pattern},
 };
-use orca_ui::OrcaTheme;
+use orca_ui::{
+    OrcaTheme,
+    icons::{LucideIcon, icon_sm},
+    primitives::{Badge, Button, ButtonVariant, Dialog as Surface, Input, ShortcutKeyCombo},
+};
 
 pub fn rank(query: &str, items: &[WorkspaceRecord]) -> Vec<usize> {
+    rank_projects(query, items, &[])
+}
+fn project<'a>(item: &'a WorkspaceRecord, projects: &'a [ProjectRecord]) -> &'a str {
+    projects
+        .iter()
+        .find(|p| p.id == item.project_id && p.host_id == item.host_id)
+        .map_or(item.project_id.as_ref(), |p| p.name.as_ref())
+}
+fn rank_projects(query: &str, items: &[WorkspaceRecord], projects: &[ProjectRecord]) -> Vec<usize> {
+    if query.trim().is_empty() {
+        return items
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !w.archived)
+            .map(|(i, _)| i)
+            .take(12)
+            .collect();
+    }
     let mut matcher = Matcher::new(Config::DEFAULT);
     let mut buf = Vec::new();
     let q = query.trim().to_lowercase();
+    let simple = q.bytes().all(|c| c.is_ascii_alphanumeric());
     let pattern = Pattern::parse(&q, CaseMatching::Ignore, Normalization::Smart);
     let mut hits = Vec::new();
     for (i, item) in items.iter().enumerate().filter(|(_, w)| !w.archived) {
-        if let Some(score) = pattern.score(Utf32Str::new(&item.name, &mut buf), &mut matcher) {
-            let prefix = item
-                .name
+        let best = [4, 3, 2, 1].into_iter().find_map(|weight| {
+            let field = match weight {
+                4 => item.name.as_ref(),
+                3 => item.branch.as_deref()?,
+                2 => project(item, projects),
+                _ => item.path.as_deref()?,
+            };
+            if simple && field.is_ascii() {
+                let mut bytes = field.bytes();
+                if !q
+                    .bytes()
+                    .all(|q| bytes.any(|c| c.to_ascii_lowercase() == q))
+                {
+                    return None;
+                }
+            }
+            let score = pattern.score(Utf32Str::new(field, &mut buf), &mut matcher)?;
+            let prefix = field
                 .get(..q.len())
                 .is_some_and(|s| s.eq_ignore_ascii_case(&q));
-            hits.push((
-                std::cmp::Reverse((prefix && item.name.len() == q.len(), prefix, score)),
-                i,
-            ));
+            Some((prefix && field.len() == q.len(), prefix, weight, score))
+        });
+        if let Some(score) = best {
+            hits.push((std::cmp::Reverse(score), i));
         }
     }
     if hits.len() > 12 {
@@ -40,11 +78,18 @@ pub struct Dialog {
     pub create: bool,
     pub query: String,
     selected: usize,
-    host: usize,
+    git: bool,
+    field: usize,
+    base: String,
+    name: String,
+    busy: bool,
     error: String,
 }
 impl WorkbenchShell {
     pub fn open_dialog(&mut self, create: bool, cx: &mut Context<Self>) {
+        if self.dialog.as_ref().is_some_and(|d| d.busy) {
+            return;
+        }
         self.dialog = Some(Dialog {
             create,
             ..Default::default()
@@ -62,7 +107,7 @@ impl WorkbenchShell {
             && if cfg!(target_os = "macos") {
                 k.modifiers.platform
             } else {
-                k.modifiers.control
+                k.modifiers.control && k.modifiers.shift
             }
         {
             self.open_dialog(false, cx);
@@ -73,18 +118,45 @@ impl WorkbenchShell {
             return;
         };
         cx.stop_propagation();
+        if d.busy {
+            return;
+        }
+        let input = match d.field {
+            1 => &mut d.base,
+            2 => &mut d.name,
+            _ => &mut d.query,
+        };
         match k.key.as_str() {
+            "tab" if d.git => d.field = (d.field + 1) % 3,
             "escape" => self.dialog = None,
-            "down" => d.selected = (d.selected + 1).min(11),
+            "down" if !d.create => {
+                let tree = &self.sidebar_model.read(cx).tree;
+                let len = rank_projects(&d.query, &tree.workspaces, &tree.projects).len();
+                d.selected = (d.selected + 1).min(len.saturating_sub(1));
+            }
+            "v" if if cfg!(target_os = "macos") {
+                k.modifiers.platform
+            } else {
+                k.modifiers.control
+            } =>
+            {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    input.push_str(text.trim_end_matches(['\r', '\n']));
+                    d.selected = 0;
+                }
+            }
             "up" => d.selected = d.selected.saturating_sub(1),
             "enter" => self.submit(w, cx),
             "backspace" => {
-                d.query.pop();
+                input.pop();
                 d.selected = 0;
             }
             _ => {
-                if let Some(c) = &k.key_char {
-                    d.query.push_str(c);
+                if let Some(c) = k.key_char.as_ref().or_else(|| {
+                    (k.key.chars().count() == 1 && !k.modifiers.platform && !k.modifiers.control)
+                        .then_some(&k.key)
+                }) {
+                    input.push_str(c);
                     d.selected = 0;
                 }
             }
@@ -97,124 +169,78 @@ impl WorkbenchShell {
         };
         let model = self.sidebar_model.read(cx);
         let id = if d.create {
-            let (host, path) = if d.host == 0 {
-                ("local", d.query.trim())
-            } else {
-                let Some((host, path)) = d.query.trim().split_once(':') else {
-                    d.error = "Specify a host and path".into();
-                    return;
-                };
-                if host.is_empty() {
-                    d.error = "Missing host".into();
-                    return;
-                }
-                (host, path)
-            };
-            let host_key = if d.host == 0 {
-                "local".to_string()
-            } else {
-                format!("{}:{host}", ["local", "ssh", "wsl"][d.host])
-            };
-            let kind = [HostKind::Local, HostKind::Ssh, HostKind::Wsl][d.host];
-            if path.is_empty()
-                || (d.host == 0
-                    && (!std::path::Path::new(path).is_absolute()
-                        || !std::path::Path::new(path).is_dir()))
-            {
-                d.error = "Enter an existing absolute folder path".into();
+            if d.busy {
                 return;
             }
-            let id = format!("{host_key}::{path}");
-            let git = d.host == 0 && std::path::Path::new(path).join(".git").exists();
-            let name = path
-                .trim_end_matches(['/', '\\'])
-                .rsplit(['/', '\\'])
-                .next()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(path);
-            let folder = orca_core::models::workspace::FolderWorkspace {
-                id: id.clone(),
-                name: name.into(),
-                folder_path: path.into(),
-                project_group_id: host.into(),
-                project_id: None,
-                connection_id: (d.host != 0).then(|| Some(host.into())),
-                execution_host_id: None,
-                is_archived: false,
-                is_unread: false,
-                is_pinned: false,
-                extra: Default::default(),
-            };
-            let created = if git {
-                self.registry.create_worktree(
-                    &id,
-                    serde_json::json!({"name":name,"path":path}),
-                    None,
-                )
-            } else {
-                self.registry.create_folder_workspace(folder)
-            };
-            if created.is_err() {
-                d.error = "Workspace already exists".into();
-                return;
-            }
-            let host = host_key.as_str();
-            let id = SharedString::from(id);
-            let record = WorkspaceRecord {
-                id: id.clone(),
-                host_id: host.to_owned().into(),
-                host_kind: kind,
-                project_id: host.to_owned().into(),
-                name: name.to_owned().into(),
-                path: Some(path.to_owned().into()),
-                kind: if git {
-                    WorkspaceEntryKind::GitWorktree
-                } else {
-                    WorkspaceEntryKind::Folder
-                },
-                branch: None,
-                git_summary: None,
-                unread_count: 0,
-                pinned: false,
-                archived: false,
-                agent_status: Default::default(),
-            };
-            self.sidebar_model.update(cx, |m, cx| {
-                if !m.tree.hosts.iter().any(|h| h.id == host) {
-                    m.tree.hosts.push(HostRecord {
-                        id: host.to_owned().into(),
-                        kind,
-                        name: host.to_owned().into(),
-                        connected: kind == HostKind::Local,
-                    });
-                }
-                if !m.tree.projects.iter().any(|p| p.id == host) {
-                    m.tree.projects.push(ProjectRecord {
-                        id: host.to_owned().into(),
-                        host_id: host.to_owned().into(),
-                        name: "Workspaces".into(),
-                        collapsed: false,
-                    });
-                }
-                m.tree.workspaces.push(record.clone());
-                m.row_states.insert(
-                    id.clone(),
-                    cx.new(|_| WorkspaceRowState {
-                        record,
-                        selected: false,
-                        tick_count: 0,
-                    }),
-                );
-                m.flat_rows.update(cx, |rows, cx| {
-                    *rows = m.tree.flatten();
-                    cx.notify();
-                });
-                cx.notify();
+            d.busy = true;
+            let (path, base, name, git) = (d.query.clone(), d.base.clone(), d.name.clone(), d.git);
+            let root = self.catalog_path.clone();
+            let job = cx.background_spawn(async move {
+                catalog::create(&root?, &path, git.then_some((base.as_str(), name.as_str())))
             });
-            id
+            cx.spawn_in(w, async move |weak, cx| {
+                let result = job.await;
+                let _ = cx.update(|w, cx| {
+                    let _ = weak.update(cx, |shell, cx| {
+                        cx.notify();
+                        let record = match result {
+                            Ok(r) => r,
+                            Err(e) => {
+                                if let Some(d) = shell.dialog.as_mut() {
+                                    d.busy = false;
+                                    d.error = e;
+                                }
+                                return;
+                            }
+                        };
+                        let id = record.id.clone();
+                        let host = "local";
+                        let kind = HostKind::Local;
+                        shell.sidebar_model.update(cx, |m, cx| {
+                            if !m.tree.hosts.iter().any(|h| h.id == host) {
+                                m.tree.hosts.push(HostRecord {
+                                    id: host.to_owned().into(),
+                                    kind,
+                                    name: host.to_owned().into(),
+                                    connected: kind == HostKind::Local,
+                                });
+                            }
+                            if !m.tree.projects.iter().any(|p| p.id == record.project_id) {
+                                m.tree.projects.push(ProjectRecord {
+                                    id: record.project_id.clone(),
+                                    host_id: host.to_owned().into(),
+                                    name: record.project_id.clone(),
+                                    collapsed: false,
+                                });
+                            }
+                            m.tree.workspaces.push(record.clone());
+                            m.row_states.insert(
+                                id.clone(),
+                                cx.new(|_| WorkspaceRowState {
+                                    record,
+                                    selected: false,
+                                    tick_count: 0,
+                                }),
+                            );
+                            m.flat_rows.update(cx, |rows, cx| {
+                                *rows = m.tree.flatten();
+                                cx.notify();
+                            });
+                            cx.notify();
+                        });
+
+                        (shell.select)(id, w, cx);
+                        shell.dialog = None;
+                    });
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
         } else {
             let items = &model.tree.workspaces;
-            let Some(&i) = rank(&d.query, items).get(d.selected) else {
+            let Some(&i) = rank_projects(&d.query, items, &model.tree.projects).get(d.selected)
+            else {
                 return;
             };
             items[i].id.clone()
@@ -225,79 +251,181 @@ impl WorkbenchShell {
     }
     pub(crate) fn overlay(&self, t: &OrcaTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let d = self.dialog.as_ref()?;
-        let mut panel = div()
+        let cancel = div()
+            .id("cancel-workspace")
+            .child(
+                Button::new("cancel-btn", "Cancel")
+                    .variant(ButtonVariant::Ghost)
+                    .build(t),
+            )
+            .on_click(cx.listener(|s, _, _, cx| {
+                if !s.dialog.as_ref().is_some_and(|d| d.busy) {
+                    s.dialog = None;
+                    cx.notify()
+                }
+            }));
+        let mut footer = div()
             .flex()
-            .flex_col()
-            .w(px(470.))
-            .gap(px(8.))
-            .p(px(16.))
-            .bg(t.background())
-            .border_1()
-            .border_color(t.sidebar_border())
-            .rounded(px(t.radii().shell_card))
-            .child(if d.create {
-                "New workspace"
-            } else {
-                "Jump to workspace"
-            });
+            .justify_end()
+            .items_center()
+            .gap_2()
+            .child(cancel);
+        let mut panel = Surface::new(if d.create {
+            "New workspace"
+        } else {
+            "Jump to workspace"
+        })
+        .width(580.);
         if d.create {
-            let mut hosts = div().flex().gap(px(12.));
-            for (i, name) in ["Local", "SSH", "WSL"].into_iter().enumerate() {
-                hosts = hosts.child(
+            let mut modes = div().flex().gap_2();
+            for (git, label) in [(false, "Folder"), (true, "Git worktree")] {
+                modes = modes.child(
                     div()
-                        .id(("host", i))
-                        .cursor_pointer()
-                        .text_color(if d.host == i {
-                            t.foreground()
-                        } else {
-                            t.muted_foreground()
-                        })
-                        .child(name)
+                        .id(("mode", git as usize))
+                        .child(
+                            Button::new(label, label)
+                                .selected(git == d.git)
+                                .variant(ButtonVariant::Outline)
+                                .build(t),
+                        )
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if let Some(d) = s.dialog.as_mut() {
-                                d.host = i;
-                                cx.notify();
+                                d.git = git;
+                                d.field = 0;
+                                d.error.clear();
+                                cx.notify()
                             }
                         })),
                 );
             }
-            panel = panel.child(hosts);
-        }
-        panel = panel.child(
-            div()
-                .p(px(8.))
-                .bg(t.shell_frame())
-                .child(if d.query.is_empty() {
-                    if d.create {
-                        [
-                            "Folder or worktree path",
-                            "SSH connection ID:/path",
-                            "WSL distribution:/path",
-                        ][d.host]
-                            .to_string()
+            panel = panel.child(modes).child(
+                div()
+                    .text_color(t.muted_foreground())
+                    .text_size(px(t.styleguide.subtext_font_px))
+                    .child("Local only. SSH and WSL connections are unavailable in this build."),
+            );
+            for (i, (label, value)) in [
+                (
+                    if d.git {
+                        "Repository path"
                     } else {
-                        "Search workspaces".to_string()
-                    }
-                } else {
-                    d.query.clone()
-                }),
-        );
-        if d.create {
-            panel = panel.child(d.error.clone()).child(
+                        "Folder path"
+                    },
+                    &d.query,
+                ),
+                ("Base branch", &d.base),
+                ("Workspace name", &d.name),
+            ]
+            .into_iter()
+            .enumerate()
+            .take(if d.git { 3 } else { 1 })
+            {
+                panel = panel.child(
+                    div()
+                        .id(("field", i))
+                        .border_1()
+                        .rounded_md()
+                        .border_color(if i == d.field {
+                            t.primary()
+                        } else {
+                            t.input_border()
+                        })
+                        .child(Input::new(label).value(value.clone()).build(t))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(d) = s.dialog.as_mut() {
+                                d.field = i;
+                                cx.notify()
+                            }
+                        })),
+                );
+            }
+            if !d.error.is_empty() {
+                panel = panel.child(d.error.clone());
+            }
+            footer = footer.child(
                 div()
                     .id("create")
-                    .cursor_pointer()
-                    .child("Add workspace")
+                    .child(
+                        Button::new(
+                            "submit",
+                            if d.busy {
+                                "Saving…"
+                            } else if d.git {
+                                "Create worktree"
+                            } else {
+                                "Add folder"
+                            },
+                        )
+                        .disabled(d.busy)
+                        .trailing(ShortcutKeyCombo::new(["Enter"]).build(t))
+                        .build(t),
+                    )
                     .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx))),
             );
         } else {
-            let items = &self.sidebar_model.read(cx).tree.workspaces;
-            for (n, i) in rank(&d.query, items).into_iter().enumerate() {
+            panel = panel.child(
+                Input::new("Search workspaces")
+                    .value(d.query.clone())
+                    .build(t),
+            );
+            let tree = &self.sidebar_model.read(cx).tree;
+            let items = &tree.workspaces;
+            let results = rank_projects(&d.query, items, &tree.projects);
+            if results.is_empty() {
+                panel = panel.child("No matching workspaces");
+            }
+            let pattern =
+                Pattern::parse(d.query.trim(), CaseMatching::Ignore, Normalization::Smart);
+            let mut matcher = Matcher::new(Config::DEFAULT);
+            for (n, i) in results.into_iter().enumerate() {
+                let mut info = format!(
+                    "{} · {}",
+                    project(&items[i], &tree.projects),
+                    items[i].branch.as_deref().unwrap_or("Folder")
+                );
+                if !d.query.is_empty()
+                    && let Some(path) = items[i].path.as_deref()
+                    && pattern
+                        .score(Utf32Str::new(&info, &mut Vec::new()), &mut matcher)
+                        .is_none()
+                    && pattern
+                        .score(Utf32Str::new(path, &mut Vec::new()), &mut matcher)
+                        .is_some()
+                {
+                    info = format!("{info} · {path}");
+                }
                 let mut row = div()
                     .id(("match", i))
                     .cursor_pointer()
                     .p(px(6.))
-                    .child(items[i].name.clone());
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(t.styleguide.sidebar_row_font_px))
+                    .child(icon_sm(
+                        if items[i].kind.is_folder() {
+                            LucideIcon::Folder
+                        } else {
+                            LucideIcon::GitBranch
+                        },
+                        t.muted_foreground(),
+                    ))
+                    .child(highlight(&items[i].name, &pattern, &mut matcher, t))
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .text_color(t.muted_foreground())
+                            .truncate()
+                            .child(highlight(&info, &pattern, &mut matcher, t)),
+                    )
+                    .child(Badge::new(items[i].host_id.clone()).build(t))
+                    .child(match items[i].agent_status {
+                        AgentStatus::Idle => "Idle",
+                        AgentStatus::Working { .. } => "Working",
+                        AgentStatus::Failed => "Failed",
+                        AgentStatus::NeedsAttention => "Attention",
+                    });
                 if n == d.selected {
                     row = row.bg(t.tab_active());
                 }
@@ -318,8 +446,31 @@ impl WorkbenchShell {
                 .justify_center()
                 .items_start()
                 .pt(px(80.))
-                .child(panel)
+                .child(panel.footer(footer).build(t))
                 .into_any_element(),
         )
     }
+}
+
+fn highlight(
+    text: &str,
+    pattern: &Pattern,
+    matcher: &mut Matcher,
+    t: &OrcaTheme,
+) -> gpui::StyledText {
+    let mut indices = Vec::new();
+    pattern.indices(Utf32Str::new(text, &mut Vec::new()), matcher, &mut indices);
+    indices.sort_unstable();
+    indices.dedup();
+    let style = gpui::HighlightStyle {
+        color: Some(t.primary_foreground()),
+        background_color: Some(t.primary()),
+        ..Default::default()
+    };
+    let ranges = text
+        .char_indices()
+        .enumerate()
+        .filter(|(i, _)| indices.binary_search(&(*i as u32)).is_ok())
+        .map(|(_, (start, c))| (start..start + c.len_utf8(), style));
+    gpui::StyledText::new(text.to_owned()).with_highlights(ranges)
 }

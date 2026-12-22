@@ -60,12 +60,15 @@ fn render_one(scheme: ThemeScheme, out_path: &PathBuf) -> gpui::Result<()> {
             shell.update(cx, |sh, cx| {
                 sh.right.update(cx, |r, _| {
                     *r = orca_workbench::right_sidebar::RightSidebarView::demo(
-                        Default::default(),
+                        orca_workbench::right_sidebar_state::RightSidebarTab::SourceControl,
                         false,
                     )
                 });
                 if out_path.ends_with("jump.png") {
                     sh.open_dialog(false, cx);
+                    if let Some(d) = sh.dialog.as_mut() {
+                        d.query = "rust".into();
+                    }
                 }
                 if out_path.ends_with("new.png") {
                     sh.open_dialog(true, cx);

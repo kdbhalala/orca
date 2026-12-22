@@ -331,18 +331,23 @@ async fn watcher_deduplicates_roots_and_delivers_filtered_events() {
     let visible = ws.path().join("hello.rs");
     fs::write(&visible, "fn main() {}").expect("write visible");
 
-    let ev1 = tokio::time::timeout(Duration::from_secs(5), sub1.recv())
-        .await
-        .expect("timeout sub1")
-        .expect("stream open");
-    let ev2 = tokio::time::timeout(Duration::from_secs(5), sub2.recv())
-        .await
-        .expect("timeout sub2")
-        .expect("stream open");
-
-    assert!(ev1.iter().any(|e| e.absolute_path.ends_with("hello.rs")));
-    assert!(!ev1.iter().any(|e| e.absolute_path.contains("node_modules")));
-    assert!(ev2.iter().any(|e| e.absolute_path.ends_with("hello.rs")));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for subscriber in [&mut sub1, &mut sub2] {
+            loop {
+                let batch = subscriber.recv().await.expect("stream open");
+                assert!(
+                    !batch
+                        .iter()
+                        .any(|e| e.absolute_path.contains("node_modules"))
+                );
+                if batch.iter().any(|e| e.absolute_path.ends_with("hello.rs")) {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("both subscribers receive hello.rs");
 
     sub1.close();
     assert_eq!(mgr.active_root_count(), 1);
