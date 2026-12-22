@@ -236,6 +236,9 @@ impl Diff {
                 changed.extend_from_slice(data)
             }
         }
+        if changed.is_empty() && !current.is_empty() {
+            return None;
+        }
         let rest = current.get(start..)?.strip_prefix(changed.as_slice())?;
         Some([&current[..start], original.as_slice(), rest].concat())
     }
@@ -243,6 +246,14 @@ impl Diff {
 #[cfg(test)]
 mod discard_tests {
     use super::*;
+    #[test]
+    fn deletion_requires_empty_destination() {
+        let mut parser = Parser::new(Limits::default());
+        parser.feed(b"diff --git a/x b/x\n--- a/x\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n");
+        let diff = parser.finish();
+        assert!(diff.discard_bytes(0, 0, b"x", b"x").is_none());
+        assert_eq!(diff.discard_bytes(0, 0, b"", b"").unwrap(), b"old\n");
+    }
     #[test]
     fn isolated_crlf_and_unterminated_hunks() {
         let mut parser = Parser::new(Limits::default());

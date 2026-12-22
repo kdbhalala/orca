@@ -464,19 +464,21 @@ impl Render for Editor {
                             )
                             .into_any_element()
                     }
-                    "Next" | "Close" => orca_ui::primitives::Button::icon(
+                    "Previous" | "Next" | "Close" => orca_ui::primitives::Button::icon(
                         format!("find-{label}"),
-                        if label == "Next" {
+                        if label == "Previous" {
+                            orca_ui::LucideIcon::ChevronUp
+                        } else if label == "Next" {
                             orca_ui::LucideIcon::ChevronDown
                         } else {
                             orca_ui::LucideIcon::X
                         },
                     )
                     .build(&theme),
-                    "Regex" | "Case" | "Previous" | "Replace all" => {
+                    "Regex" | "Case" | "Replace all" => {
                         orca_ui::primitives::Button::new(format!("find-{label}"), label)
                             .size(orca_ui::primitives::ButtonSize::Xs)
-                            .variant(orca_ui::primitives::ButtonVariant::Ghost)
+                            .variant(orca_ui::primitives::ButtonVariant::GhostInset)
                             .selected(
                                 (label == "Regex" && self.regex) || (label == "Case" && self.case),
                             )
@@ -546,9 +548,9 @@ impl Render for Editor {
                 .child(button("Find"))
                 .child(button("Replace"))
                 .child(count)
-                .child(button("Previous"))
                 .child(button("Regex"))
                 .child(button("Case"))
+                .child(button("Previous"))
                 .child(button("Next"))
                 .child(button("Replace all"))
                 .child(button("Close"))

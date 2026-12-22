@@ -5647,16 +5647,21 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 name = "orca-app"
 version = "0.1.0"
 dependencies = [
+ "alacritty_terminal",
  "anyhow",
+ "futures",
  "gpui",
  "gpui_platform",
  "mimalloc",
+ "objc2 0.6.5",
+ "orca-editor",
  "orca-keymap",
  "orca-pty",
  "orca-terminal-view",
  "orca-theme",
  "orca-ui",
  "orca-workbench",
+ "raw-window-handle",
 ]
 
 [[package]]

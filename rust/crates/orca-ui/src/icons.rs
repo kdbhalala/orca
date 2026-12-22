@@ -8,6 +8,7 @@ use gpui::{AssetSource, Hsla, Pixels, Result, SharedString, Styled as _, Svg, px
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LucideIcon {
     ChevronDown,
+    ChevronUp,
     ChevronRight,
     Plus,
     X,
@@ -55,6 +56,7 @@ impl LucideIcon {
     pub const fn path(self) -> &'static str {
         match self {
             Self::ChevronDown => "icons/chevron-down.svg",
+            Self::ChevronUp => "icons/chevron-up.svg",
             Self::ChevronRight => "icons/chevron-right.svg",
             Self::Plus => "icons/plus.svg",
             Self::X => "icons/x.svg",
@@ -102,6 +104,7 @@ impl LucideIcon {
     pub const fn svg_bytes(self) -> &'static [u8] {
         match self {
             Self::ChevronDown => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#,
+            Self::ChevronUp => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>"#,
             Self::ChevronRight => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>"#,
             Self::Plus => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"#,
             Self::X => br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"#,
@@ -147,6 +150,7 @@ impl LucideIcon {
 
     pub const ALL: &'static [Self] = &[
         Self::ChevronDown,
+        Self::ChevronUp,
         Self::ChevronRight,
         Self::Plus,
         Self::X,

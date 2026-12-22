@@ -25,6 +25,7 @@ impl Target {
             } else {
                 Path::new(&self.root).join(path)
             },
+            root: Some(self.root.clone().into()),
             host: self.host.clone(),
         }
     }
@@ -259,6 +260,43 @@ mod tests {
     use super::Target;
     use serde_json::json;
     use std::{fs, process::Command};
+    #[cfg(unix)]
+    #[test]
+    fn discard_rejects_redirected_parent() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("work");
+        fs::create_dir(&root).unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("sub/doc"), "old").unwrap();
+        assert!(
+            Command::new("git")
+                .args(["add", "sub/doc"])
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::rename(root.join("sub"), d.path().join("work2")).unwrap();
+        let outside = d.path().join("work2/doc");
+        fs::write(&outside, "external").unwrap();
+        std::os::unix::fs::symlink(d.path().join("work2"), root.join("sub")).unwrap();
+        let target = Target {
+            root: root.display().to_string(),
+            paths: vec![("sub/doc".into(), false)],
+            ..Default::default()
+        };
+        let docs = target.load().unwrap();
+        assert!(target.change(&docs[0], 0, true).is_err());
+        assert_eq!(fs::read(outside).unwrap(), b"external");
+    }
     #[test]
     fn discard_rejects_external_edits_and_keeps_other_hunks() {
         let dir = tempfile::tempdir().unwrap();
