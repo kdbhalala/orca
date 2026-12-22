@@ -214,16 +214,26 @@ async fn panel(client: &SshClient, cd: &str, request: Request, git: bool) -> Res
         ),
     )
     .await?;
+    let operation = run(
+        client,
+        &format!("{cd} {}", orca_git::source_control::operation::PROBE),
+    )
+    .await?;
     Ok(Event::Git(
         Box::new(orca_git::parse::status::parse_status(&output)),
         committed,
+        orca_git::source_control::Operation::parse(&String::from_utf8_lossy(&operation)),
     ))
 }
 
 enum Event {
     Output(Vec<u8>),
     Files(String, Vec<ExplorerRow>),
-    Git(Box<orca_git::parse::status::StatusParser>, bool),
+    Git(
+        Box<orca_git::parse::status::StatusParser>,
+        bool,
+        Option<orca_git::source_control::Operation>,
+    ),
     Error(String),
 }
 async fn files(client: &SshClient, path: &str) -> Result<Vec<ExplorerRow>, String> {
@@ -477,7 +487,8 @@ fn apply_to_panel(
             r.explorer.error = None;
             r.explorer.flat_rows = rows;
         }
-        Event::Git(status, committed) => {
+        Event::Git(status, committed, operation) => {
+            r.source_control.operation = operation;
             r.source_control.busy = false;
             r.source_control.error = None;
             if committed {

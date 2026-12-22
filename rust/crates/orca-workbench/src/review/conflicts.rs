@@ -8,7 +8,7 @@ use orca_ssh::exec_wrap::quote_posix_shell as quote;
 use std::path::Path;
 
 impl Target {
-    fn git(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+    pub(super) fn git(&self, args: &[&str]) -> Result<Vec<u8>, String> {
         let rt = catalog::runtime()?;
         if self.host.is_some() {
             let args = args
@@ -110,9 +110,9 @@ impl Target {
 }
 
 impl WorkbenchShell {
-    fn conflict_target(&self, paths: Vec<String>, cx: &App) -> Option<Target> {
+    pub(super) fn conflict_target(&self, paths: Vec<String>, cx: &App) -> Option<Target> {
         let ws = self.sidebar_model.read(cx).active_workspace_record(cx)?;
-        if ws.kind.is_folder() || paths.is_empty() {
+        if ws.kind.is_folder() {
             return None;
         }
         Some(Target {
@@ -127,10 +127,25 @@ impl WorkbenchShell {
             return;
         };
         let file = target.file(&path);
+        let relative = path.clone();
+        let files = self
+            .right
+            .read(cx)
+            .source_control
+            .conflicts
+            .iter()
+            .map(|c| (c.path.clone(), c.kind))
+            .collect();
+        let shell = cx.weak_entity();
         let workspace = target.workspace.clone();
         let job = cx.background_spawn(async move {
             if !target.regular(&path)? {
-                return Err("Resolve this path in Git or restore a regular file first".into());
+                return Err(
+                    "This file is in a conflict state, but no working-tree file is \
+                     available to edit. Resolve the conflict in Git or restore one side \
+                     before reopening it."
+                        .into(),
+                );
             }
             target.snapshot(&path)?;
             target.width(&path)
@@ -145,7 +160,17 @@ impl WorkbenchShell {
                     Ok(width) => s.tab_groups.update(cx, |tabs, cx| {
                         let editor =
                             tabs.open_file(file.path, workspace.into(), file.root, file.host, cx);
-                        editor.update(cx, |e, cx| e.review_conflicts(width, cx))
+                        let list = orca_editor::ConflictFiles {
+                            files,
+                            current: relative,
+                            open: std::rc::Rc::new(move |path, _, cx: &mut App| {
+                                let shell = shell.clone();
+                                cx.defer(move |cx| {
+                                    let _ = shell.update(cx, |s, cx| s.review_conflict(path, cx));
+                                })
+                            }),
+                        };
+                        editor.update(cx, |e, cx| e.review_conflicts(width, list, cx))
                     }),
                     Err(e) => s.stage_error(e, cx),
                 }
@@ -153,7 +178,7 @@ impl WorkbenchShell {
         })
         .detach()
     }
-    fn stage_error(&self, error: String, cx: &mut App) {
+    pub(super) fn stage_error(&self, error: String, cx: &mut App) {
         self.right.update(cx, |p, cx| {
             p.source_control.error = Some(error.into());
             cx.notify()
@@ -163,6 +188,9 @@ impl WorkbenchShell {
         let Some(target) = self.conflict_target(paths, cx) else {
             return;
         };
+        if target.paths.is_empty() {
+            return;
+        }
         let tabs = self.tab_groups.read(cx);
         let mut saves = Vec::new();
         for tab in tabs.layout.groups.values().flat_map(|g| &g.tabs) {

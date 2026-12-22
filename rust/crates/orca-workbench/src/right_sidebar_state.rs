@@ -2,6 +2,7 @@
 //! Backed directly by `orca-fs` (T26/T27/T28) and `orca-git` (T21-T23), with
 //! zero git assumptions for folder workspaces and synthetic demo fixtures for screenshots.
 
+use orca_git::source_control::{Operation, operation};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -330,13 +331,57 @@ impl ExplorerModel {
 }
 
 /// Source-control panel state backed by `orca-git`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub path: String,
+    pub kind: &'static str,
+    pub submodule: bool,
+}
+
+impl Conflict {
+    /// A porcelain v2 `u` record: `u XY sub m1 m2 m3 mW h1 h2 h3 path`.
+    fn parse(row: &str) -> Option<Self> {
+        let mut fields = row.splitn(11, ' ');
+        if fields.next()? != "u" {
+            return None;
+        }
+        let kind = match fields.next()? {
+            "UU" => "Both modified",
+            "AA" => "Both added",
+            "DU" => "Deleted by us",
+            "UD" => "Deleted by them",
+            "AU" => "Added by us",
+            "UA" => "Added by them",
+            "DD" => "Both deleted",
+            _ => return None,
+        };
+        let submodule = fields.next()?.starts_with('S');
+        Some(Self {
+            path: fields.nth(7)?.to_owned(),
+            kind,
+            submodule,
+        })
+    }
+
+    /// Today's row choices (`getConflictResolutions`): label, and whether it stages the deletion.
+    pub fn resolutions(&self) -> &'static [(&'static str, bool)] {
+        match self.kind {
+            _ if self.submodule => &[],
+            "Both deleted" => &[("Keep deletion", true)],
+            "Deleted by us" | "Deleted by them" => &[("Keep file", false), ("Keep deletion", true)],
+            _ => &[("Mark as resolved", false)],
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SourceControlModel {
     pub repo_root: Option<PathBuf>,
     pub is_folder_workspace: bool,
     pub branch: BranchMetadata,
     pub entries: Vec<StatusEntry>,
-    pub conflicts: Vec<(String, &'static str)>,
+    pub conflicts: Vec<Conflict>,
+    pub operation: Option<Operation>,
     pub commit_message: String,
     pub amend: bool,
     pub staged_collapsed: bool,
@@ -348,26 +393,7 @@ pub struct SourceControlModel {
 
 impl SourceControlModel {
     pub(crate) fn set_conflicts(&mut self, rows: &[String]) {
-        self.conflicts = rows
-            .iter()
-            .filter_map(|row| {
-                let mut fields = row.splitn(11, ' ');
-                if fields.next()? != "u" {
-                    return None;
-                }
-                let kind = match fields.next()? {
-                    "UU" => "both modified",
-                    "AA" => "both added",
-                    "DU" => "deleted by us",
-                    "UD" => "deleted by them",
-                    "AU" => "added by us",
-                    "UA" => "added by them",
-                    "DD" => "both deleted",
-                    _ => return None,
-                };
-                Some((fields.nth(8)?.to_owned(), kind))
-            })
-            .collect()
+        self.conflicts = rows.iter().filter_map(|row| Conflict::parse(row)).collect()
     }
 
     #[must_use]
@@ -401,6 +427,7 @@ impl SourceControlModel {
             self.branch = BranchMetadata::default();
             self.entries.clear();
             self.conflicts.clear();
+            self.operation = None;
             self.error = None;
             self.status_note = Some("Git is disabled for folder workspaces.".into());
         } else {
@@ -418,6 +445,10 @@ impl SourceControlModel {
             Ok(Some(_)) => match runner.status(root, false, 1_000, Tier::Status).await {
                 Ok(parsed) => {
                     self.set_conflicts(&parsed.unmerged_lines);
+                    self.operation = match runner.discover(root).await {
+                        Ok(Some(repo)) => operation::in_progress(&repo.git_dir),
+                        _ => None,
+                    };
                     self.branch = parsed.branch;
                     self.entries = parsed.entries;
                     self.status_note = None;
@@ -488,6 +519,7 @@ impl SourceControlModel {
     pub fn demo() -> Self {
         Self {
             conflicts: Vec::new(),
+            operation: None,
             repo_root: Some(PathBuf::from("/demo/orca/rust-t74b-workbench")),
             is_folder_workspace: false,
             branch: BranchMetadata {

@@ -1,14 +1,4 @@
 use super::*;
-fn conflict_probe(_name: String) -> Option<AnyElement> {
-    #[cfg(feature = "gate")]
-    {
-        Some(crate::gate_bounds::probe(_name))
-    }
-    #[cfg(not(feature = "gate"))]
-    {
-        None
-    }
-}
 impl RightSidebarView {
     pub(super) fn render_source_control(
         &self,
@@ -152,11 +142,8 @@ impl RightSidebarView {
             );
         }
 
-        let all = unstaged
-            .iter()
-            .map(|e| e.path.clone())
-            .chain(sc.conflicts.iter().map(|(p, _)| p.clone()))
-            .collect::<Vec<_>>();
+        // Conflicted paths are resolved one at a time, as in today's Orca.
+        let all = unstaged.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
         if !all.is_empty() {
             header = header.child(
                 div()
@@ -177,7 +164,7 @@ impl RightSidebarView {
                 div()
                     .id("review")
                     .relative()
-                    .children(conflict_probe("all-diff".into()))
+                    .children(crate::source_conflicts::probe("all-diff".into()))
                     .cursor_pointer()
                     .flex_shrink_0()
                     .text_size(px(theme.fonts().xs2.px))
@@ -199,52 +186,9 @@ impl RightSidebarView {
             .py(px(6.0))
             .gap(px(6.0));
 
-        if !sc.conflicts.is_empty() {
-            sections = sections.child(
-                div()
-                    .px(px(8.))
-                    .text_color(theme.git_modified())
-                    .child(format!("Conflicts ({})", sc.conflicts.len())),
-            );
-            for (path, kind) in &sc.conflicts {
-                let file = path.clone();
-                let stage = file.clone();
-                sections = sections.child(
-                    div()
-                        .id(SharedString::from(format!("conflict-{path}")))
-                        .relative()
-                        .children(conflict_probe(format!("conflict-{path}")))
-                        .cursor_pointer()
-                        .flex()
-                        .justify_between()
-                        .px(px(8.))
-                        .text_size(px(theme.fonts().xs2.px))
-                        .child(div().truncate().child(path.clone()))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(theme.muted_foreground())
-                                .child(*kind),
-                        )
-                        .child(
-                            div()
-                                .id("mark-resolved")
-                                .relative()
-                                .children(conflict_probe(format!("resolve-{path}")))
-                                .child(if kind.starts_with("deleted by") {
-                                    "Keep file"
-                                } else {
-                                    "Mark as resolved"
-                                })
-                                .on_click(move |_, w, cx| {
-                                    cx.stop_propagation();
-                                    Self::stage(vec![stage.clone()], w, cx)
-                                }),
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| s.open_conflict(&file, w, cx))),
-                );
-            }
-        }
+        sections = sections
+            .children(self.render_operation(theme))
+            .children(self.render_conflicts(theme, cx));
         // Staged section with leading fold arrow per STYLEGUIDE.md.
         sections = sections.child(self.render_sc_section_header(
             "rsb-sc-staged-hdr",

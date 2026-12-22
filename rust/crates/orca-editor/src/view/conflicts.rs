@@ -1,18 +1,36 @@
 use super::*;
 pub use orca_git::source_control::conflict::{Choice, blocks};
+use std::rc::Rc;
+
+/// Opens another conflicted file of the same review.
+pub type OpenConflict = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+pub struct ConflictFiles {
+    /// Repository-relative path and conflict kind of every unresolved file.
+    pub files: Vec<(String, &'static str)>,
+    pub current: String,
+    pub open: OpenConflict,
+}
 
 pub(super) struct Review {
     width: Option<usize>,
     index: usize,
     count: usize,
+    list: ConflictFiles,
 }
 
 impl Editor {
-    pub fn review_conflicts(&mut self, width: Option<usize>, cx: &mut Context<Self>) {
+    pub fn review_conflicts(
+        &mut self,
+        width: Option<usize>,
+        list: ConflictFiles,
+        cx: &mut Context<Self>,
+    ) {
         self.review = Some(Review {
             width,
             index: 0,
             count: 0,
+            list,
         });
         self.rendered = false;
         self.refresh_blocks();
@@ -75,30 +93,64 @@ impl Editor {
     }
     pub(super) fn conflict_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let review = self.review.as_ref()?;
-        if review.count == 0 {
-            return None;
+        let theme = OrcaTheme::from_app(cx);
+        let list = &review.list;
+        let kind = list
+            .files
+            .iter()
+            .find(|(path, _)| *path == list.current)
+            .map_or("", |(_, kind)| kind);
+        let mut bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .child(format!("Unresolved conflict · {kind}"));
+        if review.count > 0 {
+            bar = bar.child(format!("Conflict {} of {}", review.index + 1, review.count));
+            for (label, next) in [("Previous conflict", false), ("Next conflict", true)] {
+                bar = bar.child(
+                    self.button(label, cx)
+                        .on_click(cx.listener(move |v, _, _, cx| v.navigate_conflict(next, cx))),
+                )
+            }
+            for (label, choice) in [
+                ("Current", Choice::Current),
+                ("Incoming", Choice::Incoming),
+                ("Both", Choice::Both),
+            ] {
+                bar = bar.child(
+                    self.button(label, cx)
+                        .on_click(cx.listener(move |v, _, _, cx| v.choose(choice, cx))),
+                )
+            }
         }
-        let mut bar = div().flex().items_center().gap(px(6.)).child(format!(
-            "Conflict {} of {}",
-            review.index + 1,
-            review.count
-        ));
-        for (label, next) in [("Previous conflict", false), ("Next conflict", true)] {
-            bar = bar.child(
-                self.button(label, cx)
-                    .on_click(cx.listener(move |v, _, _, cx| v.navigate_conflict(next, cx))),
-            )
+        let mut files = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .px(px(8.))
+            .child(match list.files.len() {
+                1 => "1 unresolved file".to_owned(),
+                n => format!("{n} unresolved files"),
+            });
+        for (i, (path, _)) in list.files.iter().enumerate() {
+            let (open, target) = (list.open.clone(), path.clone());
+            files = files.child(
+                div()
+                    .id(("conflict-file", i))
+                    .cursor_pointer()
+                    .px(px(6.))
+                    .rounded(px(theme.radii().sm))
+                    .when(*path == list.current, |el| {
+                        el.bg(theme.worktree_sidebar_accent())
+                    })
+                    .child(path.clone())
+                    .on_click(move |_, w, cx| open(target.clone(), w, cx)),
+            );
         }
-        for (label, choice) in [
-            ("Current", Choice::Current),
-            ("Incoming", Choice::Incoming),
-            ("Both", Choice::Both),
-        ] {
-            bar = bar.child(
-                self.button(label, cx)
-                    .on_click(cx.listener(move |v, _, _, cx| v.choose(choice, cx))),
-            )
-        }
-        Some(bar)
+        Some(div().flex().flex_col().gap(px(4.)).child(bar).child(files))
     }
 }

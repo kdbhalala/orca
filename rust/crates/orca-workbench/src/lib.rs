@@ -48,6 +48,7 @@ pub mod review;
 pub mod right_sidebar;
 pub mod right_sidebar_state;
 pub mod settings;
+mod source_conflicts;
 mod spinner;
 mod tab_hooks;
 mod tab_spawn;

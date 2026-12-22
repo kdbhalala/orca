@@ -556,7 +556,10 @@ impl WorkbenchShell {
 
 impl Render for WorkbenchShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(crate::confirm::ConfirmDialog::Stage(_, _, focus)) = &self.confirm
+        if let Some(
+            crate::confirm::ConfirmDialog::Stage(_, _, focus)
+            | crate::confirm::ConfirmDialog::Abort(_, _, _, focus),
+        ) = &self.confirm
             && !focus.is_focused(window)
         {
             window.focus(focus, cx)

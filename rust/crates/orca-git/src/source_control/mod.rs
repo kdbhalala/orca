@@ -2,6 +2,7 @@
 pub mod conflict;
 pub mod diff;
 pub mod hooks;
+pub mod operation;
 use crate::{GitCommand, GitError, GitOutput, GitRunner, HostTarget, Tier};
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
@@ -85,7 +86,7 @@ fn checked(out: GitOutput) -> Result<GitOutput, Error> {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
     Merge,
     Rebase,
@@ -93,7 +94,7 @@ pub enum Operation {
     Revert,
 }
 impl Operation {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Merge => "merge",
             Self::Rebase => "rebase",
@@ -388,6 +389,10 @@ impl<'a> SourceControl<'a> {
                 } else {
                     self.cmd(&["cherry-pick", oid.trim()])
                 }
+            }
+            // Today's "complete merge": no editor, and comment lines are stripped.
+            Action::Continue(Operation::Merge) => {
+                self.cmd(&["commit", "--no-edit", "--cleanup=strip"])
             }
             Action::Continue(op) => self.cmd(&["-c", "core.editor=true", op.name(), "--continue"]),
             Action::Abort(op) => self.cmd(&[op.name(), "--abort"]),

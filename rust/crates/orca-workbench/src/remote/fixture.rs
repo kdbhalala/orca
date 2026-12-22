@@ -313,7 +313,7 @@ async fn only_pinned_server_can_open_remote_workspace() {
                 assert_eq!(f[0].name, "demo.txt");
                 seen |= 2
             }
-            Event::Git(g, _) => {
+            Event::Git(g, _, _) => {
                 assert_eq!(g.entries[0].path, "demo.txt");
                 seen |= 4
             }

@@ -21,6 +21,12 @@ fn clear_confirm_probes() {
 }
 
 pub enum ConfirmDialog {
+    Abort(
+        crate::review::Target,
+        orca_git::source_control::Operation,
+        String,
+        gpui::FocusHandle,
+    ),
     Stage(
         crate::review::Target,
         Vec<(String, Vec<u8>)>,
@@ -214,7 +220,9 @@ impl WorkbenchShell {
         let dialog = self.confirm.as_ref()?;
         let cancel = {
             let el = div().id("confirm-cancel");
-            let el = if let ConfirmDialog::Stage(_, _, focus) = dialog {
+            let el = if let ConfirmDialog::Stage(_, _, focus)
+            | ConfirmDialog::Abort(_, _, _, focus) = dialog
+            {
                 el.track_focus(focus).on_key_down(cx.listener(
                     |s, e: &gpui::KeyDownEvent, _, cx| {
                         if matches!(e.keystroke.key.as_str(), "enter" | "escape") {
@@ -252,6 +260,32 @@ impl WorkbenchShell {
         };
 
         let (title, body, primary_btn) = match dialog {
+            ConfirmDialog::Abort(_, op, _, _) => {
+                let name = crate::source_conflicts::operation_label(*op).to_lowercase();
+                let title = format!("Abort {name}?");
+                let body = div()
+                    .child(format!(
+                        "This cancels the {name} in progress and can discard conflict \
+                         resolutions made during this {name}."
+                    ))
+                    .into_any_element();
+                let el = div()
+                    .id("confirm-accept")
+                    .relative()
+                    .children(crate::source_conflicts::probe("confirm-abort".into()))
+                    .child(
+                        Button::new("confirm-accept-btn", format!("Abort {name}"))
+                            .variant(ButtonVariant::Destructive)
+                            .build(t),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Some(ConfirmDialog::Abort(target, op, head, _)) = s.confirm.take() {
+                            s.abort_confirmed(target, op, head, cx);
+                            cx.notify()
+                        }
+                    }));
+                (title, body, Some(el))
+            }
             ConfirmDialog::Stage(_, marked, _) => {
                 let title = "Stage unresolved conflicts?".to_owned();
                 let body = div()

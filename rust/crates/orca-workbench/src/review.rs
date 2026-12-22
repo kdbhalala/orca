@@ -4,6 +4,7 @@ mod comments;
 mod conflicts;
 mod images;
 mod navigation;
+mod operation;
 mod refresh;
 mod selection;
 mod watch;
@@ -643,7 +644,7 @@ impl Render for Review {
                                     if let Some(panel) = v.panel.as_ref().and_then(|p| p.upgrade())
                                     {
                                         panel.update(cx, |p, cx| {
-                                            p.open_conflict(&conflicts[0].0, w, cx)
+                                            p.open_conflict(&conflicts[0].path, w, cx)
                                         })
                                     }
                                 })),
