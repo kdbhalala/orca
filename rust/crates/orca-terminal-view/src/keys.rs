@@ -280,7 +280,10 @@ fn to_esc_str(
         ("tab", TerminalModifiers::Shift) => Some("\x1b[Z"),
         ("escape", TerminalModifiers::None) => Some("\x1b"),
         ("enter", TerminalModifiers::None) => Some("\x0d"),
-        ("enter", TerminalModifiers::Shift) => Some("\x0a"),
+        ("enter", TerminalModifiers::Shift) if mode.contains(TermMode::DISAMBIGUATE_ESC_CODES) => {
+            Some("\x1b[13;2u")
+        }
+        ("enter", TerminalModifiers::Shift) => Some("\x1b\r"),
         ("enter", TerminalModifiers::Alt) => Some("\x1b\x0d"),
         ("backspace", TerminalModifiers::None) => Some("\x7f"),
         ("backspace", TerminalModifiers::Shift) => Some("\x7f"),
@@ -533,6 +536,23 @@ mod tests {
         assert_eq!(
             keystroke_to_bytes_for(&up, TermMode::APP_CURSOR, true, true),
             b"\x1bOA"
+        );
+
+        let shift_enter = ks(
+            "enter",
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(
+            keystroke_to_bytes_for(&shift_enter, TermMode::empty(), true, true),
+            b"\x1b\r"
+        );
+        assert_eq!(
+            keystroke_to_bytes_for(&shift_enter, TermMode::DISAMBIGUATE_ESC_CODES, true, true),
+            b"\x1b[13;2u"
         );
     }
 }

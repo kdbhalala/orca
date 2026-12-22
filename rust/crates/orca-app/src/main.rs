@@ -608,7 +608,12 @@ fn spawn_shell(scrollback: usize) -> TerminalSession {
         cwd: Some(cwd),
         ..Default::default()
     };
-    let env_opts = PtyEnvOptions::default();
+    let env_opts = PtyEnvOptions {
+        inherited: std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect(),
+        ..Default::default()
+    };
     match TerminalSession::spawn_shell(&req, &env_opts, 120, 36, scrollback) {
         Ok(session) => session,
         Err(err) => {
