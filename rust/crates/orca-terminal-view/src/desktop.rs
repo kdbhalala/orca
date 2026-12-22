@@ -166,10 +166,11 @@ pub(super) fn open(
     {
         return None;
     }
-    opts.env
-        .retain(|k, _| !k.eq_ignore_ascii_case("ORCA_USER_DATA"));
-    opts.env
-        .insert("ORCA_USER_DATA".into(), root.to_string_lossy().into_owned());
+    for name in ["ORCA_USER_DATA", "ORCA_USER_DATA_PATH"] {
+        opts.env.retain(|k, _| !k.eq_ignore_ascii_case(name));
+        opts.env
+            .insert(name.into(), root.to_string_lossy().into_owned());
+    }
     let rt = shared_runtime().ok()?;
     let client = client(root, rt).ok()?;
     let connected = rt.block_on(async {

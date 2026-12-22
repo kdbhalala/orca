@@ -142,6 +142,7 @@ impl Client {
                 c.args(["serve", "--desktop", "--no-pairing", "--json", "--data-dir"])
                     .arg(root)
                     .env("ORCA_USER_DATA", root)
+                    .env("ORCA_USER_DATA_PATH", root)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
