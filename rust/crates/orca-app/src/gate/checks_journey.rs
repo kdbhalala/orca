@@ -58,10 +58,49 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     gate.click("checks-new", cx).await?;
     gate.frame(cx)?;
     gate.shot("checks-create", cx)?;
+    gate.click("checks-body", cx).await?;
+    gate.window.update(cx, |shell, _, cx| {
+        shell.checks.update(cx, |panel, cx| {
+            panel.insert("Exports widgets.\r\n\r\n- one file per widget", cx);
+        });
+    })?;
+    gate.frame(cx)?;
+    gate.shot("checks-create-body", cx)?;
     // The fake answers `pr create` by switching back to the review.
     gate.click("checks-create", cx).await?;
     expect(gate, "check Failed lint", cx).await?;
     anyhow::ensure!(calls().matches("pr create").count() == 1, "{}", calls());
+    let body = std::fs::read_to_string(state.join("body"))?;
+    anyhow::ensure!(body.contains("widgets.\n\n- one file"), "{body}");
+
+    // With a failed check, a running one and a local commit, the confirmation says so.
+    git_output(
+        &worktree,
+        &[
+            "-c",
+            "user.name=Gate",
+            "-c",
+            "user.email=gate@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "local only",
+        ],
+    )?;
+    show(gate, &state, "mixed", "pushed=false", cx).await?;
+    gate.click("checks-merge", cx).await?;
+    gate.frame(cx)?;
+    gate.shot("checks-confirm-warning", cx)?;
+    gate.click("confirm-cancel", cx).await?;
+    git_output(
+        &worktree,
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{branch}"),
+            "HEAD",
+        ],
+    )?;
+    show(gate, &state, "mixed", "pushed=true", cx).await?;
 
     gate.click("checks-rerun", cx).await?;
     expect(gate, "check Passed lint", cx).await?;

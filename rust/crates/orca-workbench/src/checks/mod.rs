@@ -68,7 +68,8 @@ impl Write {
     }
 }
 
-pub type OnMerge = Rc<dyn Fn(Review, MergeMethod, &mut App)>;
+/// The last argument holds the confirmation's warning lines.
+pub type OnMerge = Rc<dyn Fn(Review, MergeMethod, Vec<String>, &mut App)>;
 
 pub struct ChecksPanel {
     pub(crate) target: Target,
@@ -324,20 +325,42 @@ impl ChecksPanel {
     }
 
     /// The confirm dialog's accept. Merges only what the dialog described: same review, commit and
-    /// base, still mergeable.
-    pub(crate) fn merge(&mut self, review: Review, method: MergeMethod, cx: &mut Context<Self>) {
-        let current = matches!(&self.loaded, Some(Loaded::Review(_, data))
+    /// base, still mergeable, same warnings.
+    pub(crate) fn merge(
+        &mut self,
+        review: Review,
+        method: MergeMethod,
+        warnings: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let current = matches!(&self.loaded, Some(Loaded::Review(branch, data))
             if data.review.as_ref().is_some_and(|r| r.number == review.number
                 && r.repo == review.repo
                 && r.head_oid == review.head_oid
                 && r.base == review.base
-                && r.merge_blocker().is_none()));
+                && r.merge_blocker().is_none()
+                && r.merge_warnings(branch.pushed) == warnings));
         if current {
             self.write(Write::Merge(review, method), cx);
         } else {
             self.notice = Some("The review changed. Check it, then merge again.".into());
             cx.notify();
         }
+    }
+
+    /// Typed or pasted text for the focused field of the new review.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        let multiline = form.field == Field::Body;
+        let value = match form.field {
+            Field::Title => &mut form.review.title,
+            Field::Body => &mut form.review.body,
+            Field::Base => &mut form.review.base,
+        };
+        value.push_str(&clean(text, multiline));
+        cx.notify();
     }
 
     pub(crate) fn open_form(&mut self, cx: &mut Context<Self>) {
@@ -365,9 +388,10 @@ impl ChecksPanel {
             None => out.push_str("loading\n"),
             Some(Loaded::Local(e)) => out.push_str(&format!("{e}\n")),
             Some(Loaded::Failed(e)) => out.push_str(&format!("{e}\n")),
-            Some(Loaded::Review(_, data)) => match &data.review {
+            Some(Loaded::Review(branch, data)) => match &data.review {
                 None => out.push_str("no review\n"),
                 Some(r) => {
+                    out.push_str(&format!("pushed={}\n", branch.pushed));
                     out.push_str(&format!("#{} {} {:?}\n", r.number, r.title, r.state));
                     for check in &r.checks {
                         out.push_str(&format!("check {:?} {}\n", check.status, check.name));
@@ -377,6 +401,14 @@ impl ChecksPanel {
         }
         out
     }
+}
+
+/// Only the description keeps line breaks and tabs; no field keeps other control characters.
+fn clean(text: &str, multiline: bool) -> String {
+    text.replace("\r\n", "\n")
+        .chars()
+        .filter(|c| !c.is_control() || (multiline && matches!(c, '\n' | '\t')))
+        .collect()
 }
 
 fn pending(loaded: &Loaded) -> bool {
@@ -446,4 +478,16 @@ async fn perform(root: PathBuf, write: Write) -> Result<(), String> {
         }
         other => other.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean;
+
+    #[test]
+    fn only_the_description_keeps_line_breaks() {
+        let pasted = "a\r\nb\tc\u{1b}[0m\u{7}";
+        assert_eq!(clean(pasted, true), "a\nb\tc[0m");
+        assert_eq!(clean(pasted, false), "abc[0m");
+    }
 }

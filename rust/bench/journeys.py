@@ -184,6 +184,8 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
         "ORCA_UI_GEOMETRY_PATH": str(folder / "geometry.json"),
         "PATH": os.pathsep.join(path_parts),
         "SHELL": "/bin/zsh",
+        # The login shell would put the machine's real tools, `gh` included, ahead of the fakes.
+        "ORCA_SKIP_LOGIN_SHELL_PATH": "1",
         "LANG": "en_US.UTF-8",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -216,7 +218,7 @@ case "$*" in
   *rerun-failed-jobs*) touch "$d/rerun"; exit 0 ;;
   "pr view"*) echo '{"baseRefName":"main"}'; exit 0 ;;
   "pr merge"*) touch "$d/merged"; exit 0 ;;
-  "pr create"*) cat > /dev/null; echo mixed > "$d/mode"; exit 0 ;;
+  "pr create"*) cat > "$d/body"; echo mixed > "$d/mode"; exit 0 ;;
   "api graphql"*) ;;
   *) echo "unexpected gh call" >&2; exit 1 ;;
 esac

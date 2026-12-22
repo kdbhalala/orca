@@ -262,6 +262,7 @@ impl ChecksPanel {
                         .value(value.clone())
                         .focused(form.field == field)
                         .density(InputDensity::Compact)
+                        .multiline(field == Field::Body)
                         .build(theme),
                 )
                 .on_click(cx.listener(move |panel, _, window, cx| {
@@ -273,6 +274,8 @@ impl ChecksPanel {
                     }
                     cx.notify();
                 }));
+            #[cfg(feature = "gate")]
+            let el = el.child(crate::gate_bounds::probe(id));
             out.push(el.into_any_element());
         }
         let draft = form.review.draft;
@@ -493,7 +496,7 @@ impl ChecksPanel {
             );
         }
         if review.state == ReviewState::Open {
-            out.push(self.merge_view(data, review, theme, cx));
+            out.push(self.merge_view(data, review, branch.pushed, theme, cx));
         }
         out
     }
@@ -502,6 +505,7 @@ impl ChecksPanel {
         &self,
         data: &BranchReview,
         review: &Review,
+        pushed: bool,
         theme: &OrcaTheme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -520,6 +524,7 @@ impl ChecksPanel {
         }
         for (i, method) in data.merge_methods.iter().copied().enumerate() {
             let merged = review.clone();
+            let warnings = review.merge_warnings(pushed);
             let (id, variant) = [
                 ("checks-merge", ButtonVariant::Default),
                 ("checks-merge-2", ButtonVariant::Outline),
@@ -533,7 +538,7 @@ impl ChecksPanel {
                 cx,
                 move |panel, cx| {
                     if let Some(confirm) = panel.on_merge.clone() {
-                        confirm(merged.clone(), method, cx);
+                        confirm(merged.clone(), method, warnings.clone(), cx);
                     }
                 },
             ));
@@ -546,6 +551,18 @@ impl ChecksPanel {
             return;
         };
         let key = &event.keystroke;
+        let paste = if cfg!(target_os = "macos") {
+            key.modifiers.platform
+        } else {
+            key.modifiers.control
+        };
+        if paste && key.key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.insert(&text, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if key.modifiers.platform || key.modifiers.control {
             return;
         }
@@ -558,20 +575,18 @@ impl ChecksPanel {
                     Field::Base => Field::Title,
                 }
             }
-            other => {
-                let value = match form.field {
+            "backspace" => {
+                match form.field {
                     Field::Title => &mut form.review.title,
                     Field::Body => &mut form.review.body,
                     Field::Base => &mut form.review.base,
-                };
-                if other == "backspace" {
-                    value.pop();
-                } else if other == "enter" {
-                    if form.field == Field::Body {
-                        value.push('\n');
-                    }
-                } else if let Some(typed) = &key.key_char {
-                    value.push_str(typed);
+                }
+                .pop();
+            }
+            "enter" => self.insert("\n", cx),
+            _ => {
+                if let Some(typed) = &key.key_char {
+                    self.insert(typed, cx);
                 }
             }
         }

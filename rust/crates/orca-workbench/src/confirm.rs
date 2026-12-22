@@ -22,7 +22,7 @@ fn clear_confirm_probes() {
 
 pub enum ConfirmDialog {
     CloseTab(PendingCloseTab),
-    MergeReview(Box<Review>, MergeMethod),
+    MergeReview(Box<Review>, MergeMethod, Vec<String>),
     RemoveWorkspace {
         record: WorkspaceRecord,
         check: Option<WorktreeRemovalCheck>,
@@ -61,10 +61,20 @@ impl WorkbenchShell {
         cx.notify();
     }
 
-    pub fn prompt_merge(&mut self, review: Review, method: MergeMethod, cx: &mut Context<Self>) {
+    pub fn prompt_merge(
+        &mut self,
+        review: Review,
+        method: MergeMethod,
+        warnings: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         #[cfg(feature = "gate")]
         clear_confirm_probes();
-        self.confirm = Some(ConfirmDialog::MergeReview(Box::new(review), method));
+        self.confirm = Some(ConfirmDialog::MergeReview(
+            Box::new(review),
+            method,
+            warnings,
+        ));
         cx.notify();
     }
 
@@ -224,17 +234,25 @@ impl WorkbenchShell {
         };
 
         let (title, body, primary_btn) = match dialog {
-            ConfirmDialog::MergeReview(review, method) => {
+            ConfirmDialog::MergeReview(review, method, warnings) => {
                 let title = format!("{} #{}?", method.label(), review.number);
                 let body = div()
                     .text_size(px(t.styleguide.subtext_font_px))
                     .text_color(t.muted_foreground())
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
                     .child(format!(
                         "\"{}\" will be merged into {}. This cannot be undone.",
                         review.title, review.base
                     ))
+                    .children(
+                        warnings
+                            .iter()
+                            .map(|line| div().text_color(t.foreground()).child(line.clone())),
+                    )
                     .into_any_element();
-                let (review, method) = (review.clone(), *method);
+                let (review, method, warnings) = (review.clone(), *method, warnings.clone());
                 let el = div()
                     .id("confirm-accept")
                     .relative()
@@ -248,7 +266,7 @@ impl WorkbenchShell {
                         clear_confirm_probes();
                         s.confirm = None;
                         s.checks.update(cx, |panel, cx| {
-                            panel.merge((*review).clone(), method, cx);
+                            panel.merge((*review).clone(), method, &warnings, cx);
                         });
                         cx.notify();
                     }));

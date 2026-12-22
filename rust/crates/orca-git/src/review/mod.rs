@@ -108,6 +108,59 @@ impl Review {
         })
     }
 
+    /// What the merge confirmation must add; `pushed` says the remote has every local commit.
+    #[must_use]
+    pub fn merge_warnings(&self, pushed: bool) -> Vec<String> {
+        let count = |wanted: &[CheckStatus]| {
+            self.checks
+                .iter()
+                .filter(|c| wanted.contains(&c.status))
+                .count()
+        };
+        let mut parts = Vec::new();
+        for (n, one, many) in [
+            (
+                count(&[CheckStatus::Failed, CheckStatus::Cancelled]),
+                "failed",
+                "failed",
+            ),
+            (
+                count(&[CheckStatus::ActionRequired]),
+                "needs action",
+                "need action",
+            ),
+            (
+                count(&[CheckStatus::Pending]),
+                "is still running",
+                "are still running",
+            ),
+        ] {
+            if n > 0 {
+                let subject = match (parts.is_empty(), n) {
+                    (true, 1) => " check",
+                    (true, _) => " checks",
+                    (false, _) => "",
+                };
+                parts.push(format!("{n}{subject} {}", if n == 1 { one } else { many }));
+            }
+        }
+        let mut lines = Vec::new();
+        if let Some(last) = parts.pop() {
+            lines.push(if parts.is_empty() {
+                format!("{last}.")
+            } else {
+                format!("{} and {last}.", parts.join(", "))
+            });
+        }
+        if self.checks_truncated {
+            lines.push("The check list is incomplete.".into());
+        }
+        if !pushed {
+            lines.push("Your unpushed commits are not included.".into());
+        }
+        lines
+    }
+
     /// Why merging is not offered; `None` when it is.
     #[must_use]
     pub fn merge_blocker(&self) -> Option<&'static str> {

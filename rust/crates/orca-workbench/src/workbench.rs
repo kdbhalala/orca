@@ -61,9 +61,9 @@ impl WorkbenchShell {
         let checks = cx.new(|_| ChecksPanel::default());
         let shell_for_merge = cx.entity().downgrade();
         checks.update(cx, |panel, _| {
-            panel.on_merge = Some(Rc::new(move |review, method, cx| {
+            panel.on_merge = Some(Rc::new(move |review, method, warnings, cx| {
                 let _ = shell_for_merge.update(cx, |shell, cx| {
-                    shell.prompt_merge(review, method, cx);
+                    shell.prompt_merge(review, method, warnings, cx);
                 });
             }));
         });

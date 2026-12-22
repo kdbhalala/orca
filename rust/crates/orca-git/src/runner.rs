@@ -177,6 +177,14 @@ impl GitRunner {
         } else {
             self.program.clone()
         };
+        // An app opened from the Finder or Dock lacks the login-shell PATH that `gh`, hooks and
+        // credential helpers need. The child's PATH is also where the program is looked up.
+        #[cfg(unix)]
+        if cmd.host == HostTarget::Local
+            && let Some(path) = login_path().await
+        {
+            env.set.push(("PATH".into(), path));
+        }
         let spec = self.router.route(
             &cmd.host,
             ProcessSpec {
@@ -311,6 +319,21 @@ async fn sleep_opt(timeout: Option<Duration>) {
         Some(d) => tokio::time::sleep(d).await,
         None => std::future::pending().await,
     }
+}
+
+/// The first probe starts a login shell, so it runs off the async thread.
+#[cfg(unix)]
+async fn login_path() -> Option<String> {
+    static PATH: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
+    PATH.get_or_init(|| async {
+        tokio::task::spawn_blocking(orca_os::process::effective_path)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|path| path.into_string().ok())
+    })
+    .await
+    .clone()
 }
 
 fn is_not_a_repo(stderr: &[u8]) -> bool {
