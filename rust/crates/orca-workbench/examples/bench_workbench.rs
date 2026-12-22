@@ -1,4 +1,4 @@
-//! Benchmark for T74 slice 1:
+//! Headless full-shell benchmark for T74:
 //! - 500 workspaces + 20 active agent spinners
 //! - Per-ID notification isolation check (1 tick notifies 1 row, 0 other rows, 0 sidebar rebuilds)
 //! - Frame draw time (median & p99 over 60 frames with 20 spinner ticks per frame)
@@ -33,34 +33,18 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 fn cpu_time_secs() -> f64 {
     #[cfg(unix)]
     {
-        let out = std::process::Command::new("ps")
-            .args(["-o", "time=", "-p", &std::process::id().to_string()])
-            .output();
-        if let Ok(o) = out
-            && let Ok(s) = std::str::from_utf8(&o.stdout)
-        {
-            let trimmed = s.trim();
-            let parts: Vec<&str> = trimmed.split(':').collect();
-            if parts.len() == 2
-                && let (Ok(m), Ok(sec)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>())
-            {
-                return m * 60.0 + sec;
-            }
-            if parts.len() == 3
-                && let (Ok(h), Ok(m), Ok(sec)) = (
-                    parts[0].parse::<f64>(),
-                    parts[1].parse::<f64>(),
-                    parts[2].parse::<f64>(),
-                )
-            {
-                return h * 3600.0 + m * 60.0 + sec;
-            }
-        }
-        0.0
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: time is a writable timespec for the duration of clock_gettime.
+        let rc = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) };
+        assert_eq!(rc, 0);
+        time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
     }
     #[cfg(not(unix))]
     {
-        0.0
+        panic!("Process CPU benchmark requires a Unix process clock")
     }
 }
 
@@ -192,12 +176,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     frame_ms.sort_by(|a, b| a.total_cmp(b));
     tick_ms.sort_by(|a, b| a.total_cmp(b));
 
-    // 3. Idle pass for 1000ms (zero ticks).
+    // Match the original parked measurement before exercising paced animation.
+    cx.run_until_parked();
+    let before = cpu_time_secs();
+    let start = Instant::now();
+    std::thread::sleep(Duration::from_secs(10));
+    cx.run_until_parked();
+    eprintln!(
+        "20 parked elapsed {:?} CPU {:.3}%",
+        start.elapsed(),
+        100. * (cpu_time_secs() - before) / start.elapsed().as_secs_f64()
+    );
+    for hz in [1, 4] {
+        let before = cpu_time_secs();
+        let start = Instant::now();
+        for tick in 1..=10 * hz {
+            cx.update_window(window.into(), |_, window, cx| {
+                model.update(cx, |m, cx| assert_eq!(m.tick_active_spinners(cx), 20));
+                window.draw(cx).clear(cx);
+            })?;
+            std::thread::sleep(
+                Duration::from_millis(tick * 1000 / hz).saturating_sub(start.elapsed()),
+            );
+        }
+        eprintln!(
+            "20 animated at {hz} Hz elapsed {:?} CPU {:.3}%",
+            start.elapsed(),
+            100. * (cpu_time_secs() - before) / start.elapsed().as_secs_f64()
+        );
+    }
+    cx.update(|cx| {
+        model.update(cx, |m, cx| {
+            for id in m.active_agent_ids.clone() {
+                m.set_agent_status(&id, orca_workbench::AgentStatus::Idle, cx);
+            }
+            assert_eq!(m.running_agent_count(), 0);
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+    cx.run_until_parked();
     sidebar_stats.reset();
     active_stats.reset();
     let idle_cpu_before = cpu_time_secs();
     let idle_start = Instant::now();
-    std::thread::sleep(Duration::from_millis(1000));
+    std::thread::sleep(Duration::from_secs(10));
     cx.run_until_parked();
     let idle_elapsed = idle_start.elapsed();
     let idle_cpu_after = cpu_time_secs();

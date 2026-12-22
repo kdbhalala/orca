@@ -171,7 +171,10 @@ impl Dialog {
             .rounded(px(theme.radii().xl))
             .border_1()
             .border_color(border)
-            .bg(surface_bg)
+            .bg(gpui::Hsla {
+                a: 1.,
+                ..surface_bg
+            })
             .p(px(18.0))
             .gap(px(12.0))
             .shadow(theme.floating_shadows());

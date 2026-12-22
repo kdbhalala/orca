@@ -35,5 +35,6 @@ pub use workbench::WorkbenchShell;
 
 pub mod catalog;
 pub mod palette;
+mod remote;
 pub mod right_sidebar;
 pub mod right_sidebar_state;

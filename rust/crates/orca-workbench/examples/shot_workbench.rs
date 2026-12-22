@@ -70,8 +70,10 @@ fn render_one(scheme: ThemeScheme, out_path: &PathBuf) -> gpui::Result<()> {
                         d.query = "rust".into();
                     }
                 }
-                if out_path.ends_with("new.png") {
-                    sh.open_dialog(true, cx);
+                if out_path.ends_with("new.png") || out_path.ends_with("ssh.png") {
+                    sh.dialog = Some(orca_workbench::palette::Dialog::fixture(
+                        out_path.ends_with("ssh.png"),
+                    ));
                 }
                 sh.attach_terminal_split(1, split, cx);
             });
@@ -97,6 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     render_one(ThemeScheme::Dark, &out_dir.join("workbench-dark.png"))?;
     render_one(ThemeScheme::Dark, &out_dir.join("jump.png"))?;
     render_one(ThemeScheme::Dark, &out_dir.join("new.png"))?;
+    render_one(ThemeScheme::Dark, &out_dir.join("ssh.png"))?;
     render_one(ThemeScheme::Light, &out_dir.join("workbench-light.png"))?;
     Ok(())
 }

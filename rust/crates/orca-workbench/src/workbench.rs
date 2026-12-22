@@ -51,6 +51,8 @@ impl WorkbenchShell {
         let status_bar = cx.new(|_| StatusBarView::new(initial_status));
 
         let right = cx.new(|_| RightSidebarView::new(true));
+        let tab_groups = cx.new(|_| TabGroupTreeView::new(tab_layout));
+        let tabs = tab_groups.clone();
         let target = right.clone();
         let model_for_select = sidebar_model.clone();
         let status_for_select = status_bar.clone();
@@ -62,9 +64,9 @@ impl WorkbenchShell {
             let active = model_for_select.read(cx).active_workspace_record(cx);
             target.update(cx, |r, cx| {
                 *r = RightSidebarView::new(true);
-                if let Some(ws) = active
+                if let Some(ws) = &active
                     && ws.host_kind == crate::HostKind::Local
-                    && let Some(path) = ws.path
+                    && let Some(path) = &ws.path
                 {
                     r.set_root_path(
                         std::path::PathBuf::from(path.as_ref()),
@@ -74,13 +76,23 @@ impl WorkbenchShell {
                 }
                 cx.notify();
             });
+            let remote = active
+                .as_ref()
+                .filter(|ws| ws.host_kind == crate::HostKind::Ssh)
+                .map(|ws| crate::remote::open(ws, &target, cx).into());
+            tabs.update(cx, |t, cx| {
+                t.remote = remote.and_then(|view| {
+                    let group = t.layout.groups.get(&t.layout.focused_group_id)?;
+                    Some((group.active_tab_id?, view))
+                });
+                cx.notify();
+            });
             status_for_select.update(cx, |sb, cx| sb.set_state(next_status, cx));
         });
 
         let sidebar =
             cx.new(|cx| LeftSidebarView::new(sidebar_model.clone(), Some(on_select.clone()), cx));
         let rail = cx.new(|_| AppRailView::new(rail_config, None));
-        let tab_groups = cx.new(|_| TabGroupTreeView::new(tab_layout));
 
         Self {
             catalog_path: crate::catalog::catalog_root(),
@@ -176,6 +188,7 @@ impl WorkbenchShell {
                     .cursor_pointer()
                     .child(
                         Button::new("workspace-button", "+ Workspace")
+                            .size(ButtonSize::Sm)
                             .variant(orca_ui::primitives::ButtonVariant::Outline)
                             .build(theme),
                     )
@@ -206,12 +219,14 @@ impl Render for WorkbenchShell {
         let theme = OrcaTheme::from_app(cx);
         let sp = theme.spacing();
 
-        let mut body = div()
-            .flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .child(self.rail.clone());
+        let mut body = div().flex().flex_1().min_h_0().w_full().child(
+            self.rail.clone().cached(
+                gpui::StyleRefinement::default()
+                    .w(px(self.rail.read(cx).config.layout_width()))
+                    .h_full()
+                    .flex_shrink_0(),
+            ),
+        );
 
         if self.sidebar_open {
             body = body.child(self.sidebar.clone());

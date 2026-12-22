@@ -450,6 +450,15 @@ impl TerminalSession {
     }
 
     /// Non-blocking write of keyboard/paste bytes to the PTY.
+    pub fn attach_transport(
+        &mut self,
+        input: tokio_mpsc::UnboundedSender<Vec<u8>>,
+        size: tokio_mpsc::UnboundedSender<(u16, u16)>,
+    ) {
+        self.write_tx = Some(input);
+        self.resize_tx = Some(size);
+    }
+
     pub fn write_bytes(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
@@ -585,7 +594,7 @@ impl TerminalSession {
 
     #[must_use]
     pub fn has_pty(&self) -> bool {
-        self.pty.is_some()
+        self.pty.is_some() || self.write_tx.is_some()
     }
 }
 
