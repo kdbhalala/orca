@@ -274,6 +274,8 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
             else None
         )
         env = minimal_env(folder, journey, shots, repo)
+        if Path(env["HOME"]).resolve() != folder / "home" or folder == REAL_HOME:
+            raise RuntimeError("Journey HOME must be inside the temporary fixture")
         if journey == "golden-workspace-terminals":
             # Seed 2 workspaces so workspace 0 opens normally and workspace 1 is a never-opened missing dir.
             seed_env = dict(env, GATE_MODE="seed", GATE_WORKSPACES="2")
