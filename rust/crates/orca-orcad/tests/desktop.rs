@@ -11,24 +11,61 @@ use tokio::{
     time::{Duration, timeout},
 };
 
+/// Kills every process started for this temp root, including one that never became ready.
 struct Guard(PathBuf);
 impl Drop for Guard {
     fn drop(&mut self) {
-        if let Ok(c) = Client::discover(&self.0) {
-            let args = std::process::Command::new("ps")
-                .args(["-ww", "-p", &c.pid.to_string(), "-o", "command="])
-                .output()
-                .unwrap();
-            let cmd = String::from_utf8_lossy(&args.stdout);
-            if cmd.contains(env!("CARGO_BIN_EXE_orcad")) && cmd.contains(self.0.to_str().unwrap()) {
-                let _ = nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(c.pid as i32),
-                    nix::sys::signal::Signal::SIGKILL,
-                );
-            }
+        for pid in daemons(&self.0) {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
         }
     }
 }
+/// The root is unique to one test, so its `--data-dir` argument identifies our processes.
+fn daemons(root: &Path) -> Vec<i32> {
+    let Ok(ps) = std::process::Command::new("ps")
+        .args(["-axww", "-o", "pid=,command="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let ours = format!(
+        " serve --desktop --no-pairing --json --data-dir {}",
+        root.display()
+    );
+    String::from_utf8_lossy(&ps.stdout)
+        .lines()
+        .filter(|line| line.ends_with(&ours))
+        .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+        .collect()
+}
+/// An orcad stand-in that runs `body`.
+fn script(root: &Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = root.join("orcad-stand-in");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn a_slow_first_launch_is_waited_for_and_a_dead_one_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let _guard = Guard(root.to_owned());
+    let dead = script(root, "exit 3");
+    let begun = std::time::Instant::now();
+    let error = Client::ensure(root, &dead).await.err().unwrap();
+    assert!(error.to_string().contains("exited"), "{error}");
+    assert!(begun.elapsed() < Duration::from_secs(5));
+    let real = env!("CARGO_BIN_EXE_orcad");
+    let slow = script(root, &format!("sleep 4\nexec '{real}' \"$@\""));
+    let client = Client::ensure(root, &slow).await.unwrap();
+    assert_eq!(daemons(root), [client.pid as i32]);
+}
+
 #[tokio::test]
 async fn desktop_lifecycle() {
     let dir = tempfile::tempdir().unwrap();

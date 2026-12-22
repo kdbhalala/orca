@@ -1,33 +1,37 @@
-"""Stop only the daemon launched for this synthetic root."""
+"""Stop only the daemons launched for this synthetic root."""
 from pathlib import Path
-import json
 import os
 import signal
 import subprocess as sp
 import time
 
 
-def stop_daemon(folder, binary):
-    root = folder / "data"
-    discovery = root / "orca-runtime.json"
-    if not discovery.exists():
-        return
-    pid = json.loads(discovery.read_text())["pid"]
-    if not isinstance(pid, int) or pid <= 1:
-        raise RuntimeError("Invalid fixture PID")
-    expected = f" serve --desktop --no-pairing --json --data-dir {root}"
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        cmd = sp.run(["ps", "-ww", "-p", str(pid), "-o", "command="],
-                     capture_output=True, text=True).stdout.strip()
-        if not cmd:
-            return
-        if not cmd.endswith(expected) or Path(cmd.removesuffix(expected)).resolve() != binary.resolve():
+def _daemons(folder, binary):
+    """PIDs by command line, so one that never became ready is found too."""
+    suffix = f" serve --desktop --no-pairing --json --data-dir {folder / 'data'}"
+    listing = sp.run(["ps", "-axww", "-o", "pid=,command="],
+                     capture_output=True, text=True, check=True).stdout
+    found = []
+    for line in listing.splitlines():
+        if not line.endswith(suffix):
+            continue
+        pid, command = line.strip().removesuffix(suffix).split(maxsplit=1)
+        # A test stand-in runs as `/bin/sh <script inside the fixture>`.
+        if Path(command).resolve() != binary.resolve() and str(folder) not in command:
             raise RuntimeError(f"Fixture daemon identity mismatch for PID {pid}")
-        os.kill(pid, sig)
-        for _ in range(250):
+        found.append(int(pid))
+    return found
+
+
+def stop_daemon(folder, binary):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in _daemons(folder, binary):
             try:
-                os.kill(pid, 0)
+                os.kill(pid, sig)
             except ProcessLookupError:
+                pass
+        for _ in range(250):
+            if not _daemons(folder, binary):
                 return
             time.sleep(.01)
     raise RuntimeError("Fixture daemon did not exit")
