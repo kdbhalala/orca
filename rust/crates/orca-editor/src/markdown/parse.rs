@@ -424,10 +424,13 @@ impl State {
         while block.text.ends_with('\n') {
             block.text.pop();
         }
+        // The trim above may have shortened the text under any range.
         let end = block.text.len();
-        for image in &mut block.images {
-            image.alt = image.alt.start.min(end)..image.alt.end.min(end);
-        }
+        let clamp = |r: &mut Range<usize>| *r = r.start.min(end)..r.end.min(end);
+        block.images.iter_mut().for_each(|i| clamp(&mut i.alt));
+        block.cells.iter_mut().for_each(clamp);
+        block.spans.iter_mut().for_each(|s| clamp(&mut s.0));
+        block.links.iter_mut().for_each(|l| clamp(&mut l.0));
         if let Kind::Heading(_) = block.kind {
             block.anchor = self.anchor(&block.text);
         }
