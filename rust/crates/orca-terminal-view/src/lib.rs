@@ -41,4 +41,4 @@ pub use session::{
     TerminalSessionError,
 };
 pub use split::{FocusDirection, PaneId, SplitAxis, SplitLayout, SplitNode, SplitTerminalView};
-pub use view::{ImageUploader, TerminalView};
+pub use view::{RemoteHost, TerminalView, Uploaded};

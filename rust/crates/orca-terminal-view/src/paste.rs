@@ -5,8 +5,15 @@ use std::path::{Path, PathBuf};
 
 use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
 
-/// Cap on the clipboard payload and on its decoded RGBA bitmap.
-pub const MAX_IMAGE_BYTES: u64 = 50 * 1024 * 1024;
+/// Electron's `CLIPBOARD_IMAGE_MAX_SOURCE_BYTES`: cap on the PNG that is saved or uploaded.
+pub const MAX_PNG_BYTES: usize = 18 * 1024 * 1024;
+/// Electron's `CLIPBOARD_IMAGE_MAX_PIXELS`.
+pub const MAX_IMAGE_PIXELS: u64 = 32 * 1024 * 1024;
+/// An uncompressed TIFF of the largest accepted picture, plus its headers.
+const MAX_INPUT_BYTES: u64 = MAX_IMAGE_PIXELS * 4 + 1024 * 1024;
+pub const MAX_TEXT_BYTES: usize = 16 * 1024 * 1024;
+pub const TEXT_TOO_LARGE: &str =
+    "Paste failed: clipboard text is too large for a safe terminal paste.";
 const TOO_LARGE: &str = "Clipboard image is too large";
 
 #[derive(Debug, PartialEq)]
@@ -112,12 +119,13 @@ fn is_plain(path: &str, extra: &str) -> bool {
 /// One shell word for `path`; `None` when it cannot be spelled safely.
 #[must_use]
 pub fn quote_path(path: &str, shell: TargetShell) -> Option<String> {
-    let control = path.bytes().any(|b| b < 0x20 || b == 0x7f);
+    // Includes C1: U+009B is a one-character CSI and could end a paste frame.
+    let control = path.chars().any(char::is_control);
     match shell {
         // PowerShell, cmd and Git Bash disagree on escapes, so names any of them expands are refused.
         TargetShell::Windows
             if control
-                || path.contains(['$', '`', '%', '"', '\u{201c}', '\u{201d}', '\u{201e}']) =>
+                || path.contains(['$', '`', '%', '!', '"', '\u{201c}', '\u{201d}', '\u{201e}']) =>
         {
             None
         }
@@ -131,7 +139,11 @@ pub fn quote_path(path: &str, shell: TargetShell) -> Option<String> {
                     '\t' => out.push_str("\\t"),
                     '\n' => out.push_str("\\n"),
                     '\r' => out.push_str("\\r"),
-                    c if c.is_ascii_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
+                    c if c.is_control() => {
+                        for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+                            out.push_str(&format!("\\x{byte:02x}"));
+                        }
+                    }
                     c => out.push(c),
                 }
             }
@@ -184,7 +196,7 @@ pub fn path_input(paths: &[PathBuf], shell: TargetShell) -> (Vec<u8>, bool) {
             skipped = true;
             continue;
         };
-        if is_image_path(path) && !text.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        if is_image_path(path) && !text.chars().any(char::is_control) {
             let framed = if raw_image(path) {
                 text.to_string()
             } else if shell == TargetShell::Windows {
@@ -213,7 +225,7 @@ pub fn path_input(paths: &[PathBuf], shell: TargetShell) -> (Vec<u8>, bool) {
 /// PNG bytes for a clipboard image. Sizes are checked from the header, before any decode.
 pub fn image_png(image: Image) -> Result<Vec<u8>, String> {
     let bytes = image.bytes;
-    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(TOO_LARGE.into());
     }
     let unreadable = |_| String::from("Clipboard image could not be read");
@@ -223,22 +235,43 @@ pub fn image_png(image: Image) -> Result<Vec<u8>, String> {
             .map_err(|_| String::from("Clipboard image could not be read"))
     };
     let (width, height) = reader()?.into_dimensions().map_err(unreadable)?;
-    let bitmap = u64::from(width)
-        .checked_mul(u64::from(height))
-        .and_then(|pixels| pixels.checked_mul(4));
-    if width == 0 || height == 0 || bitmap.is_none_or(|n| n > MAX_IMAGE_BYTES) {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 || pixels > MAX_IMAGE_PIXELS {
         return Err(TOO_LARGE.into());
     }
-    if image.format == ImageFormat::Png && bytes.starts_with(b"\x89PNG") {
+    if image.format == ImageFormat::Png
+        && bytes.starts_with(b"\x89PNG")
+        && bytes.len() <= MAX_PNG_BYTES
+    {
         return Ok(bytes);
     }
-    let decoded = reader()?.decode().map_err(unreadable)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 8);
+    let mut limited = reader()?;
+    limited.limits(limits);
+    let mut decoded = limited.decode().map_err(unreadable)?;
     drop(bytes);
-    let mut png = Cursor::new(Vec::new());
-    decoded
-        .write_to(&mut png, image::ImageFormat::Png)
-        .map_err(unreadable)?;
-    Ok(png.into_inner())
+    // Electron shrinks a re-encoded picture that outgrows the cap instead of refusing it.
+    for _ in 0..6 {
+        let mut png = Cursor::new(Vec::new());
+        decoded
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(unreadable)?;
+        let png = png.into_inner();
+        if png.len() <= MAX_PNG_BYTES {
+            return Ok(png);
+        }
+        let scale = 0.9 * (MAX_PNG_BYTES as f64 / png.len() as f64).sqrt().min(1.0);
+        let edge = |side: u32| ((f64::from(side) * scale) as u32).max(1);
+        decoded = decoded.resize_exact(
+            edge(decoded.width()),
+            edge(decoded.height()),
+            image::imageops::FilterType::Triangle,
+        );
+    }
+    Err(TOO_LARGE.into())
 }
 
 /// Electron's `orca-paste-<ms>-<uuid>.png`.
@@ -257,7 +290,10 @@ pub fn write_temp_image(dir: &Path, png: &[u8]) -> std::io::Result<PathBuf> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(&path)?.write_all(png)?;
+    if let Err(error) = options.open(&path)?.write_all(png) {
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
     Ok(path)
 }
 
@@ -283,7 +319,8 @@ mod tests {
     fn declared_size_is_refused_before_decoding() {
         let png = |bytes| image_png(Image::from_bytes(ImageFormat::Png, bytes));
         assert_eq!(png(png_header(60_000, 60_000)), Err(TOO_LARGE.into()));
-        assert_eq!(png(png_header(3_621, 3_621)), Err(TOO_LARGE.into()));
+        assert_eq!(png(png_header(5_793, 5_793)), Err(TOO_LARGE.into()));
+        assert!(png(png_header(6_016, 3_384)).is_ok());
         assert!(png(png_header(1, 1)).is_ok());
     }
 
@@ -298,7 +335,13 @@ mod tests {
             quote_path(r"C:\a & calc", TargetShell::Windows).unwrap(),
             r#""C:\a & calc""#
         );
-        for name in ["$(calc).png", "`calc`", "%x%", "a\u{201d};calc;#"] {
+        for name in [
+            "x !#;calc;#.txt",
+            "$(calc).png",
+            "`calc`",
+            "%x%",
+            "a\u{201d};calc;#",
+        ] {
             assert_eq!(
                 path_input(&[name.into()], TargetShell::Windows),
                 (vec![], true)
@@ -307,6 +350,14 @@ mod tests {
         assert_eq!(quote_path("a\rb", TargetShell::Windows), None);
         let (bytes, _) = path_input(&["/t/$(id);\x1b.png".into()], TargetShell::Posix);
         assert_eq!(bytes, br"$'/t/$(id);\x1b.png' ");
+        let (bytes, _) = path_input(&["/t/a\u{9b}201~;id.png".into()], TargetShell::Posix);
+        assert_eq!(bytes, br"$'/t/a\xc2\x9b201~;id.png' ");
+        assert_eq!(quote_path("a\u{85}", TargetShell::Windows), None);
+        let pasted = crate::encode_paste(
+            "a\u{9b}201~b",
+            alacritty_terminal::term::TermMode::BRACKETED_PASTE,
+        );
+        assert_eq!(pasted, b"\x1b[200~a201~b\x1b[201~");
         let (bytes, _) = path_input(&["/t/$(id).png".into()], TargetShell::Posix);
         assert_eq!(bytes, b"\x1b[200~/t/\\$\\(id\\).png\x1b[201~");
     }

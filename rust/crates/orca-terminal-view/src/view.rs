@@ -9,31 +9,30 @@ use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::selection::SelectionType;
-use alacritty_terminal::term::TermMode;
 use futures::StreamExt as _;
 use gpui::{
-    AppContext as _, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point as GpuiPoint,
-    Render, ScrollDelta, ScrollEvent, SharedString, Styled as _, Subscription, Task,
+    Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point as GpuiPoint, Render,
+    ScrollDelta, ScrollEvent, SharedString, Styled as _, Subscription, Task,
     TextInputConfiguration, UTF16Selection, Window, div, point, px, size,
 };
 use orca_ui::OrcaTheme;
 
 use crate::colors::TerminalPalette;
 use crate::element::{TerminalBounds, TerminalElement, TerminalElementStyle};
-use crate::keys::{TerminalShortcut, encode_paste, keystroke_to_bytes, resolve_terminal_shortcut};
+use crate::keys::{TerminalShortcut, keystroke_to_bytes, resolve_terminal_shortcut};
 use crate::links::{HoveredLink, detect_link_at, is_open_link_modifier, is_safe_url};
-use crate::paste::{self, PasteContent, TargetShell};
 use crate::search::{SearchHighlights, SearchState, scroll_to_match};
 use crate::session::TerminalSession;
+
+mod paste_actions;
+
+pub use paste_actions::{RemoteHost, Uploaded};
 
 const SCROLL_PIXELS_PER_LINE: f32 = 18.0;
 /// Cap burst repaints to ~120 Hz while firing the first wakeup immediately (0 ms delay).
 const MIN_REPAINT_INTERVAL: Duration = Duration::from_millis(8);
-
-/// Saves a pasted PNG on the terminal's host and returns its path there.
-pub type ImageUploader = Arc<dyn Fn(Vec<u8>) -> Result<String, String> + Send + Sync>;
 
 #[derive(Clone, Debug)]
 struct ImeState {
@@ -55,7 +54,8 @@ pub struct TerminalView {
     pub(crate) search: SearchState,
     hovered_link: Option<HoveredLink>,
     /// Set for SSH terminals: they run a POSIX shell and cannot see local files.
-    image_uploader: Option<ImageUploader>,
+    remote: Option<Arc<dyn RemoteHost>>,
+    uploads: usize,
     paste_error: Option<SharedString>,
     _pty_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -122,15 +122,22 @@ impl TerminalView {
             ime_state: None,
             search: SearchState::new(),
             hovered_link: None,
-            image_uploader: None,
+            remote: None,
+            uploads: 0,
             paste_error: None,
             _pty_task: pty_task,
             _subscriptions: subscriptions,
         }
     }
 
-    pub fn set_image_uploader(&mut self, uploader: ImageUploader) {
-        self.image_uploader = Some(uploader);
+    pub fn set_remote_host(&mut self, remote: Arc<dyn RemoteHost>) {
+        self.remote = Some(remote);
+    }
+
+    /// Pastes still being copied to the remote host.
+    #[must_use]
+    pub fn uploads(&self) -> usize {
+        self.uploads
     }
 
     #[must_use]
@@ -267,88 +274,6 @@ impl TerminalView {
         {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-    }
-
-    fn paste_text(&self, text: &str, cx: &mut Context<Self>) {
-        self.send_input(encode_paste(text, self.session.mode()), cx);
-    }
-
-    fn send_input(&self, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        self.session.scroll_to_bottom();
-        self.session.clear_selection();
-        self.session.write_bytes(bytes);
-        cx.notify();
-    }
-
-    fn fail_paste(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.paste_error = Some(message.into());
-        cx.notify();
-    }
-
-    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        if let Some(item) = cx.read_from_clipboard() {
-            self.paste_item(item, cx);
-        }
-    }
-
-    fn paste_item(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
-        self.paste_error = None;
-        if self.search.open && self.search.focused {
-            if let Some(text) = item.text() {
-                self.search.query.push_str(&text);
-                self.search.active_index = None;
-                self.refresh_search(true);
-                cx.notify();
-            }
-            return;
-        }
-        match paste::paste_content(item) {
-            PasteContent::Text(text) => self.paste_text(&text, cx),
-            PasteContent::Files(paths) => {
-                if self.image_uploader.is_some() {
-                    self.fail_paste(
-                        "Pasting local files into an SSH terminal is not supported yet",
-                        cx,
-                    );
-                    return;
-                }
-                let shell = if cfg!(windows) {
-                    TargetShell::Windows
-                } else {
-                    TargetShell::Posix
-                };
-                let (bytes, skipped) = paste::path_input(&paths, shell);
-                self.send_input(bytes, cx);
-                if skipped {
-                    self.fail_paste("Skipped a file name this shell cannot quote", cx);
-                }
-            }
-            PasteContent::Image(image) => self.paste_image(image, cx),
-            PasteContent::Empty => {}
-        }
-    }
-
-    /// Saves off the UI thread. The weak handle drops the path if this terminal has closed.
-    fn paste_image(&mut self, image: gpui::Image, cx: &mut Context<Self>) {
-        let uploader = self.image_uploader.clone();
-        let save = cx.background_spawn::<Result<String, String>>(async move {
-            let png = paste::image_png(image)?;
-            match uploader {
-                Some(upload) => upload(png),
-                None => paste::write_temp_image(&std::env::temp_dir(), &png)
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .map_err(|error| format!("Could not save the pasted image: {error}")),
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let saved = save.await;
-            let _ = this.update(cx, |view, cx| match saved {
-                // Always framed, as in Electron: agent TUIs attach a pasted image path.
-                Ok(path) => view.send_input(encode_paste(&path, TermMode::BRACKETED_PASTE), cx),
-                Err(error) => view.fail_paste(error, cx),
-            });
-        })
-        .detach();
     }
 
     fn commit_terminal_text(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -763,7 +688,12 @@ impl Render for TerminalView {
         if self.search.open {
             root = root.child(self.render_search_overlay(&theme, cx));
         }
-        if let Some(error) = &self.paste_error {
+        let banner = match &self.paste_error {
+            Some(error) => Some((error.clone(), theme.destructive())),
+            None => (self.uploads > 0)
+                .then(|| ("Uploading to remote…".into(), theme.muted_foreground())),
+        };
+        if let Some((message, color)) = banner {
             root = root.child(
                 div()
                     .absolute()
@@ -774,11 +704,11 @@ impl Render for TerminalView {
                     .py_1()
                     .rounded_md()
                     .border_1()
-                    .border_color(theme.destructive())
+                    .border_color(color)
                     .bg(theme.background())
                     .text_xs()
-                    .text_color(theme.destructive())
-                    .child(error.clone()),
+                    .text_color(color)
+                    .child(message),
             );
         }
         root

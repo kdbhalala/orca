@@ -166,41 +166,31 @@ pub fn match_shortcut_for(ks: &Keystroke, is_mac: bool) -> Option<TerminalShortc
 }
 
 /// Encode clipboard text for PTY write, honoring DECSET 2004 bracketed paste.
-/// Strips every raw ESC (`0x1b`) so nested or malformed sequences cannot escape bracketed mode
-/// or inject terminal control sequences.
+/// Strips every ESC and C1 control (U+009B is a one-character CSI), so pasted text cannot
+/// escape bracketed mode or inject terminal control sequences.
 #[must_use]
 pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
-    if mode.contains(TermMode::BRACKETED_PASTE) {
-        let mut out = Vec::with_capacity(
-            BRACKETED_PASTE_START.len() + text.len() + BRACKETED_PASTE_END.len(),
-        );
-        out.extend_from_slice(BRACKETED_PASTE_START.as_bytes());
-        for &b in text.as_bytes() {
-            if b != 0x1b {
-                out.push(b);
-            }
-        }
-        out.extend_from_slice(BRACKETED_PASTE_END.as_bytes());
-        out
-    } else {
-        let mut out = Vec::with_capacity(text.len());
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c == '\x1b' {
-                continue;
-            }
-            if c == '\n' {
-                out.push(b'\r');
-            } else if c == '\r' && chars.peek() == Some(&'\n') {
-                let _ = chars.next();
-                out.push(b'\r');
-            } else {
-                let mut buf = [0u8; 4];
-                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-            }
-        }
-        out
+    let bracketed = mode.contains(TermMode::BRACKETED_PASTE);
+    let mut out = String::with_capacity(text.len() + 12);
+    if bracketed {
+        out.push_str(BRACKETED_PASTE_START);
     }
+    let mut chars = text
+        .chars()
+        .filter(|&c| c != '\x1b' && !('\u{80}'..='\u{9f}').contains(&c))
+        .peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' if !bracketed => out.push('\r'),
+            // CRLF becomes one CR: the LF that follows supplies it.
+            '\r' if !bracketed && chars.peek() == Some(&'\n') => {}
+            c => out.push(c),
+        }
+    }
+    if bracketed {
+        out.push_str(BRACKETED_PASTE_END);
+    }
+    out.into_bytes()
 }
 
 #[derive(Debug, PartialEq, Eq)]

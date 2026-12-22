@@ -344,22 +344,29 @@ async fn upload_file_inner(
         .await
         .map_err(|e| SshError::Sftp(format!("open {remote_path}: {e}")))?;
 
-    let mut buf = vec![0u8; 32 * 1024];
-    loop {
-        let n = local.read(&mut buf).await?;
-        if n == 0 {
-            break;
+    let written = async {
+        let mut buf = vec![0u8; 32 * 1024];
+        loop {
+            let n = local.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            remote
+                .write_all(&buf[..n])
+                .await
+                .map_err(|e| SshError::Sftp(format!("write {remote_path}: {e}")))?;
         }
         remote
-            .write_all(&buf[..n])
+            .shutdown()
             .await
-            .map_err(|e| SshError::Sftp(format!("write {remote_path}: {e}")))?;
+            .map_err(|e| SshError::Sftp(format!("close {remote_path}: {e}")))
     }
-    remote
-        .shutdown()
-        .await
-        .map_err(|e| SshError::Sftp(format!("close {remote_path}: {e}")))?;
-    Ok(())
+    .await;
+    // An exclusive create made this file, so a partial one is ours to remove.
+    if written.is_err() && options.exclusive {
+        let _ = session.remove_file(remote_path).await;
+    }
+    written
 }
 
 async fn open_regular_nofollow(path: &Path) -> Result<tokio::fs::File, std::io::Error> {

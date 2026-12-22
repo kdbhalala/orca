@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod client;
 pub mod config;
+pub mod drop_upload;
 pub mod error;
 pub mod exec_wrap;
 pub mod host_key;
