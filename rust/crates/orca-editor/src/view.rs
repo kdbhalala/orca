@@ -9,6 +9,7 @@ mod bar;
 mod find;
 mod input;
 mod layout;
+pub use layout::text_run;
 mod preview;
 mod tabs;
 mod viewer;

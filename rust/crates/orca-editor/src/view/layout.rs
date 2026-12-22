@@ -60,18 +60,26 @@ fn mono() -> &'static str {
     }
 }
 
-fn run(len: usize, color: Hsla, underline: bool) -> TextRun {
+/// A run of code in the monospace font, shared with the diff view.
+pub fn text_run(len: usize, color: Hsla) -> TextRun {
     TextRun {
         len,
         font: font(mono()),
         color,
         background_color: None,
+        underline: None,
+        strikethrough: None,
+    }
+}
+
+fn run(len: usize, color: Hsla, underline: bool) -> TextRun {
+    TextRun {
         underline: underline.then_some(UnderlineStyle {
             thickness: px(1.),
             color: Some(color),
             wavy: false,
         }),
-        strikethrough: None,
+        ..text_run(len, color)
     }
 }
 
