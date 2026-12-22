@@ -16,8 +16,8 @@ use orca_terminal_view::{DEFAULT_SCROLLBACK, TerminalSession, TerminalView};
 use orca_terminal_view::{SplitAxis, SplitTerminalView, TerminalPalette};
 use orca_theme::ThemeScheme;
 use orca_ui::{
-    AppShell, AppStore, OrcaAssets, PrimitivesGallery, WindowRegistry, WindowRole,
-    default_geometry_path, open_role_window, seed_demo_state,
+    AppStore, OrcaAssets, PrimitivesGallery, WindowRegistry, WindowRole, default_geometry_path,
+    open_role_window, seed_demo_state,
 };
 
 #[cfg(feature = "mimalloc")]
@@ -305,7 +305,7 @@ fn run_headless(cfg: LaunchConfig) -> anyhow::Result<()> {
                 });
                 let handle = gpui::Focusable::focus_handle(term_view.read(cx), cx);
                 window.focus(&handle, cx);
-                cx.new(|cx| AppShell::observed(cx).with_pane_view("pane-shell", term_view.into()))
+                workbench(term_view, cx)
             },
         )?
     };
@@ -360,7 +360,7 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
                 let term_view = cx.new(|cx| TerminalView::new(session, cx));
                 let handle = gpui::Focusable::focus_handle(term_view.read(cx), cx);
                 window.focus(&handle, cx);
-                cx.new(|cx| AppShell::observed(cx).with_pane_view("pane-shell", term_view.into()))
+                workbench(term_view, cx)
             });
         }
     });
@@ -515,4 +515,31 @@ fn encode_b64_simple(input: &[u8]) -> String {
         });
     }
     out
+}
+
+fn workbench(
+    term_view: gpui::Entity<TerminalView>,
+    cx: &mut App,
+) -> gpui::Entity<orca_workbench::WorkbenchShell> {
+    cx.new(|cx| {
+        use orca_workbench::*;
+        let shell = WorkbenchShell::new(
+            &OrcaStateDataSource::from_catalog(&Default::default()),
+            TabGroupLayout::single(vec![WorkbenchTab {
+                id: 1,
+                workspace_id: "local".into(),
+                title: "Terminal".into(),
+                kind: WorkbenchTabKind::Terminal,
+                dirty: false,
+                pinned: false,
+                has_activity: false,
+            }]),
+            AppRailConfig::default(),
+            cx,
+        );
+        shell
+            .tab_groups
+            .update(cx, |tabs, _| tabs.attach_tab_view(1, term_view.into()));
+        shell
+    })
 }

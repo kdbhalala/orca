@@ -5656,6 +5656,7 @@ dependencies = [
  "orca-terminal-view",
  "orca-theme",
  "orca-ui",
+ "orca-workbench",
 ]
 
 [[package]]
@@ -5976,13 +5977,17 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "nucleo-matcher",
  "orca-core",
+ "orca-fs",
+ "orca-git",
  "orca-keymap",
  "orca-state",
  "orca-terminal-view",
  "orca-theme",
  "orca-ui",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
