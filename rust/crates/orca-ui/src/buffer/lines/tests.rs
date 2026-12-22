@@ -95,6 +95,17 @@ fn copy_and_delete_lines() {
 }
 
 #[test]
+fn whole_line_copy_and_paste() {
+    let mut b = buffer("one|\r\ntwo\r\nth|ree");
+    let copied = b.copied_lines();
+    assert_eq!(copied, "one\nthree\n");
+    check("a\r\nb|", |b| b.paste_lines("x\n"), "a\r\nx\r\nb|");
+    b.select_cursors(vec![(0, 0)]);
+    b.paste_lines("z\n");
+    assert_eq!(shown(&b), "z\r\n|one\r\ntwo\r\nthree");
+}
+
+#[test]
 fn comments() {
     let line = |b: &mut Buffer| b.toggle_comment("//", "");
     check("  a|\n\n    b|", line, "  // a|\n\n    // b|");

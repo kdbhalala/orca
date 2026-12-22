@@ -279,7 +279,7 @@ impl Element for TextFieldElement {
 
         for part in self.text.split('\n') {
             let len = part.len();
-            let runs = text_runs(
+            let runs = build_runs(
                 len,
                 byte_offset,
                 &self.font,
@@ -475,9 +475,7 @@ impl Element for TextFieldElement {
     }
 }
 
-/// Runs for one line starting at `line_start`, underlining the IME `marked` bytes.
-#[must_use]
-pub fn text_runs(
+fn build_runs(
     line_len: usize,
     line_start: usize,
     font: &Font,

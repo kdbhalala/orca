@@ -212,6 +212,11 @@ impl Gate {
             }
             "agents" => self.agents(cx)?,
             "loaded" => self.load(cx).await?,
+            "editor-shots" => {
+                self.editor_shots(cx).await?;
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
             "edit-perf" => {
                 self.edit_perf(cx).await?;
                 cx.update(|cx| cx.quit());
@@ -537,6 +542,77 @@ impl Gate {
         Ok(())
     }
 
+    /// Selection, several carets and a long line, in both themes, into `GATE_SHOTS`.
+    async fn editor_shots(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        let path = std::env::current_dir()?.join("sample.rs");
+        let long = "let total = values.iter().map(|value| value * 2).sum::<u32>(); ".repeat(4);
+        std::fs::write(
+            &path,
+            format!(
+                "//! Synthetic sample.\nfn main() {{\n    let value = 1;\n\n    let next = value + 1;\n    println!(\"{{value}} {{next}}\");\n    {long}\n}}\n"
+            ),
+        )?;
+        let build = |cx: &mut App| {
+            cx.new(|cx| Editor::open(Arc::new(Disk(path)), "rs".into(), cx))
+                .into()
+        };
+        self.tab("sample.rs".into(), WorkbenchTabKind::Editor, build, cx)
+            .await?;
+        self.click_center(cx)?;
+        let mac = cfg!(target_os = "macos");
+        let top = if mac { "cmd-up" } else { "ctrl-home" };
+        let next = if mac { "cmd-d" } else { "ctrl-d" };
+        let shots: [(&str, Vec<&str>); 3] = [
+            (
+                "selection",
+                vec![
+                    top,
+                    "down",
+                    "down",
+                    "right",
+                    "right",
+                    "right",
+                    "right",
+                    "shift-down",
+                    "shift-down",
+                    "shift-down",
+                    "shift-right",
+                    "shift-right",
+                ],
+            ),
+            (
+                "carets",
+                vec![
+                    top, "down", "down", "right", "right", "right", "right", "right", "right",
+                    "right", "right", "right", next, next, next,
+                ],
+            ),
+            (
+                "long-line",
+                vec![
+                    "escape", top, "down", "down", "down", "down", "down", "down", "end",
+                ],
+            ),
+        ];
+        for (name, keys) in shots {
+            for key in keys {
+                let key = Keystroke::parse(key)?;
+                AnyWindowHandle::from(self.window)
+                    .update(cx, |_, w, cx| w.dispatch_keystroke(key, cx))?;
+                self.frame(cx)?;
+            }
+            for (dark, theme) in [(true, "dark"), (false, "light")] {
+                self.window
+                    .update(cx, |shell, window, cx| shell.set_theme(dark, window, cx))?;
+                self.frame(cx)?;
+                self.pause(Duration::from_millis(50), cx).await;
+                self.frame(cx)?;
+                self.shot(&format!("editor-{name}-{theme}"), cx)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Key-to-paint and CPU of the editor, with and without Find open (`bench/editor_keys.py`).
     async fn edit_perf(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         let path = PathBuf::from(std::env::var("GATE_FILE")?);
@@ -656,9 +732,9 @@ fn cpu_seconds() -> anyhow::Result<f64> {
         .args(["-o", "cputime=", "-p", &std::process::id().to_string()])
         .output()?;
     let text = String::from_utf8(out.stdout)?;
-    text.trim().split(':').try_fold(0.0, |total, part| {
-        Ok(total * 60.0 + part.parse::<f64>()?)
-    })
+    text.trim()
+        .split(':')
+        .try_fold(0.0, |total, part| Ok(total * 60.0 + part.parse::<f64>()?))
 }
 
 fn prompt_visible(s: &TerminalSession) -> bool {

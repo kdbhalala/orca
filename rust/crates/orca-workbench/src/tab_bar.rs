@@ -125,6 +125,12 @@ impl TabGroupTreeView {
     }
 
     #[cfg(feature = "gate")]
+    pub fn active_editor(&self) -> Option<gpui::Entity<orca_editor::Editor>> {
+        let group = self.layout.groups.get(&self.layout.focused_group_id)?;
+        self.editors.get(&group.active_tab_id?).cloned()
+    }
+
+    #[cfg(feature = "gate")]
     pub fn active_editor_text(&self, cx: &gpui::App) -> Option<String> {
         let group = self.layout.groups.get(&self.layout.focused_group_id)?;
         let active_id = group.active_tab_id?;

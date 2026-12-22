@@ -5,7 +5,7 @@
 mod element;
 mod input;
 
-pub use element::{FieldLayout, text_runs};
+pub use element::FieldLayout;
 
 use std::cell::RefCell;
 use std::fmt;
