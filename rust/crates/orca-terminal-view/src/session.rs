@@ -13,7 +13,7 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 use futures::channel::mpsc as futures_mpsc;
 use orca_agents::status::{TerminalStatusMachine, TerminalStatusSnapshot, TerminalStatusUpdate};
 use orca_pty::{PtyEnvOptions, PtyError, PtyOptions, PtySession, ShellRequest};
@@ -485,6 +485,19 @@ impl TerminalSession {
         self.metadata.lock().ok().and_then(|m| m.cwd.clone())
     }
 
+    /// Applies the default cursor and history length; a program's own cursor choice still wins.
+    pub fn configure(&self, cursor: CursorShape, scrollback: usize) {
+        self.term.lock().set_options(Config {
+            scrolling_history: scrollback.clamp(1_000, 50_000),
+            kitty_keyboard: false,
+            default_cursor_style: CursorStyle {
+                shape: cursor,
+                blinking: false,
+            },
+            ..Config::default()
+        });
+    }
+
     /// Registers a non-blocking callback for agent-status changes and exits.
     /// Does not require the terminal view to be visible.
     pub fn set_status_sink(&self, sink: StatusSink) {
@@ -603,7 +616,7 @@ impl TerminalSession {
     pub fn pid(&self) -> Option<u32> {
         self.desktop
             .as_ref()
-            .and_then(|d| d.pid)
+            .and_then(Desktop::pid)
             .or_else(|| self.pty.as_ref().and_then(|p| p.pid()))
     }
 

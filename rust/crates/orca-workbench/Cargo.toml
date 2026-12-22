@@ -24,6 +24,7 @@ orca-git = { path = "../orca-git" }
 orca-keymap = { path = "../orca-keymap" }
 orca-os = { path = "../orca-os" }
 orca-state = { path = "../orca-state" }
+orca-terminal = { path = "../orca-terminal" }
 orca-ssh = { path = "../orca-ssh" }
 russh = "=0.66.1"
 orca-terminal-view = { path = "../orca-terminal-view" }
@@ -44,7 +45,6 @@ name = "shot_workbench"
 required-features = ["headless-render"]
 
 [dev-dependencies]
-orca-terminal = { path = "../orca-terminal" }
 libc = "0.2"
 rand = "0.10"
 russh-sftp = "=4.0.0"

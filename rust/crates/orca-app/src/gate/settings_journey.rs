@@ -1,0 +1,84 @@
+//! Open Settings by keyboard, change theme and terminal font size, relaunch, still applied.
+
+use super::{Gate, WAIT_TIMEOUT};
+use gpui::AsyncApp;
+use orca_terminal_view::TerminalPrefs;
+use orca_ui::OrcaTheme;
+
+const SECTIONS: [&str; 4] = ["general", "appearance", "terminal", "notifications"];
+
+pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    gate.wait_for(
+        "terminal ready",
+        |cx| !gate.screen_text(cx).trim().is_empty(),
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    if std::env::var_os("GATE_FIRST").is_none() {
+        return applied(cx);
+    }
+
+    gate.press_spec("cmd-,", cx)?;
+    anyhow::ensure!(open(gate, cx)?, "Cmd-, did not open Settings");
+    // General → Appearance → theme row → pick Light.
+    for key in ["down", "enter", "enter", "down", "down", "enter"] {
+        gate.press_spec(key, cx)?;
+    }
+    // Back up to the Terminal section → font size → one step larger.
+    for key in ["up", "up", "enter", "down", "right"] {
+        gate.press_spec(key, cx)?;
+    }
+    gate.frame(cx)?;
+    applied(cx)?;
+    gate.press_spec("escape", cx)?;
+    anyhow::ensure!(!open(gate, cx)?, "Escape did not close Settings");
+    gate.run_shell_command("echo settings-closed", cx).await?;
+    gate.wait_term_contains("settings-closed", WAIT_TIMEOUT, cx)
+        .await?;
+
+    screenshots(gate, "light", cx)?;
+    // Appearance → theme → Dark, shoot, then back to Light for the relaunch check.
+    theme(gate, "up", cx)?;
+    screenshots(gate, "dark", cx)?;
+    theme(gate, "down", cx)?;
+    applied(cx)
+}
+
+fn open(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<bool> {
+    gate.window
+        .update(cx, |shell, _, _| shell.is_settings_open())
+}
+
+fn theme(gate: &Gate, direction: &'static str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    gate.press_spec("cmd-,", cx)?;
+    for key in ["down", "enter", "enter", direction, "enter", "escape"] {
+        gate.press_spec(key, cx)?;
+    }
+    gate.frame(cx)?;
+    Ok(())
+}
+
+fn screenshots(gate: &Gate, theme: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    gate.press_spec("cmd-,", cx)?;
+    for (i, section) in SECTIONS.iter().enumerate() {
+        if i > 0 {
+            gate.press_spec("down", cx)?;
+        }
+        gate.frame(cx)?;
+        gate.shot(&format!("settings-{section}-{theme}"), cx)?;
+    }
+    gate.press_spec("escape", cx)
+}
+
+fn applied(cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let (dark, size) = cx.update(|cx| {
+        (
+            OrcaTheme::from_app(cx).is_dark(),
+            TerminalPrefs::get(cx).map(|p| p.font_size),
+        )
+    });
+    anyhow::ensure!(!dark, "The light theme is not applied");
+    anyhow::ensure!(size == Some(15.0), "Terminal font size is {size:?}, not 15");
+    Ok(())
+}

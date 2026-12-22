@@ -8,6 +8,7 @@ mod host;
 mod quick_commands;
 mod selector;
 mod settings;
+pub use settings::Profile;
 mod workspace;
 
 use std::collections::{BTreeMap, HashMap};
@@ -112,8 +113,10 @@ pub struct Deps {
     pub capabilities: Vec<String>,
     pub catalog: WorkspaceCatalog,
     pub git: Arc<GitRunner>,
-    /// Profile-state SQLite authority backing `settings.*`, `ui.*`, and workspace catalog writes.
+    /// Profile-state SQLite authority backing workspace catalog writes.
     pub state: Option<ProfileStateStore>,
+    /// The same authority as `settings.*` and `ui.*` see it.
+    pub profile: Profile,
     pub settings_fallback: Arc<RwLock<SettingsSnapshot>>,
     pub ui_fallback: Arc<RwLock<Map<String, Value>>>,
     pub ssh_targets: Vec<SshTargetSummary>,
@@ -133,6 +136,7 @@ impl Deps {
             catalog,
             git: Arc::new(GitRunner::default()),
             state: None,
+            profile: Profile::default(),
             settings_fallback: Arc::new(RwLock::new(SettingsSnapshot::default())),
             ui_fallback: Arc::new(RwLock::new(Map::new())),
             ssh_targets: Vec::new(),
@@ -142,6 +146,7 @@ impl Deps {
 
     pub fn with_state(mut self, state: ProfileStateStore) -> Self {
         self.catalog.attach_state(state.clone());
+        self.profile = state.clone().into();
         self.state = Some(state);
         self
     }

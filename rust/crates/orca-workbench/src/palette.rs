@@ -128,8 +128,13 @@ impl WorkbenchShell {
                 k.modifiers.control && k.modifiers.shift
             }
         {
+            self.close_settings(w, cx);
             self.open_dialog(false, cx);
             cx.stop_propagation();
+            return;
+        }
+        if self.dialog.is_none() && self.confirm.is_none() && self.settings.page.is_some() {
+            self.settings_key(e, w, cx);
             return;
         }
         if self.dialog.is_none() {

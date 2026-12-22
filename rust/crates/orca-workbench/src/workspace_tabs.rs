@@ -9,7 +9,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
-use orca_terminal_view::{DEFAULT_SCROLLBACK, SplitTerminalView, TerminalSession, TerminalView};
+use orca_terminal_view::{SplitTerminalView, TerminalSession, TerminalView};
 use orca_ui::primitives::{PaneCard, PaneSurfacePolarity};
 use orca_ui::{LucideIcon, OrcaTheme, icon};
 
@@ -124,7 +124,14 @@ impl TabGroupTreeView {
             return;
         }
 
-        if ws.host_kind == HostKind::Local && self.restore_tabs(ws.id.clone(), window, cx) {
+        if ws.host_kind == HostKind::Local
+            && self.restore_tabs(
+                ws.id.clone(),
+                ws.path.as_deref().map(std::path::Path::new),
+                window,
+                cx,
+            )
+        {
             return;
         }
         let initial_tab = WorkbenchTab {
@@ -154,7 +161,14 @@ impl TabGroupTreeView {
         self.active_workspace_record = Some(ws.clone());
         self.active_workspace_is_folder = ws.kind.is_folder();
         self.active_workspace_path = ws.path.as_ref().map(|p| PathBuf::from(p.as_ref()));
-        if ws.host_kind == HostKind::Local && self.restore_tabs(ws.id.clone(), window, cx) {
+        if ws.host_kind == HostKind::Local
+            && self.restore_tabs(
+                ws.id.clone(),
+                ws.path.as_deref().map(std::path::Path::new),
+                window,
+                cx,
+            )
+        {
             return;
         }
         let tab_id = self
@@ -307,11 +321,11 @@ impl TabGroupTreeView {
             &cwd,
             120,
             36,
-            DEFAULT_SCROLLBACK,
+            orca_terminal_view::scrollback(),
         ) {
             Ok(s) => s,
             Err(err) => {
-                let fallback = TerminalSession::headless(120, 36, DEFAULT_SCROLLBACK);
+                let fallback = TerminalSession::headless(120, 36, orca_terminal_view::scrollback());
                 fallback.feed_bytes(
                     format!("Failed to start {}: {err}\r\n", agent.spec.display_name).as_bytes(),
                 );
@@ -368,6 +382,7 @@ impl TabGroupTreeView {
             return;
         }
         if let Some(cb) = self.on_request_close_tab.clone()
+            && self.confirm_running_close
             && self.tab_has_running_process(tab_id, cx)
         {
             let title = self

@@ -9,6 +9,7 @@ use gpui::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
+use orca_keymap::gpui_keymap::OpenSettings;
 use orca_ui::icons::icon_sm;
 use orca_ui::primitives::{Badge, BadgeVariant, Scrollbar, ScrollbarVariant};
 use orca_ui::{LucideIcon, OrcaTheme, icon};
@@ -625,7 +626,15 @@ impl Render for LeftSidebarView {
                             .pb(px(2.0))
                             .gap(px(2.0))
                             .child(footer_row(LucideIcon::Search, "Jump to…", &theme))
-                            .child(footer_row(LucideIcon::Settings, "Settings", &theme)),
+                            .child(
+                                div()
+                                    .id("sidebar-settings")
+                                    .relative()
+                                    .child(footer_row(LucideIcon::Settings, "Settings", &theme))
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(OpenSettings), cx);
+                                    }),
+                            ),
                     ),
             )
             .child(

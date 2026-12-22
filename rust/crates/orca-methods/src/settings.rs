@@ -1,16 +1,88 @@
 //! Settings (`settings.get`, `settings.update`) and client UI state (`ui.get`, `ui.set`)
 //! backed by `orca-state::ProfileStateStore` with an in-memory fallback for DB-less tests.
 
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use orca_core::models::settings::{SettingsGetResult, SettingsSnapshot};
 use orca_rpc::RpcError;
 use orca_state::{DomainMutation, ProfileStateStore, types::domains};
 use serde_json::{Map, Value, json};
+use tokio::sync::OnceCell;
 
 use crate::error::{from_state_error, invalid_argument, runtime_error};
 use crate::quick_commands::{KEY, Update};
 use crate::{Deps, MethodRouter};
+
+/// The profile database behind `settings.*` and `ui.*`.
+#[derive(Clone, Default)]
+pub struct Profile {
+    open: Option<ProfileStateStore>,
+    /// Data root whose database the first write creates.
+    create: Option<Arc<(PathBuf, OnceCell<ProfileStateStore>)>>,
+    /// Why writes are refused; never answer them from memory, which would lose them.
+    refused: Option<Arc<str>>,
+}
+
+impl Profile {
+    /// `orcad serve --desktop`: opens a current database, never migrates or overwrites another
+    /// version, and leaves a missing one to the first write.
+    pub async fn desktop(root: PathBuf) -> Self {
+        let path = orca_state::profile_state_db_file(&root, "default");
+        if !path.is_file() {
+            return Self {
+                create: Some(Arc::new((root, OnceCell::new()))),
+                ..Self::default()
+            };
+        }
+        let open = match ProfileStateStore::open_read_only(&path, "default", false).await {
+            Ok(_) => ProfileStateStore::open_profile(&root, "default").await,
+            // Readable, but every write fails with the store's read-only error.
+            Err(orca_state::Error::NewerSchema { .. }) => {
+                ProfileStateStore::open(&path, "default").await
+            }
+            Err(error) => Err(error),
+        };
+        match open {
+            Ok(open) => Self::from(open),
+            Err(error) => Self {
+                refused: Some(format!("Settings are read-only: {error}").into()),
+                ..Self::default()
+            },
+        }
+    }
+
+    /// The store that already exists, if any.
+    pub fn store(&self) -> Option<&ProfileStateStore> {
+        self.open
+            .as_ref()
+            .or_else(|| self.create.as_ref().and_then(|c| c.1.get()))
+    }
+
+    async fn for_write(&self) -> Result<Option<&ProfileStateStore>, RpcError> {
+        if let Some(reason) = &self.refused {
+            return Err(runtime_error(reason.to_string()));
+        }
+        if let Some(create) = &self.create {
+            let (root, cell) = &**create;
+            return cell
+                .get_or_try_init(|| ProfileStateStore::open_profile(root, "default"))
+                .await
+                .map(Some)
+                .map_err(from_state_error);
+        }
+        Ok(self.open.as_ref())
+    }
+}
+
+impl From<ProfileStateStore> for Profile {
+    fn from(open: ProfileStateStore) -> Self {
+        Self {
+            open: Some(open),
+            ..Self::default()
+        }
+    }
+}
 
 fn merge_object(base: &mut Map<String, Value>, patch: &Map<String, Value>) {
     for (k, v) in patch {
@@ -122,22 +194,24 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
         ("settings.getTerminalQuickCommands", false),
         ("settings.updateTerminalQuickCommands", true),
     ] {
-        let state = deps.state.clone();
+        let profile = deps.profile.clone();
         let fallback = deps.settings_fallback.clone();
         router.insert(
             name,
             Arc::new(move |params, caller| {
-                let state = state.clone();
+                let profile = profile.clone();
                 let fallback = fallback.clone();
                 let legacy = matches!(caller, orca_rpc::Caller::Paired(_));
                 Box::pin(async move {
                     let mut settings = if write {
                         let update: Update = serde_json::from_value(params)
                             .map_err(|e| invalid_argument(e.to_string()))?;
-                        write_settings(state.as_ref(), &fallback, |s| update.apply(s, legacy))
-                            .await?
+                        write_settings(profile.for_write().await?, &fallback, |s| {
+                            update.apply(s, legacy)
+                        })
+                        .await?
                     } else {
-                        read_settings(state.as_ref(), &fallback).await?
+                        read_settings(profile.store(), &fallback).await?
                     };
                     let mut commands = settings.extra.remove(KEY).unwrap_or_else(|| json!([]));
                     if legacy && let Some(list) = commands.as_array_mut() {
@@ -148,15 +222,15 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
             }),
         );
     }
-    let state = deps.state.clone();
+    let profile = deps.profile.clone();
     let fallback = deps.settings_fallback.clone();
     router.insert(
         "settings.get",
         Arc::new(move |_params, _caller| {
-            let state = state.clone();
+            let profile = profile.clone();
             let fallback = fallback.clone();
             Box::pin(async move {
-                let mut settings = read_settings(state.as_ref(), &fallback).await?;
+                let mut settings = read_settings(profile.store(), &fallback).await?;
                 settings.extra.remove(KEY);
                 serde_json::to_value(SettingsGetResult { settings })
                     .map_err(|e| runtime_error(e.to_string()))
@@ -164,33 +238,36 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
         }),
     );
 
-    let state = deps.state.clone();
+    let profile = deps.profile.clone();
     let fallback = deps.settings_fallback.clone();
     router.insert(
         "settings.update",
         Arc::new(move |params, _caller| {
-            let state = state.clone();
+            let profile = profile.clone();
             let fallback = fallback.clone();
             Box::pin(async move {
                 let patch = params
                     .as_object()
                     .ok_or_else(|| invalid_argument("settings.update expects an object"))?;
-                let mut settings = write_settings(state.as_ref(), &fallback, |current| {
-                    if patch.contains_key(KEY) {
-                        return Err(invalid_argument("Use settings.updateTerminalQuickCommands"));
-                    }
-                    let mut obj = serde_json::to_value(&*current)
-                        .map_err(|e| runtime_error(e.to_string()))?;
-                    merge_object(
-                        obj.as_object_mut()
-                            .ok_or_else(|| runtime_error("Invalid settings"))?,
-                        patch,
-                    );
-                    *current =
-                        serde_json::from_value(obj).map_err(|e| invalid_argument(e.to_string()))?;
-                    Ok(())
-                })
-                .await?;
+                let mut settings =
+                    write_settings(profile.for_write().await?, &fallback, |current| {
+                        if patch.contains_key(KEY) {
+                            return Err(invalid_argument(
+                                "Use settings.updateTerminalQuickCommands",
+                            ));
+                        }
+                        let mut obj = serde_json::to_value(&*current)
+                            .map_err(|e| runtime_error(e.to_string()))?;
+                        merge_object(
+                            obj.as_object_mut()
+                                .ok_or_else(|| runtime_error("Invalid settings"))?,
+                            patch,
+                        );
+                        *current = serde_json::from_value(obj)
+                            .map_err(|e| invalid_argument(e.to_string()))?;
+                        Ok(())
+                    })
+                    .await?;
                 settings.extra.remove(KEY);
                 serde_json::to_value(SettingsGetResult { settings })
                     .map_err(|e| runtime_error(e.to_string()))
@@ -198,26 +275,26 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
         }),
     );
 
-    let state = deps.state.clone();
+    let profile = deps.profile.clone();
     let ui_fallback = deps.ui_fallback.clone();
     router.insert(
         "ui.get",
         Arc::new(move |_params, _caller| {
-            let state = state.clone();
+            let profile = profile.clone();
             let ui_fallback = ui_fallback.clone();
             Box::pin(async move {
-                let ui = read_ui(state.as_ref(), &ui_fallback).await?;
+                let ui = read_ui(profile.store(), &ui_fallback).await?;
                 Ok(json!({ "ui": ui }))
             })
         }),
     );
 
-    let state = deps.state.clone();
+    let profile = deps.profile.clone();
     let ui_fallback = deps.ui_fallback.clone();
     router.insert(
         "ui.set",
         Arc::new(move |params, caller| {
-            let state = state.clone();
+            let profile = profile.clone();
             let ui_fallback = ui_fallback.clone();
             Box::pin(async move {
                 let patch = params
@@ -230,7 +307,7 @@ pub fn register(router: &mut MethodRouter, deps: &Deps) {
                         "Only the desktop can change hook trust.",
                     ));
                 }
-                let ui = write_ui(state.as_ref(), &ui_fallback, patch).await?;
+                let ui = write_ui(profile.for_write().await?, &ui_fallback, patch).await?;
                 Ok(json!({ "ui": ui }))
             })
         }),

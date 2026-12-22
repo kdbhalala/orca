@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 use std::{
     io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::Duration,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -144,9 +144,58 @@ impl Client {
         }
         result
     }
+    /// One request on the local transport: the result, or the daemon's message.
+    pub async fn call(&self, method: &str, params: Value) -> io::Result<Value> {
+        timeout(Duration::from_secs(5), async {
+            let mut s = self.connect().await?;
+            let mut req = serde_json::to_vec(&json!({
+                "method":method,"authToken":self.token,"id":"desktop","params":params
+            }))?;
+            req.push(b'\n');
+            s.write_all(&req).await?;
+            let mut lines = BufReader::new(s).take(8 * 1024 * 1024).lines();
+            while let Some(line) = lines.next_line().await? {
+                let mut reply: Value = serde_json::from_str(&line)?;
+                if reply["_keepalive"] == true {
+                    continue;
+                }
+                if reply["ok"] != true {
+                    let message = reply["error"]["message"]
+                        .as_str()
+                        .unwrap_or("request failed");
+                    return Err(io::Error::other(message.to_owned()));
+                }
+                return Ok(reply["result"].take());
+            }
+            Err(io::ErrorKind::UnexpectedEof.into())
+        })
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+    }
+    /// Waits for the orcad under `root`, starting `binary` if none answers. A first launch on a
+    /// busy machine can take many seconds; a process we start never outlives a failed wait.
     pub async fn ensure(root: &Path, binary: &Path) -> io::Result<Self> {
-        let mut started = false;
-        for _ in 0..150 {
+        let mut started: Option<Child> = None;
+        let result = Self::wait_for(root, binary, &mut started).await;
+        if let Some(mut child) = started {
+            if result.is_err() {
+                let _ = child.kill();
+            }
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        result
+    }
+
+    async fn wait_for(root: &Path, binary: &Path, started: &mut Option<Child>) -> io::Result<Self> {
+        let begun = Instant::now();
+        loop {
+            // Read before probing: a child that exits mid-probe is caught next time round.
+            let exited = match started.as_mut() {
+                Some(child) => child.try_wait()?.map(|status| (child.id(), status)),
+                None => None,
+            };
             if let Ok(client) = Self::discover(root) {
                 match client.open(json!({"probe":true})).await {
                     Ok(_) => return Ok(client),
@@ -158,36 +207,85 @@ impl Client {
                     Err(e) => return Err(e),
                 }
             }
-            if !started {
-                let mut c = Command::new(binary);
-                c.args(["serve", "--desktop", "--no-pairing", "--json", "--data-dir"])
-                    .arg(root)
-                    .env("ORCA_USER_DATA", root)
-                    .env("ORCA_USER_DATA_PATH", root)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::CommandExt;
-                    // SAFETY: setsid is async-signal-safe and touches no Rust locks.
-                    unsafe {
-                        c.pre_exec(|| nix::unistd::setsid().map(|_| ()).map_err(Into::into));
-                    }
-                }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    c.creation_flags(0x00000008 | 0x00000200);
-                }
-                let mut child = c.spawn()?;
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                started = true;
+            if let Some((pid, status)) = exited
+                && !owned_by_another(root, pid)
+            {
+                return Err(io::Error::other(format!(
+                    "orcad exited before it was ready ({status})"
+                )));
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            if started.is_none() {
+                *started = Some(spawn(root, binary)?);
+            }
+            let waited = begun.elapsed();
+            if waited >= START_LIMIT {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let pause = if waited < Duration::from_secs(1) {
+                10
+            } else {
+                100
+            };
+            tokio::time::sleep(Duration::from_millis(pause)).await;
         }
-        Err(io::ErrorKind::TimedOut.into())
+    }
+}
+
+const START_LIMIT: Duration = Duration::from_secs(15);
+
+fn spawn(root: &Path, binary: &Path) -> io::Result<Child> {
+    let mut c = Command::new(binary);
+    c.args(["serve", "--desktop", "--no-pairing", "--json", "--data-dir"])
+        .arg(root)
+        .env("ORCA_USER_DATA", root)
+        .env("ORCA_USER_DATA_PATH", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe and touches no Rust locks.
+        unsafe {
+            c.pre_exec(|| nix::unistd::setsid().map(|_| ()).map_err(Into::into));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x00000008 | 0x00000200);
+    }
+    c.spawn()
+}
+
+/// Whether the instance lock names a live process other than `ours`.
+fn owned_by_another(root: &Path, ours: u32) -> bool {
+    std::fs::read(root.join("orcad.lock"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["pid"].as_u64())
+        .and_then(|pid| u32::try_from(pid).ok())
+        .is_some_and(|pid| pid != ours && alive(pid))
+}
+
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+    i32::try_from(pid)
+        .is_ok_and(|p| matches!(kill(Pid::from_raw(p), None), Ok(()) | Err(Errno::EPERM)))
+}
+
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the handle is checked for null and closed exactly once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        CloseHandle(handle);
+        true
     }
 }

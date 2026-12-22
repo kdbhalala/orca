@@ -5,5 +5,5 @@ mod osc;
 mod snapshot;
 
 pub use engine::{Engine, EngineConfig, IdleEngine, WriteOutcome};
-pub use osc::{OscEvent, OscScanner};
+pub use osc::{OscEvent, OscScanner, is_plain_local_path};
 pub use snapshot::{TerminalModes, TerminalSnapshot};

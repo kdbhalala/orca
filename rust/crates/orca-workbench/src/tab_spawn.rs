@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{AppContext as _, Context, Entity, SharedString};
-use orca_terminal_view::{DEFAULT_SCROLLBACK, SplitTerminalView, TerminalSession, TerminalView};
+use orca_terminal_view::{SplitTerminalView, TerminalSession, TerminalView};
 
 use crate::tab_bar::TabGroupTreeView;
 use crate::tab_groups::TabId;
@@ -18,14 +18,14 @@ pub(crate) fn default_shell_dir() -> PathBuf {
 
 pub(crate) fn spawn_shell_or_error(cwd: &Path) -> TerminalSession {
     if !cwd.is_dir() {
-        let fallback = TerminalSession::headless(120, 36, DEFAULT_SCROLLBACK);
+        let fallback = TerminalSession::headless(120, 36, orca_terminal_view::scrollback());
         fallback.feed_bytes(format!("Folder not found: {}\r\n", cwd.display()).as_bytes());
         return fallback;
     }
-    match TerminalSession::spawn_shell_in_dir(cwd, 120, 36, DEFAULT_SCROLLBACK) {
+    match TerminalSession::spawn_shell_in_dir(cwd, 120, 36, orca_terminal_view::scrollback()) {
         Ok(session) => session,
         Err(err) => {
-            let fallback = TerminalSession::headless(120, 36, DEFAULT_SCROLLBACK);
+            let fallback = TerminalSession::headless(120, 36, orca_terminal_view::scrollback());
             fallback.feed_bytes(format!("Failed to start local shell: {err}\r\n").as_bytes());
             fallback
         }
@@ -45,8 +45,10 @@ pub(crate) fn make_split_for_dir(
         if local {
             spawn_shell_or_error(path)
         } else {
-            TerminalSession::in_process_shell(path, DEFAULT_SCROLLBACK)
-                .unwrap_or_else(|_| TerminalSession::headless(120, 36, DEFAULT_SCROLLBACK))
+            TerminalSession::in_process_shell(path, orca_terminal_view::scrollback())
+                .unwrap_or_else(|_| {
+                    TerminalSession::headless(120, 36, orca_terminal_view::scrollback())
+                })
         }
     };
     let session = match initial {
@@ -75,6 +77,8 @@ pub(crate) fn make_split_for_dir(
 pub struct Startup {
     pub source: crate::OrcaStateDataSource,
     first: Option<(PathBuf, TerminalSession)>,
+    /// Stored settings and why they could not be read, for the first frame.
+    pub settings: (serde_json::Map<String, serde_json::Value>, Option<String>),
 }
 impl Startup {
     pub fn prepare() -> Self {
@@ -82,6 +86,13 @@ impl Startup {
             eprintln!("Workspace catalog unavailable: {e}");
             crate::OrcaStateDataSource::from_catalog(&Default::default())
         });
+        let settings = TerminalSession::daemon_root()
+            .map(crate::settings::sync::read)
+            .unwrap_or_default();
+        // The first shell keeps the history length it starts with.
+        let rows =
+            crate::settings::model::Values(settings.0.clone()).number("terminalScrollbackRows");
+        orca_terminal_view::set_scrollback(rows as usize);
         let first = TerminalSession::daemon_root().and_then(|root| {
             if root.join("terminal-layout.json").exists() {
                 return None;
@@ -99,7 +110,11 @@ impl Startup {
             let session = spawn_shell_or_error(&cwd);
             Some((cwd, session))
         });
-        Self { source, first }
+        Self {
+            source,
+            first,
+            settings,
+        }
     }
 }
 impl Drop for Startup {

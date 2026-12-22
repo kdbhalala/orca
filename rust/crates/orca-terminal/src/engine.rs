@@ -377,6 +377,7 @@ impl IdleEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alacritty_terminal::index::{Column, Line};
 
     fn eng() -> Engine {
         Engine::new(EngineConfig {
@@ -404,6 +405,36 @@ mod tests {
         let s2 = b.snapshot(None);
         assert_eq!(s1, s2);
         assert!(s1.snapshot_ansi.contains("line 0") && s1.snapshot_ansi.ends_with("H"));
+    }
+
+    /// Every cell with its wrap flag, and both cursors with their pending-wrap state.
+    fn screen(e: &Engine) -> impl PartialEq + std::fmt::Debug {
+        let grid = e.term.grid();
+        let cells: Vec<_> = (-(grid.history_size() as i32)..grid.screen_lines() as i32)
+            .flat_map(|line| (0..grid.columns()).map(move |x| grid[Line(line)][Column(x)].clone()))
+            .collect();
+        let cursor = [&grid.cursor, &grid.saved_cursor].map(|c| (c.point, c.input_needs_wrap));
+        (cells, cursor)
+    }
+
+    #[test]
+    fn snapshot_round_trips_wrapped_edges() {
+        let full = "x".repeat(20);
+        for input in [
+            full.clone(),
+            format!("{full} "),
+            format!("{full}     \r\nnext"),
+            format!("{full}yyyyy\x1b[2K"),
+            format!("{}漢字", "a".repeat(19)),
+            format!("{}漢", "a".repeat(18)),
+            format!("{full}\x1b7\r\nnext"),
+            format!("1\r\n2\r\n3\r\n{full} \r\n4\r\n5\r\n6\r\n7"),
+        ] {
+            let mut a = eng();
+            a.write(input.as_bytes());
+            let b = Engine::restore(&a.snapshot(None), 1000);
+            assert_eq!(screen(&a), screen(&b), "{input:?}");
+        }
     }
 
     #[test]

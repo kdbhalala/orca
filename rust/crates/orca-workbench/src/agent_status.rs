@@ -114,13 +114,14 @@ pub struct AgentStatusHub {
     notifier: Option<Rc<Notifier>>,
     admitted: VecDeque<(NotificationTarget, NotificationMessage)>,
     window_focused: bool,
+    /// Another page is drawn over the tabs, so nothing there is being looked at.
+    covered: bool,
     #[cfg(any(test, feature = "gate"))]
     window_focused_override: Option<bool>,
     pending: HashMap<String, Announcement>,
     /// Unread counts this hub wrote, so persisted unread flags it never touched survive.
     written_unread: HashMap<SharedString, usize>,
     timer: Option<Task<()>>,
-    // No keep-awake guard: Electron defaults `keepComputerAwakeWhileAgentsRun` to false.
     _drain_task: Option<Task<()>>,
 }
 
@@ -141,6 +142,7 @@ impl AgentStatusHub {
                 notifier: None,
                 admitted: VecDeque::new(),
                 window_focused: false,
+                covered: false,
                 #[cfg(any(test, feature = "gate"))]
                 window_focused_override: None,
                 pending: HashMap::new(),
@@ -158,6 +160,14 @@ impl AgentStatusHub {
 
     pub fn set_drain_task(&mut self, task: Task<()>) {
         self._drain_task = Some(task);
+    }
+
+    pub fn set_settings(&mut self, settings: NotificationSettings) {
+        self.settings = settings;
+    }
+
+    pub fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
     }
 
     pub fn set_window_focused(&mut self, focused: bool) {
@@ -320,7 +330,7 @@ impl AgentStatusHub {
             workspace_muted: self.ledger.is_workspace_muted(ws_id.as_ref()),
             has_live_session: true,
             workspace_is_active,
-            surface_is_viewed: window_focused && tab_is_on_screen,
+            surface_is_viewed: window_focused && tab_is_on_screen && !self.covered,
         };
         let decision = resolve_agent_attention(&req);
         if !matches!(decision, AgentAttentionDecision::Admitted { .. }) {
@@ -386,7 +396,7 @@ impl AgentStatusHub {
         status_bar: &Entity<StatusBarView>,
         cx: &mut App,
     ) {
-        if !self.effective_window_focused() {
+        if !self.effective_window_focused() || self.covered {
             return;
         }
         let Some(ws_id) = sidebar_model.read(cx).active_workspace_id.clone() else {

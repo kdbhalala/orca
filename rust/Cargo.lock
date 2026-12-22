@@ -6055,6 +6055,7 @@ name = "orca-terminal"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "libc",
  "memchr",
  "serde",
  "serde_json",

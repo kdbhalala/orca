@@ -29,6 +29,7 @@ DEFAULT_TMP_PARENT = (
 JOURNEYS = [
     "golden-fresh-profile-terminal",
     "golden-restart-terminals",
+    "golden-settings-persist",
     "golden-shell-command",
     "golden-agent-tui-launch",
     "golden-shell-after-agent-exit",
@@ -293,7 +294,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
         leaked_files: list[str] = []
         child_pids: list[int] = []
 
-        if journey == "golden-restart-terminals":
+        if journey in ("golden-restart-terminals", "golden-settings-persist"):
             try:
                 sp.run([binary], cwd=folder, env=dict(env, GATE_FIRST="1"),
                        input="\n", text=True, check=True, timeout=20)

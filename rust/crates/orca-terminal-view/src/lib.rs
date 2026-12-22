@@ -8,6 +8,7 @@ pub mod keys;
 mod layout;
 pub mod links;
 pub mod paste;
+mod prefs;
 pub mod search;
 mod search_bar;
 pub mod session;
@@ -15,6 +16,7 @@ pub mod split;
 pub mod split_layout;
 pub mod view;
 
+pub use alacritty_terminal::vte::ansi::CursorShape;
 pub use colors::TerminalPalette;
 pub use element::{TerminalBounds, TerminalElement, TerminalElementStyle};
 pub use floating::{FloatingDragKind, FloatingRect, FloatingTerminalState};
@@ -35,6 +37,7 @@ pub use orca_os::process::pty_retire::ROOT_SHELL_HANGUP_GRACE;
 pub use orca_os::process::{effective_path, login_shell_path};
 pub use orca_pty::retire_many;
 pub use paste::{PasteContent, paste_content};
+pub use prefs::{TerminalPrefs, scrollback, set_scrollback};
 pub use search::{
     MAX_SEARCH_MATCHES, MatchHighlight, SearchHighlights, SearchMatch, SearchState, find_matches,
     scroll_to_match,

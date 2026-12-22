@@ -5,9 +5,9 @@ use crate::{
 };
 use gpui::{App, AppContext, Context, SharedString, Window};
 use orca_state::PaneLayoutNode as Node;
+use orca_terminal::is_plain_local_path;
 use orca_terminal_view::{
-    DEFAULT_SCROLLBACK, SplitAxis, SplitLayout, SplitNode, SplitTerminalView, TerminalSession,
-    TerminalView,
+    SplitAxis, SplitLayout, SplitNode, SplitTerminalView, TerminalSession, TerminalView,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -104,7 +104,6 @@ fn valid(l: &Layout) -> bool {
                     && leaves.into_iter().eq(t.panes.keys().copied())
                     && t.panes.iter().all(|(id, p)| {
                         *id < u64::MAX - 1
-                            && p.cwd.is_absolute()
                             && match (&p.instance, p.session) {
                                 (None, None) => true,
                                 (Some(name), Some(id)) => !name.is_empty() && id > 0,
@@ -113,6 +112,12 @@ fn valid(l: &Layout) -> bool {
                     })
             })
         })
+}
+/// A saved folder outside the workspace must be a plain local path, never a network share.
+fn restorable(cwd: &Path, root: Option<&Path>) -> bool {
+    cwd.is_absolute()
+        && (cwd.to_str().is_some_and(is_plain_local_path)
+            || root.is_some_and(|root| cwd.starts_with(root)))
 }
 fn load(path: &Path) -> io::Result<Option<Saved>> {
     let bytes = match fs::read(path) {
@@ -251,6 +256,7 @@ impl TabGroupTreeView {
                         local |= live.is_some() || s.initial_cwd.is_some();
                         let cwd = s
                             .cwd()
+                            .filter(|p| is_plain_local_path(p))
                             .map(PathBuf::from)
                             .filter(|p| p.is_absolute())
                             .or_else(|| live.map(|(_, _, cwd)| cwd.into()))
@@ -304,7 +310,7 @@ impl TabGroupTreeView {
     pub fn bind_default_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ws: SharedString = "local".into();
         self.active_workspace = Some(ws.clone());
-        if self.restore_tabs(ws.clone(), window, cx) {
+        if self.restore_tabs(ws.clone(), None, window, cx) {
             return;
         }
         let split = make_split_for_dir(
@@ -334,10 +340,11 @@ impl TabGroupTreeView {
     pub(crate) fn restore_tabs(
         &mut self,
         key: SharedString,
+        root: Option<&Path>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(ws) = self
+        let Some(mut ws) = self
             .restart
             .as_mut()
             .and_then(|r| r.pending.remove(key.as_ref()))
@@ -348,6 +355,11 @@ impl TabGroupTreeView {
             return false;
         }
         let mut tabs = vec![];
+        for p in ws.tabs.iter_mut().flat_map(|t| t.panes.values_mut()) {
+            if !restorable(&p.cwd, root) {
+                p.cwd = root.map_or_else(default_shell_dir, Path::to_path_buf);
+            }
+        }
         for t in ws.tabs {
             let Some(root) = decode(&t.tree) else {
                 continue;
@@ -358,7 +370,7 @@ impl TabGroupTreeView {
                     &p.cwd,
                     120,
                     36,
-                    DEFAULT_SCROLLBACK,
+                    orca_terminal_view::scrollback(),
                     p.instance.as_deref().zip(p.session),
                 )
                 .unwrap_or_else(|_| spawn_shell_or_error(&default_shell_dir()));
