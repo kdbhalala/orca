@@ -34,6 +34,9 @@ JOURNEYS = [
     "golden-file-open-edit-save",
     "golden-source-control-commit",
     "golden-source-control-open-diff",
+    "golden-workspace-terminals",
+    "golden-tab-bar-new-and-agent",
+    "golden-worktree-remove-dirty",
 ]
 
 REAL_HOME = Path.home()
@@ -128,7 +131,11 @@ def snapshot_outside() -> dict[str, tuple[int, int]]:
 
 def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> dict[str, str]:
     path_parts = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-    if journey in ("golden-agent-tui-launch", "golden-shell-after-agent-exit"):
+    if journey in (
+        "golden-agent-tui-launch",
+        "golden-shell-after-agent-exit",
+        "golden-tab-bar-new-and-agent",
+    ):
         node = shutil.which("node")
         if not node:
             raise RuntimeError("node is required to run golden-stub-agent.js")
@@ -209,6 +216,20 @@ def measure_footprint(pid: int, folder: Path) -> float:
     return sum(p["footprint"] for p in data.get("processes", [])) / (2**20)
 
 
+def tree_pids(root_pid: int) -> list[int]:
+    pids = [root_pid]
+    todo = [root_pid]
+    while todo:
+        cur = todo.pop()
+        found = sp.run(["pgrep", "-P", str(cur)], capture_output=True, text=True)
+        for x in found.stdout.split():
+            child = int(x)
+            if child not in pids:
+                pids.append(child)
+                todo.append(child)
+    return pids
+
+
 def run_journey(binary: Path, journey: str, shots: Path) -> dict:
     before = snapshot_outside()
     with tempfile.TemporaryDirectory(prefix=f"orca-j-{journey}-", dir=DEFAULT_TMP_PARENT) as td:
@@ -223,10 +244,18 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 "golden-file-open-edit-save",
                 "golden-source-control-commit",
                 "golden-source-control-open-diff",
+                "golden-worktree-remove-dirty",
             )
             else None
         )
         env = minimal_env(folder, journey, shots, repo)
+        if journey == "golden-workspace-terminals":
+            # Seed 2 workspaces so workspace 0 opens normally and workspace 1 is a never-opened missing dir.
+            seed_env = dict(env, GATE_MODE="seed", GATE_WORKSPACES="2")
+            sp.run([str(binary)], cwd=folder, env=seed_env, check=True, stdout=sp.DEVNULL)
+            missing_dir = (folder / "workspaces" / "project-001").resolve()
+            shutil.rmtree(missing_dir)
+            env["GATE_MISSING_DIR"] = str(missing_dir)
         started = time.monotonic()
         launched_wall = time.time()
         startup_ms = 0.0
@@ -235,6 +264,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
         ok = False
         error_msg = ""
         leaked_files: list[str] = []
+        child_pids: list[int] = []
 
         proc = sp.Popen(
             [str(binary)],
@@ -255,12 +285,25 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 elif line == f"journey_ok {journey}":
                     ok = True
                 elif line == "footprint_ready":
+                    child_pids = [p for p in tree_pids(proc.pid) if p != proc.pid]
                     leaked_files = check_open_files(proc.pid, folder, shots)
                     footprint_mib = measure_footprint(proc.pid, folder)
                     if proc.stdin:
                         proc.stdin.write("\n")
                         proc.stdin.flush()
             rc = proc.wait(timeout=15)
+            # Verify quitting left no orphan child processes.
+            time.sleep(0.15)
+            orphans = []
+            for cp in child_pids:
+                try:
+                    os.kill(cp, 0)
+                    orphans.append(cp)
+                except OSError:
+                    pass
+            if orphans:
+                ok = False
+                error_msg = (error_msg + f"\nOrphan child processes survived quit: {orphans}").strip()
             stderr_text = proc.stderr.read() if proc.stderr else ""
             if stderr_text:
                 stderr_buf.append(stderr_text)

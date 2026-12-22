@@ -71,6 +71,15 @@ struct Gate {
 }
 
 impl Gate {
+    fn active_term(&self, cx: &mut AsyncApp) -> Entity<TerminalView> {
+        self.window
+            .update(cx, |shell, _, cx| {
+                shell.tab_groups.read(cx).active_terminal_view(cx)
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| self.term.clone())
+    }
     /// Runs AppKit's own draw callback: layout, scene, `nextDrawable`, encode, present.
     /// The window is never ordered in, so the presented drawable never reaches a display.
     fn frame(&self, cx: &mut AsyncApp) -> anyhow::Result<f64> {
@@ -199,6 +208,11 @@ impl Gate {
             }
             "agents" => self.agents(cx)?,
             "loaded" => self.load(cx).await?,
+            "ws-idle-20" => {
+                self.ws_idle_20(cx).await?;
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
             _ => {}
         }
         self.frame(cx)?;
@@ -335,6 +349,81 @@ impl Gate {
                 assert_eq!(model.running_agent_count(), 20);
             });
         })
+    }
+
+    async fn ws_idle_20(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        let ids: Vec<String> = self.window.update(cx, |shell, _, cx| {
+            shell
+                .sidebar_model
+                .read(cx)
+                .tree
+                .workspaces
+                .iter()
+                .map(|w| w.id.to_string())
+                .collect()
+        })?;
+        anyhow::ensure!(
+            ids.len() >= 20,
+            "Expected >= 20 workspaces, got {}",
+            ids.len()
+        );
+        let mut hidden_term = None;
+        for (i, id) in ids.iter().take(20).enumerate() {
+            self.window.update(cx, |shell, window, cx| {
+                let _ = shell.reveal(id, None, window, cx);
+            })?;
+            let term = self.active_term(cx);
+            self.wait(&term, prompt_visible, cx).await?;
+            self.frame(cx)?;
+            if i == 0 {
+                hidden_term = Some(term);
+            }
+        }
+        // Measure workspace switch latency between two open workspaces.
+        let (a, b) = (ids[0].clone(), ids[1].clone());
+        let mut switch_ms = Vec::new();
+        for i in 0..20 {
+            let target = if i % 2 == 0 { a.as_str() } else { b.as_str() };
+            let start = Instant::now();
+            self.window.update(cx, |shell, window, cx| {
+                let _ = shell.reveal(target, None, window, cx);
+            })?;
+            self.frame(cx)?;
+            switch_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        // Verify hidden terminal still receives PTY output in its grid while hidden.
+        let hidden = hidden_term.ok_or_else(|| anyhow::anyhow!("Missing hidden term"))?;
+        self.write(&hidden, "echo HIDDEN_GRID_OK\r", cx);
+        self.wait(&hidden, |s| s.visible_text().contains("HIDDEN_GRID_OK"), cx)
+            .await?;
+        let open_count = self.window.update(cx, |shell, _, cx| {
+            shell.tab_groups.read(cx).open_workspace_count()
+        })?;
+        println!("open_workspaces {open_count}");
+        println!("switch_ms {switch_ms:?}");
+        // Count notifications from all 20 terminals while idle for 2 seconds.
+        let terms: Vec<Entity<TerminalView>> = self.window.update(cx, |shell, _, cx| {
+            shell.tab_groups.read(cx).all_terminal_views(cx)
+        })?;
+        let notifies = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut subs = Vec::new();
+        for t in &terms {
+            let c = Arc::clone(&notifies);
+            subs.push(cx.update(|cx| {
+                cx.observe(t, move |_, _| {
+                    c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                })
+            }));
+        }
+        self.pause(Duration::from_secs(2), cx).await;
+        println!(
+            "idle_notifies {}",
+            notifies.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        drop(subs);
+        // Pause for external footprint measurement (app + shell separately).
+        journeys::wait_footprint_ack();
+        Ok(())
     }
 
     async fn load(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
