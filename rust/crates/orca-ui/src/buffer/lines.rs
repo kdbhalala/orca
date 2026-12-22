@@ -123,8 +123,13 @@ impl Buffer {
             .map(|r| {
                 let line = self.text().char_to_line(r.start);
                 let column = r.start - self.text().line_to_char(line);
-                let content = self.line_content(line);
-                let head: String = leading(&content).chars().take(column).collect();
+                let head: String = self
+                    .text()
+                    .line(line)
+                    .chars()
+                    .take(column)
+                    .take_while(|c| matches!(c, ' ' | '\t'))
+                    .collect();
                 let extra = r.start > 0 && matches!(self.text().char(r.start - 1), '{' | '[' | '(')
                     || (python && r.start > 0 && self.text().char(r.start - 1) == ':');
                 format!(

@@ -215,7 +215,7 @@ impl Buffer {
         if edits.iter().all(|(r, s)| r.is_empty() && s.is_empty()) {
             return;
         }
-        if !group || !self.grouping || self.deleting.take().is_some() {
+        if !group || !self.grouping || self.deleting.is_some() {
             self.undo.push(self.state.clone());
         }
         self.deleting = None;
@@ -429,7 +429,14 @@ impl Buffer {
         if (!right && pos == 0) || (right && pos == rope.len_chars()) {
             return pos;
         }
-        let line = rope.char_to_line(if right { pos } else { pos - 1 });
+        let index = if right { pos } else { pos - 1 };
+        if (index == 0 || rope.char(index - 1).is_ascii())
+            && rope.char(index).is_ascii_graphic()
+            && rope.get_char(index + 1).is_none_or(|next| next.is_ascii())
+        {
+            return if right { pos + 1 } else { pos - 1 };
+        }
+        let line = rope.char_to_line(index);
         let start = rope.line_to_char(line);
         let s = rope.line(line).to_string();
         let i = rope.char_to_byte(pos) - rope.char_to_byte(start);
@@ -748,6 +755,14 @@ mod code_edits {
         assert_eq!(b.text().to_string(), "(ab");
         assert!(b.undo());
         assert_eq!(b.cursors(), [(5, 5)]);
+        assert_eq!(b.text().to_string(), "(abc)");
+        b.select_one(1..1);
+        for _ in 0..2 {
+            b.delete_ranges(std::iter::once(1..2).collect(), Some(true));
+        }
+        assert_eq!(b.text().to_string(), "(c)");
+        assert!(b.undo());
+        assert_eq!(b.cursors(), [(1, 1)]);
         assert_eq!(b.text().to_string(), "(abc)");
     }
     #[test]

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Editor key-to-paint p99 and CPU, base against new, alternated (release gate builds).
 
+  Build both revisions with the same gate.rs and gate/syntax_samples.rs harness.
+  Each run uses 100 keys per phase and one idle second per fixture.
   editor_keys.py --base <dir with orca-app and orcad> --new <dir> [--runs 3]
 """
 import argparse

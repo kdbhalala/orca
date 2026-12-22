@@ -74,6 +74,9 @@ impl Editor {
             }
             Motion::Row(end) => {
                 let line = rope.char_to_line(pos);
+                if end && !self.wrap {
+                    return b.line_bounds(line).1;
+                }
                 let Some((layout, base)) = self.shape(line, |n, _| n == 1, w, cx) else {
                     return pos;
                 };
@@ -89,8 +92,8 @@ impl Editor {
                     return row_start;
                 }
                 // Home toggles between the first non-blank and column 0.
-                let blanks = b
-                    .line_content(line)
+                let blanks = rope
+                    .line(line)
                     .chars()
                     .take_while(|c| *c == ' ' || *c == '\t')
                     .count();
