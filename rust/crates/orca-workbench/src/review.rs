@@ -1,4 +1,5 @@
 mod backend;
+mod code_row;
 mod comments;
 mod navigation;
 mod refresh;
@@ -10,12 +11,16 @@ use gpui::prelude::FluentBuilder;
 mod rows;
 use crate::tab_bar::TabGroupTreeView;
 use backend::Target;
+use code_row::{Cell, CodeRow};
 use gpui::*;
 use orca_git::source_control::diff;
 use orca_ui::{OrcaTheme, TextField, TextFieldEvent};
 use rows::{Document, Line, Row};
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+/// The height of every list row.
+const LINE: f32 = 18.;
 
 pub struct Review {
     target: Target,
@@ -195,6 +200,9 @@ impl Review {
         let (i, row) = &self.rows[index];
         let i = *i;
         let doc = &self.docs[i];
+        if let Row::Code(old, new) = row {
+            return self.code_row(index, old.as_ref(), new.as_ref(), &t, cx);
+        }
         let bar = div()
             .id(("row", index))
             .flex()
@@ -351,147 +359,88 @@ impl Review {
                 }
                 bar
             }
-            Row::Code(old, new) => {
-                let cell = |l: Option<&Line>, left: bool| {
-                    let cell = div()
-                        .font_family(if cfg!(target_os = "macos") {
-                            "Menlo"
-                        } else if cfg!(windows) {
-                            "Consolas"
-                        } else {
-                            "DejaVu Sans Mono"
-                        })
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .items_center()
-                        .gap(px(8.))
-                        .overflow_hidden()
-                        .whitespace_nowrap();
-                    let Some(l) = l else { return cell };
-                    let (slice, base) = self.visible_text(l);
-                    let l = slice.as_ref().unwrap_or(l);
-                    let color = match l.sign {
-                        '-' => t.git_deleted(),
-                        '+' => t.git_added(),
-                        _ => t.muted_foreground(),
-                    };
-                    cell.bg(color.opacity(if !self.side || l.sign == ' ' {
-                        0.
-                    } else {
-                        0.11
-                    }))
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .w(px(if self.side { 54. } else { 100. }))
-                            .text_color(color)
-                            .child(if l.offset > 0 {
-                                String::new()
-                            } else if self.side {
-                                format!("{} {}", if left { l.old } else { l.n }, l.sign)
-                            } else {
-                                let a = if l.sign == '+' {
-                                    String::new()
-                                } else {
-                                    l.old.to_string()
-                                };
-                                let b = if l.sign == '-' {
-                                    String::new()
-                                } else {
-                                    l.n.to_string()
-                                };
-                                format!("{a:>5} {b:>5} {}", l.sign)
-                            }),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().overflow_hidden().flex().child(
-                            self.selectable(
-                                doc.styled(
-                                    l,
-                                    &t,
-                                    self.selection
-                                        .and_then(|s| s.range(index, left, base + l.text.len()))
-                                        .map(|r| {
-                                            r.start.saturating_sub(base)..r.end.saturating_sub(base)
-                                        }),
-                                ),
-                                index,
-                                left,
-                                base,
-                                cx,
-                            )
-                            .ml(px(base as f32 * 8. - self.horizontal)),
-                        ),
-                    )
-                };
-                let mut bar = bar.group("review-code");
-                if self.busy || self.draft.is_some() || new.as_ref().is_none_or(|l| l.offset != 0) {
-                    bar = bar.child(div().w(px(20.)).flex_shrink_0());
-                }
-                if let Some(l) = new {
-                    let n = l.n;
-                    if l.offset == 0 && !self.busy && self.draft.is_none() {
-                        let note = div()
-                            .id("note")
-                            .relative()
-                            .w(px(20.))
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .text_color(t.muted_foreground())
-                            .opacity(0.)
-                            .group_hover("review-code", |s| s.opacity(1.))
-                            .child("+")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |v, _, _, _| v.drag_note = Some((i, n))),
-                            )
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(move |v, _, w, cx| {
-                                    if let Some((file, start)) = v.drag_note.take()
-                                        && file == i
-                                    {
-                                        let end = start.max(n);
-                                        let initial = v
-                                            .note(i, end)
-                                            .and_then(|k| v.comments[k]["body"].as_str())
-                                            .unwrap_or_default()
-                                            .to_owned();
-                                        v.open_comment(i, end, initial, Some(w), cx);
-                                        v.draft_start = Some(start.min(n));
-                                        cx.notify()
-                                    }
-                                }),
-                            );
-                        #[cfg(feature = "gate")]
-                        let note = note
-                            .child(crate::gate_bounds::probe("review-note"))
-                            .child(crate::gate_bounds::probe(format!("review-note-{n}")));
-                        bar = bar.child(note);
-                    }
-                }
-                if self.side {
-                    bar.child(cell(
-                        old.as_ref()
-                            .or_else(|| new.as_ref().filter(|l| l.sign == ' ')),
-                        true,
-                    ))
-                    .child(cell(new.as_ref(), false))
+            Row::Code(..) => bar,
+        }
+        .into_any_element()
+    }
+}
+impl Review {
+    fn code_row(
+        &self,
+        index: usize,
+        old: Option<&Line>,
+        new: Option<&Line>,
+        t: &OrcaTheme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let file = self.rows[index].0;
+        let doc = &self.docs[file];
+        let cell = |l: Option<&Line>, left: bool| {
+            let l = l?;
+            let (slice, base) = self.visible_text(l);
+            let l = slice.as_ref().unwrap_or(l);
+            let color = match l.sign {
+                '-' => t.git_deleted(),
+                '+' => t.git_added(),
+                _ => t.muted_foreground(),
+            };
+            let gutter = if l.offset > 0 {
+                String::new()
+            } else if self.side {
+                format!("{} {}", if left { l.old } else { l.n }, l.sign)
+            } else {
+                let a = if l.sign == '+' {
+                    String::new()
                 } else {
-                    let color = if old.is_some() {
-                        t.git_deleted()
-                    } else {
-                        t.git_added()
-                    };
-                    bar.when(
-                        old.is_some() || new.as_ref().is_some_and(|l| l.sign == '+'),
-                        |b| b.bg(color.opacity(0.11)),
-                    )
-                    .child(cell(new.as_ref().or(old.as_ref()), false))
-                }
-            }
+                    l.old.to_string()
+                };
+                let b = if l.sign == '-' {
+                    String::new()
+                } else {
+                    l.n.to_string()
+                };
+                format!("{a:>5} {b:>5} {}", l.sign)
+            };
+            let selected = self
+                .selection
+                .and_then(|s| s.range(index, left, base + l.text.len()))
+                .map(|r| r.start.saturating_sub(base)..r.end.saturating_sub(base));
+            Some(Cell {
+                background: (self.side && l.sign != ' ').then(|| color.opacity(0.11)),
+                color,
+                gutter,
+                text: l.text.to_string().into(),
+                runs: doc.runs(l, t, selected),
+                base,
+                left,
+            })
+        };
+        let cells = if self.side {
+            let context = new.filter(|l| l.sign == ' ');
+            vec![cell(old.or(context), true), cell(new, false)]
+        } else {
+            vec![cell(new.or(old), false)]
+        };
+        let background = if self.side {
+            None
+        } else if old.is_some() {
+            Some(t.git_deleted().opacity(0.11))
+        } else {
+            new.is_some_and(|l| l.sign == '+')
+                .then(|| t.git_added().opacity(0.11))
+        };
+        CodeRow {
+            view: cx.entity(),
+            index,
+            file,
+            background,
+            note: new
+                .filter(|l| l.offset == 0 && !self.busy && self.draft.is_none())
+                .map(|l| l.n),
+            muted: t.muted_foreground(),
+            side: self.side,
+            scroll: self.horizontal,
+            cells,
         }
         .into_any_element()
     }
@@ -706,6 +655,8 @@ impl Review {
     pub fn fixture_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         self.side = mode == "split";
         self.pending = (mode == "discard").then_some((0, 0));
+        self.wrap = mode == "wrap";
+        self.horizontal = if mode == "hscroll" { 240. } else { 0. };
         if mode == "comment" {
             self.open_comment(0, 2, "Should we retry on timeout?".into(), None, cx);
         } else {

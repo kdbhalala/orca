@@ -1,4 +1,7 @@
 use super::*;
+use gpui::{
+    AnyWindowHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+};
 impl Gate {
     pub(super) async fn diff(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         let root = std::env::current_dir()?.display().to_string();
@@ -54,6 +57,23 @@ impl Gate {
                     self.frame(cx)?;
                     self.shot(&format!("diff-{mode}-{theme}"), cx)?;
                 }
+                for mode in ["wrap", "hscroll"] {
+                    view.update(cx, |v, cx| v.fixture_mode(mode, cx));
+                    self.frame(cx)?;
+                    self.shot(&format!("diff-{mode}-{theme}"), cx)?;
+                }
+                // Real pointer and key events, so hit testing and copy are compared too.
+                for (mode, from, to) in [
+                    ("unified", (470., 153.), (540., 189.)),
+                    ("split", (767., 153.), (825., 189.)),
+                ] {
+                    view.update(cx, |v, cx| v.fixture_mode(mode, cx));
+                    self.frame(cx)?;
+                    self.pointer(from, Some(to), cx)?;
+                    self.frame(cx)?;
+                    self.shot(&format!("diff-select-{mode}-{theme}"), cx)?;
+                    println!("copied {mode} {}", self.copied(&view, cx)?);
+                }
             }
         } else {
             let mut samples = Frames::default();
@@ -73,8 +93,23 @@ impl Gate {
             let rss = std::process::Command::new("/bin/ps")
                 .args(["-o", "rss=", "-p", &std::process::id().to_string()])
                 .output()?;
+            // Live refresh: one file rewritten every 50 ms, each result drawn.
+            let cpu = cpu_seconds()?;
+            let live = Instant::now();
+            for i in 0..60 {
+                let text = std::fs::read_to_string("file0.rs")?;
+                let (from, to) = if i % 2 == 0 {
+                    ("25;", "26;")
+                } else {
+                    ("26;", "25;")
+                };
+                std::fs::write("file0.rs", text.replace(from, to))?;
+                self.pause(Duration::from_millis(50), cx).await;
+                self.frame(cx)?;
+            }
+            let live = (cpu_seconds()? - cpu) * 100. / live.elapsed().as_secs_f64();
             println!(
-                "diff {} {loaded} {} {} {idle} {} {} {} {} {} {}",
+                "diff {} {loaded} {} {} {idle} {} {} {} {} {} {} {} {live}",
                 first.unwrap_or_default(),
                 stats[0],
                 stats[1],
@@ -83,11 +118,86 @@ impl Gate {
                 stats[3],
                 stats[4],
                 stats[5],
-                stats[6]
+                stats[6],
+                footprint_mib()?
             );
         }
         Ok(())
     }
+}
+
+impl Gate {
+    /// Moves the pointer, or drags to `to` with the left button.
+    fn pointer(
+        &self,
+        from: (f32, f32),
+        to: Option<(f32, f32)>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
+        let at = |(x, y): (f32, f32)| gpui::point(gpui::px(x), gpui::px(y));
+        let moved = |position, pressed_button| {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button,
+                modifiers: Default::default(),
+            })
+        };
+        AnyWindowHandle::from(self.window).update(cx, |_, window, cx| {
+            window.dispatch_event(moved(at(from), None), cx);
+            let Some(to) = to else { return };
+            let button = MouseButton::Left;
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position: at(from),
+                    modifiers: Default::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(moved(at(to), Some(button)), cx);
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button,
+                    position: at(to),
+                    modifiers: Default::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })?;
+        Ok(())
+    }
+
+    fn copied(&self, view: &Entity<Review>, cx: &mut AsyncApp) -> anyhow::Result<String> {
+        let key = if cfg!(target_os = "macos") {
+            "cmd-c"
+        } else {
+            "ctrl-c"
+        };
+        let key = gpui::Keystroke::parse(key)?;
+        AnyWindowHandle::from(self.window).update(cx, |_, window, cx| {
+            window.dispatch_keystroke(key, cx);
+        })?;
+        let text = cx.read_entity(view, |v, cx| v.doc_text(cx));
+        let copied = text
+            .split_once("[copied:")
+            .and_then(|(_, t)| t.split_once(']'));
+        Ok(copied.map_or_else(String::new, |(t, _)| t.replace('\n', "\\n")))
+    }
+}
+
+/// Physical footprint, the figure macOS memory tools report.
+fn footprint_mib() -> anyhow::Result<f64> {
+    // SAFETY: the struct is plain data, written only by the call below.
+    let mut info: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
+    let pid = i32::try_from(std::process::id())?;
+    // SAFETY: info is writable and matches the requested flavor.
+    let status =
+        unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, (&raw mut info).cast()) };
+    anyhow::ensure!(status == 0, "proc_pid_rusage failed");
+    Ok(info.ri_phys_footprint as f64 / f64::from(1 << 20))
 }
 
 #[derive(Default)]

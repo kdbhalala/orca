@@ -3,6 +3,28 @@ impl Review {
     pub(super) fn note(&self, i: usize, n: usize) -> Option<usize> {
         self.notes.get(&(i, n)).copied()
     }
+    /// The pointer was released on a "+" control; a drag from another line selects a range.
+    pub(super) fn finish_note(
+        &mut self,
+        i: usize,
+        n: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((file, start)) = self.drag_note.take()
+            && file == i
+        {
+            let end = start.max(n);
+            let initial = self
+                .note(i, end)
+                .and_then(|k| self.comments[k]["body"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            self.open_comment(i, end, initial, Some(window), cx);
+            self.draft_start = Some(start.min(n));
+            cx.notify()
+        }
+    }
     pub(super) fn matches_note(&self, doc: &Document, c: &Value) -> bool {
         c["filePath"] == doc.path
             && c["source"] != "markdown"
