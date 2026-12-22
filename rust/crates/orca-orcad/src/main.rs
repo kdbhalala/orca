@@ -96,17 +96,11 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
     let _lock = lock::acquire(&root, VERSION).map_err(|e| config(&e))?;
     let _log = log::init(LogConfig::new(root.join("logs"), HostKind::Local))
         .map_err(|e| (EXIT_FAILED, e.to_string()))?;
-    let state = if args.desktop {
-        let path = orca_state::profile_state_db_file(&root, "default");
-        if path.is_file() {
-            orca_state::ProfileStateStore::open_read_only(path, "default", false)
-                .await
-                .ok()
-        } else {
-            None
-        }
+    let (state, profile) = if args.desktop {
+        let profile = orca_methods::Profile::desktop(root.clone()).await;
+        (profile.store().cloned(), Some(profile))
     } else {
-        open_profile_state(&root).await
+        (open_profile_state(&root).await, None)
     };
 
     let runtime_id = uuid::Uuid::new_v4().to_string();
@@ -115,7 +109,7 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
         PairingStore::open(root.join(orca_mobile::store::DEVICE_REGISTRY_FILENAME))
             .map_err(|e| config(&e))?,
     );
-    let dispatcher = dispatch::Orcad::new(runtime_id.clone(), VERSION, state)
+    let dispatcher = dispatch::Orcad::new(runtime_id.clone(), VERSION, state, profile)
         .await
         .with_pairing(store.clone())
         .with_shell_wrappers(root.join("shell-wrappers"));

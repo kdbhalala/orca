@@ -1,7 +1,8 @@
 use super::*;
 use orca_rpc::desktop::{self as wire, Opcode, terminal_stream};
 use std::io;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::broadcast::error::RecvError;
 
 pub(super) async fn serve(
     host: &Orcad,
@@ -15,6 +16,25 @@ pub(super) async fn serve(
             "incompatible",
             "Daemon changed or protocol mismatch",
         ));
+    }
+    if p["watchSettings"] == true {
+        // Subscribed before the reply, so no write between them is missed.
+        let mut changes = host.settings_changed.subscribe();
+        let _ = w
+            .write_all(reply(json!({"protocol":wire::VERSION})).as_bytes())
+            .await;
+        let mut eof = [0; 1];
+        loop {
+            tokio::select! {
+                change = changes.recv() => {
+                    if matches!(change, Err(RecvError::Closed)) || w.write_all(b"\n").await.is_err() {
+                        break;
+                    }
+                }
+                _ = r.read(&mut eof) => break,
+            }
+        }
+        return Ok(());
     }
     let sessions = &host.sessions;
     if let Some(keep) = p["keepDesktop"].as_array() {

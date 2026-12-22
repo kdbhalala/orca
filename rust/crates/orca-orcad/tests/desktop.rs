@@ -190,3 +190,31 @@ async fn stopped_daemon_has_one_shared_timeout() {
     result.unwrap();
     assert!(c.timed_out());
 }
+
+#[tokio::test]
+async fn settings_round_trip_keeps_unknown_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let _guard = Guard(root.to_owned());
+    let c = Client::ensure(root, Path::new(env!("CARGO_BIN_EXE_orcad")))
+        .await
+        .unwrap();
+    let (_, mut ticks) = c.open(json!({"watchSettings":true})).await.unwrap();
+    c.call(
+        "settings.update",
+        json!({"fromANewerApp":{"a":[1]},"theme":"dark"}),
+    )
+    .await
+    .unwrap();
+    timeout(Duration::from_secs(5), ticks.read_exact(&mut [0]))
+        .await
+        .unwrap()
+        .unwrap();
+    c.call("settings.update", json!({"theme":"light"}))
+        .await
+        .unwrap();
+    let got = c.call("settings.get", json!({})).await.unwrap();
+    assert_eq!(got["settings"]["theme"], "light");
+    assert_eq!(got["settings"]["fromANewerApp"], json!({"a":[1]}));
+    assert!(orca_state::profile_state_db_file(root, "default").exists());
+}

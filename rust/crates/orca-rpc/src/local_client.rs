@@ -144,6 +144,34 @@ impl Client {
         }
         result
     }
+    /// One request on the local transport: the result, or the daemon's message.
+    pub async fn call(&self, method: &str, params: Value) -> io::Result<Value> {
+        timeout(Duration::from_secs(5), async {
+            let mut s = self.connect().await?;
+            let mut req = serde_json::to_vec(&json!({
+                "method":method,"authToken":self.token,"id":"desktop","params":params
+            }))?;
+            req.push(b'\n');
+            s.write_all(&req).await?;
+            let mut lines = BufReader::new(s).take(8 * 1024 * 1024).lines();
+            while let Some(line) = lines.next_line().await? {
+                let mut reply: Value = serde_json::from_str(&line)?;
+                if reply["_keepalive"] == true {
+                    continue;
+                }
+                if reply["ok"] != true {
+                    let message = reply["error"]["message"]
+                        .as_str()
+                        .unwrap_or("request failed");
+                    return Err(io::Error::other(message.to_owned()));
+                }
+                return Ok(reply["result"].take());
+            }
+            Err(io::ErrorKind::UnexpectedEof.into())
+        })
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+    }
     pub async fn ensure(root: &Path, binary: &Path) -> io::Result<Self> {
         let mut started = false;
         for _ in 0..150 {

@@ -50,6 +50,8 @@ pub struct Orcad {
     binary_streams: Arc<Mutex<HashMap<String, (u32, SessionId)>>>,
     next_sub_seq: AtomicU64,
     next_stream_id: AtomicU32,
+    /// Ticks after every settings write, whoever made it.
+    pub(crate) settings_changed: tokio::sync::broadcast::Sender<()>,
     pairing: Option<Arc<PairingStore>>,
 }
 
@@ -58,6 +60,7 @@ impl Orcad {
         runtime_id: String,
         version: &'static str,
         state: Option<ProfileStateStore>,
+        profile: Option<orca_methods::Profile>,
     ) -> Self {
         let mut deps = Deps::new(runtime_id.clone(), WorkspaceCatalog::new());
         if let Some(state) = state {
@@ -66,6 +69,9 @@ impl Orcad {
                 Err(e) => tracing::warn!("workspace catalog unavailable: {e}"),
             }
             deps = deps.with_state(state);
+        }
+        if let Some(profile) = profile {
+            deps.profile = profile;
         }
         let catalog = deps.catalog.clone();
         let mut methods = MethodRouter::new();
@@ -82,6 +88,7 @@ impl Orcad {
             binary_streams: Arc::default(),
             next_sub_seq: AtomicU64::new(1),
             next_stream_id: AtomicU32::new(1),
+            settings_changed: tokio::sync::broadcast::Sender::new(4),
             pairing: None,
         }
     }
@@ -677,7 +684,13 @@ impl Dispatch for Orcad {
             m if m.starts_with("terminal.") || m.starts_with("session.tabs.") => {
                 self.terminal(m, &params).await
             }
-            _ => self.methods.dispatch(method, params, caller).await,
+            _ => {
+                let result = self.methods.dispatch(method, params, caller).await;
+                if result.is_ok() && method.starts_with("settings.update") {
+                    let _ = self.settings_changed.send(());
+                }
+                result
+            }
         }
     }
 
