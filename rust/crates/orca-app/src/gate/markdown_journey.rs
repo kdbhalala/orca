@@ -4,6 +4,9 @@ use super::{Gate, WAIT_TIMEOUT, repo_env};
 use gpui::{AppContext as _, AsyncApp, Entity, Keystroke, point, px};
 use orca_editor::markdown::MarkdownView;
 
+/// From the preview's left edge to the middle of the Save button above it.
+const SAVE_X: f32 = 147.;
+
 fn command(mac: &'static str, other: &'static str) -> &'static str {
     if cfg!(target_os = "macos") {
         mac
@@ -124,6 +127,26 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     gate.frame(cx)?;
     let count = cx.read_entity(&other, |v, _| v.match_count());
     anyhow::ensure!(count == (1, 1), "Find in preview found {count:?}");
+    gate.press(Keystroke::parse("escape")?, cx)?;
+
+    // Save keeps the keyboard in the preview. The file changing proves the click hit it.
+    gate.frame(cx)?;
+    let first = cx
+        .read_entity(&other, |v, _| v.block_bounds(0))
+        .ok_or_else(|| anyhow::anyhow!("No first block"))?;
+    gate.click_at(first.origin + point(px(SAVE_X), px(-16.)), cx)?;
+    gate.wait_for(
+        "preview save",
+        |_| std::fs::read_to_string(folder.join("other.md")).is_ok_and(|t| t.contains("Unsaved")),
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.press_spec(command("cmd-f", "ctrl-f"), cx)?;
+    gate.frame(cx)?;
+    // Reopening searches the last query again.
+    let count = cx.read_entity(&other, |v, _| v.match_count());
+    anyhow::ensure!(count == (1, 1), "Cmd+F after Save found {count:?}");
     gate.press(Keystroke::parse("escape")?, cx)?;
 
     gate.click("exp-pic.png", cx).await?;

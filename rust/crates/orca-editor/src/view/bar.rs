@@ -98,7 +98,11 @@ impl Editor {
             .cursor_pointer()
             .child(content)
             .on_click(cx.listener(move |this, _, w, cx| {
-                w.focus(&this.focus, cx);
+                // A toolbar click leaves the keyboard with what is on screen.
+                match this.preview() {
+                    Some(view) => view.clone().update(cx, |v, cx| v.focus(w, cx)),
+                    None => w.focus(&this.focus, cx),
+                }
                 match label {
                     "Source" => this.set_rendered(false, w, cx),
                     "Preview" => this.set_rendered(true, w, cx),
@@ -163,11 +167,26 @@ impl Editor {
         let bar = bar.when(modes, |bar| {
             let theme = OrcaTheme::from_app(cx);
             let mode = |label, on: bool, this: &Self, cx: &mut Context<Self>| {
-                this.button(label, cx)
-                    .when(!on, |b| b.bg(theme.background()))
+                this.button(label, cx).map(|b| {
+                    if on {
+                        b.bg(theme.primary()).text_color(theme.primary_foreground())
+                    } else {
+                        b.bg(theme.background())
+                    }
+                })
             };
-            bar.child(mode("Source", !self.rendered, self, cx))
-                .child(mode("Preview", self.rendered, self, cx))
+            // One bordered switch, apart from the action buttons.
+            bar.child(
+                div()
+                    .flex()
+                    .p(px(1.))
+                    .mr(px(8.))
+                    .border_1()
+                    .border_color(theme.border())
+                    .rounded(px(theme.radii().md))
+                    .child(mode("Source", !self.rendered, self, cx))
+                    .child(mode("Preview", self.rendered, self, cx)),
+            )
         });
         if self.rendered {
             return bar.child(self.button("Save", cx));
