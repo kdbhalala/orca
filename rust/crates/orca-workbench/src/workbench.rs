@@ -67,6 +67,14 @@ impl WorkbenchShell {
                 });
             }));
         });
+        let shell_for_focus = cx.entity().downgrade();
+        checks.update(cx, |panel, _| {
+            panel.on_close_form = Some(Rc::new(move |target, window, cx| {
+                let _ = shell_for_focus.update(cx, |shell, cx| {
+                    shell.restore_focus(target, window, cx);
+                });
+            }));
+        });
         let right = cx.new(|_| {
             let mut view = RightSidebarView::new(true);
             view.checks = Some(checks.clone());
@@ -421,6 +429,27 @@ impl WorkbenchShell {
         true
     }
 
+    /// Restores `target` if it is a leaf view (not the shell root), otherwise focuses the active terminal.
+    pub(crate) fn restore_focus(
+        &self,
+        target: Option<gpui::FocusHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(handle) = target
+            && handle != self.keyboard
+        {
+            window.focus(&handle, cx);
+            return;
+        }
+        if let Some(term) = self.tab_groups.read(cx).active_terminal_view(cx) {
+            let handle = gpui::Focusable::focus_handle(term.read(cx), cx);
+            window.focus(&handle, cx);
+        } else {
+            window.focus(&self.keyboard, cx);
+        }
+    }
+
     pub fn set_sidebar_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.sidebar_open = open;
         self.rail.update(cx, |r, cx| r.set_list_visible(open, cx));
@@ -526,7 +555,7 @@ impl WorkbenchShell {
 }
 
 impl Render for WorkbenchShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = OrcaTheme::from_app(cx);
 
         let mut body = div().flex().flex_1().min_h_0().w_full().child(
@@ -567,7 +596,7 @@ impl Render for WorkbenchShell {
             .on_action(cx.listener(|shell, _: &OpenSettings, window, cx| {
                 shell.open_settings(window, cx);
             }))
-            .children(self.overlay(&theme, cx))
+            .children(self.overlay(&theme, window, cx))
             .children(self.confirm_overlay(&theme, cx))
     }
 }

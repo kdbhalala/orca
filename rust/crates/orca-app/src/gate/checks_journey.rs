@@ -57,11 +57,37 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     show(gate, &state, "none", "no review", cx).await?;
     gate.click("checks-new", cx).await?;
     gate.frame(cx)?;
+    // Escape closes the PR form and returns focus to the terminal.
+    gate.press_spec("escape", cx)?;
+    gate.frame(cx)?;
+    gate.run_shell_command("echo focus-pr-form-ok", cx).await?;
+    gate.wait_term_contains("focus-pr-form-ok", WAIT_TIMEOUT, cx)
+        .await?;
+    gate.click("checks-new", cx).await?;
+    gate.frame(cx)?;
+    gate.click("checks-cancel", cx).await?;
+    gate.run_shell_command("echo focus-pr-cancel-ok", cx)
+        .await?;
+    gate.wait_term_contains("focus-pr-cancel-ok", WAIT_TIMEOUT, cx)
+        .await?;
+    gate.click("checks-new", cx).await?;
+    gate.frame(cx)?;
     gate.shot("checks-create", cx)?;
     gate.click("checks-body", cx).await?;
-    gate.window.update(cx, |shell, _, cx| {
+    gate.window.update(cx, |shell, window, cx| {
         shell.checks.update(cx, |panel, cx| {
             panel.insert("Exports widgets.\r\n\r\n- one file per widget", cx);
+            if let Some(field) = panel.focused_form_field() {
+                use gpui::EntityInputHandler as _;
+                // Edit in the middle and simulate one IME composition through EntityInputHandler.
+                field.update(cx, |f, cx| {
+                    let end = f.value().chars().count();
+                    let at = end.saturating_sub(6); // before "widget"
+                    f.set_selection_chars(at..at, cx);
+                    f.replace_and_mark_text_in_range(None, "nihao", None, window, cx);
+                    f.replace_text_in_range(None, "你好 ", window, cx);
+                });
+            }
         });
     })?;
     gate.frame(cx)?;
@@ -70,8 +96,15 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     gate.click("checks-create", cx).await?;
     expect(gate, "check Failed lint", cx).await?;
     anyhow::ensure!(calls().matches("pr create").count() == 1, "{}", calls());
+    gate.run_shell_command("echo focus-pr-created-ok", cx)
+        .await?;
+    gate.wait_term_contains("focus-pr-created-ok", WAIT_TIMEOUT, cx)
+        .await?;
     let body = std::fs::read_to_string(state.join("body"))?;
-    anyhow::ensure!(body.contains("widgets.\n\n- one file"), "{body}");
+    anyhow::ensure!(
+        body.contains("widgets.\n\n- one file per 你好 widget"),
+        "{body}"
+    );
 
     // With a failed check, a running one and a local commit, the confirmation says so.
     git_output(

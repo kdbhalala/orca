@@ -1,16 +1,17 @@
 use crate::*;
 use gpui::{
-    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    px,
 };
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
     pattern::{CaseMatching, Normalization, Pattern},
 };
 use orca_ui::{
-    OrcaTheme,
+    OrcaTheme, TextField, TextFieldEvent,
     icons::{LucideIcon, icon_sm},
-    primitives::{Badge, Button, ButtonVariant, Dialog as Surface, Input, ShortcutKeyCombo},
+    primitives::{Badge, Button, ButtonVariant, Dialog as Surface, ShortcutKeyCombo},
 };
 
 pub fn rank(query: &str, items: &[WorkspaceRecord]) -> Vec<usize> {
@@ -86,6 +87,10 @@ pub struct Dialog {
     name: String,
     busy: bool,
     error: String,
+    fields: Option<[Entity<TextField>; 3]>,
+    _subs: Vec<Subscription>,
+    focus_pending: Option<usize>,
+    return_focus: Option<gpui::FocusHandle>,
 }
 #[cfg(feature = "headless-render")]
 impl Dialog {
@@ -99,6 +104,64 @@ impl Dialog {
     }
 }
 impl WorkbenchShell {
+    fn ensure_dialog_fields(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.dialog.as_ref() else {
+            return;
+        };
+        if d.fields.is_some() {
+            return;
+        }
+        let (create, git, query, base, name) = (
+            d.create,
+            d.git,
+            d.query.clone(),
+            d.base.clone(),
+            d.name.clone(),
+        );
+        let p0 = if !create {
+            "Search workspaces"
+        } else if git {
+            "Repository path"
+        } else {
+            "Folder path"
+        };
+        let f0 = cx.new(|cx| TextField::new(p0, cx).with_value(query));
+        let f1 = cx.new(|cx| TextField::new("Base branch", cx).with_value(base));
+        let f2 = cx.new(|cx| TextField::new("Workspace name", cx).with_value(name));
+        let mut subs = Vec::with_capacity(3);
+        for (idx, field) in [&f0, &f1, &f2].into_iter().enumerate() {
+            subs.push(
+                cx.subscribe(field, move |shell, _, event: &TextFieldEvent, cx| {
+                    let Some(d) = shell.dialog.as_mut() else {
+                        return;
+                    };
+                    match event {
+                        TextFieldEvent::Changed(next) => {
+                            match idx {
+                                1 => d.base.clone_from(next),
+                                2 => d.name.clone_from(next),
+                                _ => {
+                                    d.query.clone_from(next);
+                                    d.selected = 0;
+                                }
+                            }
+                            cx.notify();
+                        }
+                        TextFieldEvent::Focused => {
+                            d.field = idx;
+                            cx.notify();
+                        }
+                        TextFieldEvent::Submit | TextFieldEvent::Cancel => {}
+                    }
+                }),
+            );
+        }
+        if let Some(d) = self.dialog.as_mut() {
+            d.fields = Some([f0, f1, f2]);
+            d._subs = subs;
+        }
+    }
+
     pub fn open_dialog(&mut self, create: bool, cx: &mut Context<Self>) {
         if self.dialog.as_ref().is_some_and(|d| d.busy) {
             return;
@@ -110,8 +173,17 @@ impl WorkbenchShell {
             } else {
                 vec![]
             },
+            focus_pending: Some(0),
+            return_focus: None,
             ..Default::default()
         });
+        self.ensure_dialog_fields(cx);
+        cx.notify();
+    }
+
+    fn close_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let return_focus = self.dialog.take().and_then(|d| d.return_focus);
+        self.restore_focus(return_focus, w, cx);
         cx.notify();
     }
     pub(crate) fn key(
@@ -128,8 +200,12 @@ impl WorkbenchShell {
                 k.modifiers.control && k.modifiers.shift
             }
         {
+            let prev = w.focused(cx);
             self.close_settings(w, cx);
             self.open_dialog(false, cx);
+            if let Some(d) = self.dialog.as_mut() {
+                d.return_focus = prev;
+            }
             cx.stop_propagation();
             return;
         }
@@ -154,51 +230,44 @@ impl WorkbenchShell {
         let Some(d) = self.dialog.as_mut() else {
             return;
         };
-        cx.stop_propagation();
         if d.busy {
+            cx.stop_propagation();
             return;
         }
-        let input = match d.field {
-            1 => &mut d.base,
-            2 => &mut d.name,
-            _ => &mut d.query,
-        };
         match k.key.as_str() {
-            "tab" if d.git => d.field = (d.field + 1) % 3,
-            "escape" => self.dialog = None,
+            "tab" if d.git => {
+                let step = if k.modifiers.shift { 2 } else { 1 };
+                d.field = (d.field + step) % 3;
+                let idx = d.field;
+                if let Some(fields) = &d.fields {
+                    orca_ui::text_field::focus_field(&fields[idx], w, cx);
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "escape" => {
+                self.close_dialog(w, cx);
+                cx.stop_propagation();
+            }
             "down" if !d.create => {
                 let tree = &self.sidebar_model.read(cx).tree;
                 let len = rank_projects(&d.query, &tree.workspaces, &tree.projects).len();
                 d.selected = (d.selected + 1).min(len.saturating_sub(1));
+                cx.stop_propagation();
+                cx.notify();
             }
-            "v" if if cfg!(target_os = "macos") {
-                k.modifiers.platform
-            } else {
-                k.modifiers.control
-            } =>
-            {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    input.push_str(text.trim_end_matches(['\r', '\n']));
-                    d.selected = 0;
-                }
+            "up" if !d.create => {
+                d.selected = d.selected.saturating_sub(1);
+                cx.stop_propagation();
+                cx.notify();
             }
-            "up" => d.selected = d.selected.saturating_sub(1),
-            "enter" => self.submit(w, cx),
-            "backspace" => {
-                input.pop();
-                d.selected = 0;
+            "enter" => {
+                self.submit(w, cx);
+                cx.stop_propagation();
             }
-            _ => {
-                if let Some(c) = k.key_char.as_ref().or_else(|| {
-                    (k.key.chars().count() == 1 && !k.modifiers.platform && !k.modifiers.control)
-                        .then_some(&k.key)
-                }) {
-                    input.push_str(c);
-                    d.selected = 0;
-                }
-            }
+            // All editing keys (typing, caret, selection, undo, paste, IME) go to the focused TextField.
+            _ => {}
         }
-        cx.notify();
     }
     fn submit(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(d) = self.dialog.as_mut() else {
@@ -278,6 +347,7 @@ impl WorkbenchShell {
 
                         (shell.select)(id, w, cx);
                         shell.dialog = None;
+                        shell.restore_focus(None, w, cx);
                     });
                 });
             })
@@ -292,11 +362,44 @@ impl WorkbenchShell {
             };
             items[i].id.clone()
         };
+        let switched = self.sidebar_model.read(cx).active_workspace_id.as_ref() != Some(&id);
         (self.select)(id, w, cx);
-        self.dialog = None;
-        cx.notify();
+        // The saved focus belongs to the workspace the palette was opened from.
+        if switched && let Some(d) = self.dialog.as_mut() {
+            d.return_focus = None;
+        }
+        self.close_dialog(w, cx);
     }
-    pub(crate) fn overlay(&self, t: &OrcaTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn overlay(
+        &mut self,
+        t: &OrcaTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.dialog.as_ref()?;
+        self.ensure_dialog_fields(cx);
+        let d = self.dialog.as_mut()?;
+        if let Some(idx) = d.focus_pending.take() {
+            if d.return_focus.is_none() {
+                d.return_focus = window.focused(cx);
+            }
+            if let Some(fields) = &d.fields {
+                orca_ui::text_field::focus_field(&fields[idx], window, cx);
+            }
+        }
+        if let Some(fields) = &d.fields {
+            for (i, field) in fields.iter().enumerate() {
+                field.update(cx, |f, cx| f.set_disabled(d.busy, cx));
+                if d.create && i == 0 {
+                    let placeholder = if d.git {
+                        "Repository path"
+                    } else {
+                        "Folder path"
+                    };
+                    field.update(cx, |f, _| f.set_placeholder(placeholder));
+                }
+            }
+        }
         let d = self.dialog.as_ref()?;
         let cancel = div()
             .id("cancel-workspace")
@@ -305,10 +408,9 @@ impl WorkbenchShell {
                     .variant(ButtonVariant::Ghost)
                     .build(t),
             )
-            .on_click(cx.listener(|s, _, _, cx| {
+            .on_click(cx.listener(|s, _, w, cx| {
                 if !s.dialog.as_ref().is_some_and(|d| d.busy) {
-                    s.dialog = None;
-                    cx.notify()
+                    s.close_dialog(w, cx);
                 }
             }));
         let mut footer = div()
@@ -397,40 +499,25 @@ impl WorkbenchShell {
                     .text_size(px(t.styleguide.subtext_font_px))
                     .child("WSL is unavailable in this build. SSH aliases require a verified host key."),
             );
-            for (i, (label, value)) in [
-                (
-                    if d.git {
-                        "Repository path"
-                    } else {
-                        "Folder path"
-                    },
-                    &d.query,
-                ),
-                ("Base branch", &d.base),
-                ("Workspace name", &d.name),
-            ]
-            .into_iter()
-            .enumerate()
-            .take(if d.git { 3 } else { 1 })
-            {
+            for i in 0..if d.git { 3 } else { 1 } {
+                let field_el = d.fields.as_ref().map(|f| f[i].clone());
                 panel = panel.child({
                     let el = div()
                         .id(("field", i))
                         .relative()
-                        .border_1()
-                        .rounded_md()
-                        .border_color(if i == d.field {
-                            t.primary()
-                        } else {
-                            t.input_border()
-                        })
-                        .child(Input::new(label).value(value.clone()).build(t))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if let Some(d) = s.dialog.as_mut() {
-                                d.field = i;
-                                cx.notify()
-                            }
-                        }));
+                        .children(field_el)
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |s, _, w, cx| {
+                                if let Some(d) = s.dialog.as_mut() {
+                                    d.field = i;
+                                    if let Some(fields) = &d.fields {
+                                        orca_ui::text_field::focus_field(&fields[i], w, cx);
+                                    }
+                                    cx.notify();
+                                }
+                            }),
+                        );
                     #[cfg(feature = "gate")]
                     let el = el.child(crate::gate_bounds::probe(format!("field-{i}")));
                     el
@@ -464,11 +551,8 @@ impl WorkbenchShell {
                 el
             });
         } else {
-            panel = panel.child(
-                Input::new("Search workspaces")
-                    .value(d.query.clone())
-                    .build(t),
-            );
+            let search_field = d.fields.as_ref().map(|f| f[0].clone());
+            panel = panel.child(div().w_full().children(search_field));
             let tree = &self.sidebar_model.read(cx).tree;
             let items = &tree.workspaces;
             let results = rank_projects(&d.query, items, &tree.projects);

@@ -8,13 +8,15 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gpui::{App, AppContext as _, Context, FocusHandle, Task};
+use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Subscription, Task};
 use orca_git::GitRunner;
 use orca_git::review::{
     Branch, BranchReview, Client, LocalError, MergeMethod, NewReview, Provider, Review,
     ReviewError, Schedule, Ticket, provider_for_host, read_branch,
 };
 use orca_git::source_control::{Action, SourceControl};
+use orca_ui::primitives::InputDensity;
+use orca_ui::{TextField, TextFieldEvent};
 use tokio_util::sync::CancellationToken;
 
 /// Where the selected workspace lives.
@@ -45,6 +47,20 @@ pub(crate) enum Field {
 pub(crate) struct Form {
     pub review: NewReview,
     pub field: Field,
+    pub fields: [Entity<TextField>; 3],
+    _subs: Vec<Subscription>,
+    pub return_focus: Option<FocusHandle>,
+    pub window: Option<gpui::AnyWindowHandle>,
+}
+
+impl Field {
+    const fn index(self) -> usize {
+        match self {
+            Self::Title => 0,
+            Self::Body => 1,
+            Self::Base => 2,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -70,6 +86,7 @@ impl Write {
 
 /// The last argument holds the confirmation's warning lines.
 pub type OnMerge = Rc<dyn Fn(Review, MergeMethod, Vec<String>, &mut App)>;
+pub type OnCloseForm = Rc<dyn Fn(Option<FocusHandle>, &mut gpui::Window, &mut App)>;
 
 pub struct ChecksPanel {
     pub(crate) target: Target,
@@ -81,6 +98,7 @@ pub struct ChecksPanel {
     /// A passing failure while an older review stays on screen.
     pub(crate) stale: Option<String>,
     pub(crate) on_merge: Option<OnMerge>,
+    pub(crate) on_close_form: Option<OnCloseForm>,
     pub(crate) focus: Option<FocusHandle>,
     schedule: Schedule,
     seen: HashMap<PathBuf, (Duration, Loaded)>,
@@ -104,6 +122,7 @@ impl Default for ChecksPanel {
             notice: None,
             stale: None,
             on_merge: None,
+            on_close_form: None,
             focus: None,
             schedule: Schedule::default(),
             seen: HashMap::new(),
@@ -311,7 +330,7 @@ impl ChecksPanel {
                 panel.schedule.invalidate();
                 if panel.target == Target::Local(root) {
                     match result {
-                        Ok(()) if creating => panel.form = None,
+                        Ok(()) if creating => panel.close_form(None, cx),
                         Ok(()) => {}
                         Err(error) => panel.notice = Some(error),
                     }
@@ -350,29 +369,108 @@ impl ChecksPanel {
 
     /// Typed or pasted text for the focused field of the new review.
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
-        let Some(form) = &mut self.form else {
+        let Some(form) = &self.form else {
             return;
         };
-        let multiline = form.field == Field::Body;
-        let value = match form.field {
-            Field::Title => &mut form.review.title,
-            Field::Body => &mut form.review.body,
-            Field::Base => &mut form.review.base,
+        let target = form.fields[form.field.index()].clone();
+        target.update(cx, |f, cx| f.paste_text(text, cx));
+    }
+
+    /// Returns the currently focused PR form text field entity (for IME/tests).
+    #[must_use]
+    pub fn focused_form_field(&self) -> Option<Entity<TextField>> {
+        self.form
+            .as_ref()
+            .map(|form| form.fields[form.field.index()].clone())
+    }
+
+    pub(crate) fn close_form(&mut self, window: Option<&mut gpui::Window>, cx: &mut Context<Self>) {
+        let Some(form) = self.form.take() else {
+            return;
         };
-        value.push_str(&clean(text, multiline));
+        let target = form.return_focus.filter(|h| self.focus.as_ref() != Some(h));
+        let on_close = self.on_close_form.clone();
+        let fallback = self.focus.clone();
+        let apply = move |w: &mut gpui::Window, cx: &mut App| {
+            if let Some(cb) = &on_close {
+                cb(target, w, cx);
+            } else if let Some(h) = target.or(fallback) {
+                w.focus(&h, cx);
+            }
+        };
+        if let Some(w) = window {
+            apply(w, cx);
+        } else if let Some(handle) = form.window {
+            let _ = cx.update_window(handle, |_, w, cx| {
+                apply(w, cx);
+            });
+        }
         cx.notify();
     }
 
-    pub(crate) fn open_form(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_form(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         if let Some(Loaded::Review(branch, data)) = &self.loaded {
+            let review = NewReview {
+                title: branch.subject.clone(),
+                body: String::new(),
+                base: data.default_branch.clone(),
+                draft: false,
+            };
+            let return_focus = window.focused(cx);
+            let form_window = Some(window.window_handle());
+            let title_field = cx.new(|cx| {
+                TextField::new("Title", cx)
+                    .with_value(&review.title)
+                    .density(InputDensity::Compact)
+            });
+            orca_ui::text_field::focus_field(&title_field, window, cx);
+            let body_field = cx.new(|cx| {
+                TextField::new("Description", cx)
+                    .with_value(&review.body)
+                    .density(InputDensity::Compact)
+                    .multiline(true)
+            });
+            let base_field = cx.new(|cx| {
+                TextField::new("Base branch", cx)
+                    .with_value(&review.base)
+                    .density(InputDensity::Compact)
+            });
+            let mut subs = Vec::with_capacity(3);
+            for (kind, entity) in [
+                (Field::Title, &title_field),
+                (Field::Body, &body_field),
+                (Field::Base, &base_field),
+            ] {
+                subs.push(
+                    cx.subscribe(entity, move |panel, _, event: &TextFieldEvent, cx| {
+                        let Some(form) = &mut panel.form else {
+                            return;
+                        };
+                        match event {
+                            TextFieldEvent::Changed(next) => {
+                                match kind {
+                                    Field::Title => form.review.title.clone_from(next),
+                                    Field::Body => form.review.body.clone_from(next),
+                                    Field::Base => form.review.base.clone_from(next),
+                                }
+                                cx.notify();
+                            }
+                            TextFieldEvent::Focused => {
+                                form.field = kind;
+                                cx.notify();
+                            }
+                            TextFieldEvent::Submit | TextFieldEvent::Cancel => {}
+                        }
+                    }),
+                );
+            }
             self.form = Some(Form {
-                review: NewReview {
-                    title: branch.subject.clone(),
-                    body: String::new(),
-                    base: data.default_branch.clone(),
-                    draft: false,
-                },
+                review,
                 field: Field::Title,
+                fields: [title_field, body_field, base_field],
+                _subs: subs,
+                return_focus,
+                window: form_window,
             });
             cx.notify();
         }
@@ -403,13 +501,7 @@ impl ChecksPanel {
     }
 }
 
-/// Only the description keeps line breaks and tabs; no field keeps other control characters.
-fn clean(text: &str, multiline: bool) -> String {
-    text.replace("\r\n", "\n")
-        .chars()
-        .filter(|c| !c.is_control() || (multiline && matches!(c, '\n' | '\t')))
-        .collect()
-}
+// Input sanitization is now shared via `orca_ui::sanitize_input`.
 
 fn pending(loaded: &Loaded) -> bool {
     matches!(loaded, Loaded::Review(_, data)
@@ -482,12 +574,18 @@ async fn perform(root: PathBuf, write: Write) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use orca_ui::{MAX_MULTILINE_PASTE_BYTES, MAX_SINGLE_LINE_PASTE_BYTES, sanitize_input};
 
     #[test]
     fn only_the_description_keeps_line_breaks() {
         let pasted = "a\r\nb\tc\u{1b}[0m\u{7}";
-        assert_eq!(clean(pasted, true), "a\nb\tc[0m");
-        assert_eq!(clean(pasted, false), "abc[0m");
+        assert_eq!(
+            sanitize_input(pasted, true, MAX_MULTILINE_PASTE_BYTES),
+            "a\nb\tc[0m"
+        );
+        assert_eq!(
+            sanitize_input(pasted, false, MAX_SINGLE_LINE_PASTE_BYTES),
+            "abc[0m"
+        );
     }
 }

@@ -49,11 +49,8 @@ impl TerminalView {
     pub(super) fn paste_item(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
         self.paste_error = None;
         if self.search.open && self.search.focused {
-            if let Some(text) = item.text() {
-                self.search.query.push_str(&text);
-                self.search.active_index = None;
-                self.refresh_search(true);
-                cx.notify();
+            if let (Some(text), Some(field)) = (item.text(), &self.search_field) {
+                field.update(cx, |f, cx| f.paste_text(&text, cx));
             }
             return;
         }

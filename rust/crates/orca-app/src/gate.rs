@@ -217,6 +217,11 @@ impl Gate {
                 cx.update(|cx| cx.quit());
                 return Ok(());
             }
+            "t73shots" => {
+                self.t73shots(cx).await?;
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
             _ => {}
         }
         self.frame(cx)?;
@@ -431,6 +436,99 @@ impl Gate {
         drop(subs);
         // Pause for external footprint measurement (app + shell separately).
         journeys::wait_footprint_ack();
+        Ok(())
+    }
+
+    async fn t73shots(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        struct Gallery {
+            selected: Entity<orca_ui::TextField>,
+            multiline: Entity<orca_ui::TextField>,
+            disabled: Entity<orca_ui::TextField>,
+            focused_once: bool,
+        }
+        impl gpui::Render for Gallery {
+            fn render(
+                &mut self,
+                window: &mut gpui::Window,
+                cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                use gpui::{ParentElement as _, Styled as _};
+                if !self.focused_once {
+                    self.focused_once = true;
+                    orca_ui::text_field::focus_field(&self.selected, window, cx);
+                }
+                let t = orca_ui::OrcaTheme::from_app(cx);
+                let label = |text: &'static str| {
+                    gpui::div()
+                        .text_size(gpui::px(t.fonts().xs2.px))
+                        .text_color(t.muted_foreground())
+                        .child(text)
+                };
+                gpui::div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(gpui::px(16.0))
+                    .p(gpui::px(24.0))
+                    .bg(t.background())
+                    .text_color(t.foreground())
+                    .child(label("Single-line field with selection"))
+                    .child(gpui::div().w(gpui::px(420.0)).child(self.selected.clone()))
+                    .child(label("Multi-line description (wraps and scrolls)"))
+                    .child(gpui::div().w(gpui::px(420.0)).child(self.multiline.clone()))
+                    .child(label("Disabled field"))
+                    .child(gpui::div().w(gpui::px(420.0)).child(self.disabled.clone()))
+            }
+        }
+        let build = |cx: &mut App| {
+            let selected = cx.new(|cx| {
+                let mut f = orca_ui::TextField::new("Branch name", cx)
+                    .with_value("feat/unified-text-field-everywhere");
+                f.set_selection_chars(5..23, cx);
+                f
+            });
+            let multiline = cx.new(|cx| {
+                orca_ui::TextField::new("Description", cx)
+                    .multiline(true)
+                    .max_lines(4)
+                    .with_value(
+                        "Exports widgets and handles IME composition in one long wrapping paragraph that naturally wraps across multiple visual rows without needing explicit line breaks, growing up to four rows before scrolling.",
+                    )
+            });
+            let disabled = cx.new(|cx| {
+                orca_ui::TextField::new("Read-only token", cx)
+                    .with_value("disabled-synthetic-value")
+                    .disabled(true)
+            });
+            cx.new(|_| Gallery {
+                selected,
+                multiline,
+                disabled,
+                focused_once: false,
+            })
+            .into()
+        };
+        self.tab("TextField".into(), WorkbenchTabKind::Editor, build, cx)
+            .await?;
+        let out_dir = std::env::var_os("GATE_SHOTS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("t73shots"));
+        std::fs::create_dir_all(&out_dir)?;
+        for (is_dark, name) in [(true, "dark"), (false, "light")] {
+            self.window.update(cx, |shell, window, cx| {
+                shell.set_theme(is_dark, window, cx);
+            })?;
+            self.frame(cx)?;
+            self.pause(Duration::from_millis(50), cx).await;
+            self.frame(cx)?;
+            let img = self.window.update(cx, |_, w, _| w.render_to_image())??;
+            img.save(out_dir.join(format!("t73-{name}.png")))?;
+        }
+        // Optionally measure idle CPU with a focused field if GATE_T73_IDLE is set.
+        if std::env::var_os("GATE_T73_IDLE").is_some() {
+            println!("t73_idle_ready");
+            self.pause(Duration::from_secs(20), cx).await;
+        }
         Ok(())
     }
 

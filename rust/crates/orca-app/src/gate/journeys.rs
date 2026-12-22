@@ -336,6 +336,90 @@ async fn fresh_profile_terminal(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Resul
     gate.type_text(marker, cx).await?;
     gate.wait_term_contains(marker, WAIT_TIMEOUT, cx).await?;
     gate.press_spec("ctrl-u", cx)?;
+    // Confirm focus returns to the terminal after opening and closing overlays.
+    for (name, open_key, close_key) in [
+        (
+            "palette",
+            if cfg!(target_os = "macos") {
+                "cmd-j"
+            } else {
+                "ctrl-shift-j"
+            },
+            "escape",
+        ),
+        (
+            "terminal-search",
+            if cfg!(target_os = "macos") {
+                "cmd-f"
+            } else {
+                "ctrl-shift-f"
+            },
+            "escape",
+        ),
+        ("settings", "cmd-,", "escape"),
+    ] {
+        gate.press_spec(open_key, cx)?;
+        gate.frame(cx)?;
+        gate.press_spec(close_key, cx)?;
+        gate.frame(cx)?;
+        let token = format!("focus-{name}-ok");
+        gate.run_shell_command(&format!("echo {token}"), cx).await?;
+        gate.wait_term_contains(&token, WAIT_TIMEOUT, cx).await?;
+    }
+    // Up in the search field must not recall shell history.
+    gate.run_shell_command("echo hist-marker", cx).await?;
+    gate.wait_term_count("hist-marker", 2, WAIT_TIMEOUT, cx)
+        .await?;
+    let search = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-shift-f"
+    };
+    gate.press_spec(search, cx)?;
+    gate.frame(cx)?;
+    gate.press_spec("up", cx)?;
+    gate.press_spec("escape", cx)?;
+    gate.press_spec("enter", cx)?;
+    gate.run_shell_command("echo after-up-ok", cx).await?;
+    gate.wait_term_count("after-up-ok", 2, WAIT_TIMEOUT, cx)
+        .await?;
+    let screen = gate.screen_text(cx);
+    anyhow::ensure!(
+        screen.matches("hist-marker").count() == 2,
+        "Up in search reached the shell:\n{screen}"
+    );
+    // The search bar's close button sits at the top right of the tab body.
+    gate.press_spec(search, cx)?;
+    gate.frame(cx)?;
+    let body = gate_bounds::get("tab-body-1").ok_or_else(|| anyhow::anyhow!("No tab body"))?;
+    gate.click_at(
+        Point::new(
+            body.origin.x + body.size.width - gpui::px(30.0),
+            body.origin.y + gpui::px(25.0),
+        ),
+        cx,
+    )?;
+    gate.frame(cx)?;
+    // If the click missed, this text would stay in the search field.
+    gate.run_shell_command("echo focus-close-ok", cx).await?;
+    gate.wait_term_contains("focus-close-ok", WAIT_TIMEOUT, cx)
+        .await?;
+    // Workspace dialog via click + Cancel/Escape.
+    gate.click("add-workspace", cx).await?;
+    gate.press_spec("escape", cx)?;
+    gate.frame(cx)?;
+    gate.run_shell_command("echo focus-dialog-ok", cx).await?;
+    gate.wait_term_contains("focus-dialog-ok", WAIT_TIMEOUT, cx)
+        .await?;
+    // Verify an app shortcut still fires after closing overlays.
+    gate.press_spec("cmd-,", cx)?;
+    gate.frame(cx)?;
+    let opened = gate
+        .window
+        .update(cx, |shell, _, _| shell.is_settings_open())?;
+    anyhow::ensure!(opened, "App shortcut Cmd-, failed after focus return");
+    gate.press_spec("escape", cx)?;
+    gate.frame(cx)?;
     Ok(())
 }
 
@@ -443,10 +527,39 @@ async fn worktree_create_switch(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Resul
     )
     .await?;
     let wt_name = "golden-switch";
+    // Exercise jump palette editing in the middle before creating the worktree.
+    gate.press_spec(
+        if cfg!(target_os = "macos") {
+            "cmd-j"
+        } else {
+            "ctrl-shift-j"
+        },
+        cx,
+    )?;
+    gate.frame(cx)?;
+    gate.type_text("abde", cx).await?;
+    gate.press_spec("left", cx)?;
+    gate.press_spec("left", cx)?;
+    gate.type_text("c", cx).await?;
+    gate.frame(cx)?;
+    let query = gate.window.update(cx, |shell, _, _| {
+        shell.dialog.as_ref().map(|d| d.query.clone())
+    })?;
+    anyhow::ensure!(
+        query.as_deref() == Some("abcde"),
+        "Palette middle edit failed: got {query:?}"
+    );
+    gate.press_spec("escape", cx)?;
+    gate.frame(cx)?;
     let child_id = gate
         .create_worktree_via_ui(&repo, "main", wt_name, cx)
         .await?;
     anyhow::ensure!(child_id != orig_id, "Child worktree ID equals original ID");
+    // Typing right after the create dialog closes must reach the new terminal.
+    gate.run_shell_command("echo after-create-ok", cx).await?;
+    gate.wait_term_contains("after-create-ok", WAIT_TIMEOUT, cx)
+        .await?;
+    let child_term = gate.active_term(cx);
     let wt_list = git_output(&repo, &["worktree", "list", "--porcelain"])?;
     anyhow::ensure!(
         wt_list.contains(wt_name),
@@ -490,6 +603,33 @@ async fn worktree_create_switch(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Resul
         cx,
     )
     .await?;
+    // A palette pick must focus the picked workspace's terminal, not the previous one.
+    gate.press_spec(
+        if cfg!(target_os = "macos") {
+            "cmd-j"
+        } else {
+            "ctrl-shift-j"
+        },
+        cx,
+    )?;
+    gate.frame(cx)?;
+    gate.type_text("repo", cx).await?;
+    gate.press_spec("enter", cx)?;
+    gate.frame(cx)?;
+    gate.run_shell_command("echo after-palette-ok", cx).await?;
+    gate.wait_term_contains("after-palette-ok", WAIT_TIMEOUT, cx)
+        .await?;
+    let active = gate.window.update(cx, |shell, _, cx| {
+        shell.sidebar_model.read(cx).active_workspace_id.clone()
+    })?;
+    anyhow::ensure!(
+        active.as_deref() == Some(orig_id.as_str()),
+        "Palette picked {active:?}"
+    );
+    let leaked = cx.read_entity(&child_term, |t, _| {
+        t.session().visible_text().contains("after-palette-ok")
+    });
+    anyhow::ensure!(!leaked, "Typing reached the previous terminal");
     Ok(())
 }
 
@@ -530,6 +670,48 @@ async fn file_open_edit_save(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<(
     gate.press_spec("end", cx)?;
     gate.press_spec("enter", cx)?;
     gate.type_text(sentinel, cx).await?;
+    let find = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
+    let editor_text = |cx: &mut AsyncApp| {
+        gate.window
+            .update(cx, |shell, _, cx| {
+                shell.tab_groups.read(cx).active_editor_text(cx)
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    };
+    let before = editor_text(cx);
+    // Keys used inside Find and Replace must not edit the document.
+    gate.press_spec(find, cx)?;
+    gate.frame(cx)?;
+    gate.type_text("zq", cx).await?;
+    for key in ["enter", "up", "down", "tab", "enter"] {
+        gate.press_spec(key, cx)?;
+        gate.frame(cx)?;
+    }
+    anyhow::ensure!(editor_text(cx) == before, "Find keys edited the document");
+    gate.press_spec("escape", cx)?;
+    gate.frame(cx)?;
+    gate.type_text("Q", cx).await?;
+    anyhow::ensure!(
+        editor_text(cx) == before.replace(sentinel, &format!("{sentinel}Q")),
+        "Escape in Replace did not return focus to the text"
+    );
+    gate.press_spec("backspace", cx)?;
+    gate.press_spec(find, cx)?;
+    gate.frame(cx)?;
+    gate.press_spec("escape", cx)?;
+    gate.frame(cx)?;
+    gate.type_text("R", cx).await?;
+    anyhow::ensure!(
+        editor_text(cx) == before.replace(sentinel, &format!("{sentinel}R")),
+        "Escape in Find did not return focus to the text"
+    );
+    gate.press_spec("backspace", cx)?;
     gate.press_spec(
         if cfg!(target_os = "macos") {
             "cmd-s"
@@ -650,7 +832,13 @@ async fn source_control_commit(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result
     )
     .await?;
     gate.click("sc-commit-input", cx).await?;
-    gate.type_text("test: golden daily loop", cx).await?;
+    // Type, move caret into the middle, and insert text to prove real TextField editing.
+    gate.type_text("test: golden loop", cx).await?;
+    for _ in 0..4 {
+        gate.press_spec("left", cx)?;
+    }
+    gate.type_text("daily ", cx).await?;
+    gate.frame(cx)?;
     gate.click("sc-commit-btn", cx).await?;
     gate.wait_for(
         "staged list cleared after commit",
@@ -728,6 +916,37 @@ async fn source_control_open_diff(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Res
         cx,
     )
     .await?;
+    let palette = if cfg!(target_os = "macos") {
+        "cmd-j"
+    } else {
+        "ctrl-shift-j"
+    };
+    // Save, Cancel and Escape must leave a live focus, so app shortcuts still fire.
+    for close in ["save", "cancel", "escape"] {
+        gate.click("review-note", cx).await?;
+        gate.type_text("hi", cx).await?;
+        gate_bounds::remove("review-note");
+        match close {
+            "save" => gate.press_spec("enter", cx)?,
+            "cancel" => gate.click("review-Cancel", cx).await?,
+            _ => gate.press_spec("escape", cx)?,
+        }
+        gate.wait_for(
+            &format!("comment draft closed by {close}"),
+            |_| gate_bounds::get("review-note").is_some(),
+            WAIT_TIMEOUT,
+            cx,
+        )
+        .await?;
+        gate.press_spec(palette, cx)?;
+        gate.frame(cx)?;
+        let open = gate
+            .window
+            .update(cx, |shell, _, _| shell.dialog.is_some())?;
+        anyhow::ensure!(open, "Focus was lost after comment {close}");
+        gate.press_spec("escape", cx)?;
+        gate.frame(cx)?;
+    }
     Ok(())
 }
 

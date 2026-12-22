@@ -456,6 +456,24 @@ impl OrcaTheme {
         orca_rgba_to_hsla(self.rgba_foreground().mix(base, self.pill_hover_mix))
     }
 
+    /// Selection highlight derived from `--callout-note` mixed with the surface polarity,
+    /// matching the contrast used in the terminal selection palette.
+    #[must_use]
+    pub fn selection_bg(&self) -> Hsla {
+        let base = if self.is_dark() {
+            self.resolved(self.tokens.colors.input, self.rgba_background())
+        } else {
+            self.rgba_background()
+        };
+        let accent = self
+            .tokens
+            .raw_token("--callout-note")
+            .and_then(parse_css_color)
+            .unwrap_or_else(|| self.resolved(self.tokens.colors.ring, self.rgba_foreground()));
+        let pct = if self.is_dark() { 45.0 } else { 25.0 };
+        orca_rgba_to_hsla(accent.mix(base, pct))
+    }
+
     /// Mirrors `.jump-palette-item[data-selected='true']` subtle foreground mix.
     #[must_use]
     pub fn palette_selected_surface(&self) -> Hsla {

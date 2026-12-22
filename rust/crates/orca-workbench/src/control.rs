@@ -95,17 +95,7 @@ impl RightSidebarView {
                 let el = div()
                     .id("panel-input")
                     .relative()
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        if let Some(input) = &s.input {
-                            input.focus(w, cx);
-                        }
-                    }))
-                    .child(
-                        Input::new("Commit message")
-                            .value(sc.commit_message.clone())
-                            .density(InputDensity::Compact)
-                            .build(theme),
-                    );
+                    .children(self.commit_field.clone());
                 #[cfg(feature = "gate")]
                 let el = el.child(crate::gate_bounds::probe("sc-commit-input"));
                 el

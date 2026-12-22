@@ -1,25 +1,56 @@
-//! Floating terminal search bar overlay and key handler.
+//! Floating terminal search bar overlay backed by the shared `TextField` entity.
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement as _, KeyDownEvent, MouseButton,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
+    KeyDownEvent, MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
-use orca_ui::{LucideIcon, OrcaTheme, icon};
+use orca_ui::primitives::InputDensity;
+use orca_ui::{LucideIcon, OrcaTheme, TextField, TextFieldEvent, icon};
 
 use crate::view::TerminalView;
 
 impl TerminalView {
-    pub(crate) fn handle_search_key_down(
+    pub(crate) fn ensure_search_field(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (Entity<TextField>, Subscription) {
+        let initial = self.search.query.clone();
+        let field = cx.new(|cx| {
+            TextField::new("Find…", cx)
+                .with_value(initial)
+                .density(InputDensity::Compact)
+                .borderless(true)
+        });
+        let sub = cx.subscribe(&field, |this, _, event: &TextFieldEvent, cx| match event {
+            TextFieldEvent::Changed(next) => {
+                this.search.query.clone_from(next);
+                this.search.active_index = None;
+                this.refresh_search(true);
+                cx.notify();
+            }
+            TextFieldEvent::Focused => {
+                this.search.focused = true;
+                cx.notify();
+            }
+            TextFieldEvent::Submit | TextFieldEvent::Cancel => {}
+        });
+        (field, sub)
+    }
+
+    pub(crate) fn handle_search_overlay_key_down(
         &mut self,
         event: &KeyDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let ks = &event.keystroke;
         match ks.key.as_str() {
             "escape" => {
                 self.close_search(cx);
-                return true;
+                window.focus(&self.focus_handle, cx);
+                cx.stop_propagation();
             }
             "enter" => {
                 if ks.modifiers.shift {
@@ -27,55 +58,16 @@ impl TerminalView {
                 } else {
                     self.search_next(cx);
                 }
-                return true;
-            }
-            "backspace" => {
-                self.search.query.pop();
-                self.search.active_index = None;
-                self.refresh_search(true);
-                cx.notify();
-                return true;
+                cx.stop_propagation();
             }
             _ => {}
         }
-        if ks.modifiers.control || ks.modifiers.platform || ks.modifiers.alt {
-            return false;
-        }
-        if let Some(key_char) = &ks.key_char
-            && !key_char.is_empty()
-            && !key_char.chars().any(char::is_control)
-        {
-            self.search.query.push_str(key_char);
-            self.search.active_index = None;
-            self.refresh_search(true);
-            cx.notify();
-            return true;
-        }
-        if ks.key == "space" {
-            self.search.query.push(' ');
-            self.search.active_index = None;
-            self.refresh_search(true);
-            cx.notify();
-            return true;
-        }
-        if ks.key.chars().count() == 1 {
-            let ch = if ks.modifiers.shift {
-                ks.key.to_uppercase()
-            } else {
-                ks.key.clone()
-            };
-            self.search.query.push_str(&ch);
-            self.search.active_index = None;
-            self.refresh_search(true);
-            cx.notify();
-            return true;
-        }
-        false
     }
 
     pub(crate) fn render_search_overlay(
         &self,
         theme: &OrcaTheme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_invalid = self.search.error.is_some();
@@ -84,24 +76,16 @@ impl TerminalView {
         } else {
             theme.border()
         };
+        let field_focused = self
+            .search_field
+            .as_ref()
+            .is_some_and(|f| f.read(cx).focus_handle().is_focused(window));
         let input_border = if is_invalid {
             theme.destructive()
-        } else if self.search.focused {
+        } else if field_focused {
             theme.ring()
         } else {
             theme.input_border()
-        };
-        let preedit = self
-            .search
-            .focused
-            .then(|| self.ime_preedit())
-            .flatten()
-            .unwrap_or("");
-        let query_empty = self.search.query.is_empty() && preedit.is_empty();
-        let query_color = if query_empty {
-            theme.muted_foreground()
-        } else {
-            theme.foreground()
         };
         let status = self.search.status_label();
         let status_color = if is_invalid {
@@ -120,23 +104,11 @@ impl TerminalView {
         let (case_bg, case_fg) = toggle_style(self.search.case_sensitive);
         let (regex_bg, regex_fg) = toggle_style(self.search.use_regex);
 
-        let mut query_row = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .text_size(px(12.0))
-            .text_color(query_color);
-        if query_empty {
-            query_row = query_row.child("Find…");
-        } else {
-            if !self.search.query.is_empty() {
-                query_row = query_row.child(self.search.query.clone());
-            }
-            if !preedit.is_empty() {
-                query_row = query_row.child(div().underline().child(preedit.to_owned()));
-            }
-        }
+        let field_el = self
+            .search_field
+            .as_ref()
+            .map(|f| div().flex_1().min_w_0().child(f.clone()).into_any_element())
+            .unwrap_or_else(|| div().flex_1().into_any_element());
 
         div()
             .id("terminal-search-overlay")
@@ -152,6 +124,7 @@ impl TerminalView {
             .bg(theme.popover())
             .border_1()
             .border_color(border)
+            .on_key_down(cx.listener(Self::handle_search_overlay_key_down))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
@@ -170,13 +143,14 @@ impl TerminalView {
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
                             this.search.focused = true;
-                            window.focus(&this.focus_handle, cx);
-                            cx.stop_propagation();
+                            if let Some(field) = &this.search_field {
+                                orca_ui::text_field::focus_field(field, window, cx);
+                            }
                             cx.notify();
                         }),
                     )
                     .child(icon(LucideIcon::Search, px(12.0), theme.muted_foreground()))
-                    .child(query_row),
+                    .child(field_el),
             )
             .when_some((!status.is_empty()).then_some(status), |el, label| {
                 el.child(
@@ -258,7 +232,10 @@ impl TerminalView {
                     .w(px(22.0))
                     .h(px(22.0))
                     .rounded(px(theme.radii().sm))
-                    .on_click(cx.listener(|this, _, _, cx| this.close_search(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_search(cx);
+                        window.focus(&this.focus_handle, cx);
+                    }))
                     .child(icon(LucideIcon::X, px(12.0), theme.muted_foreground())),
             )
             .into_any_element()

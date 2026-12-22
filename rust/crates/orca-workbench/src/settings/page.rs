@@ -4,13 +4,13 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, px,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, FontWeight, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
-use orca_ui::OrcaTheme;
 use orca_ui::icons::LucideIcon;
-use orca_ui::primitives::{Input, InputDensity, Select, SelectOption, SettingsGroup, SettingsRow};
+use orca_ui::primitives::{InputDensity, Select, SelectOption, SettingsGroup, SettingsRow};
+use orca_ui::{OrcaTheme, TextField, TextFieldEvent};
 use serde_json::{Value, json};
 
 use super::schema::{Kind, Row, SECTIONS};
@@ -31,14 +31,16 @@ pub(crate) struct Page {
     section: usize,
     focus: usize,
     search: String,
+    search_field: Entity<TextField>,
     /// Highlighted option of the focused select while its list is open.
     open: Option<usize>,
-    /// Text being typed into the focused number or font row.
-    draft: Option<(&'static Row, String)>,
+    /// Text field being edited for the focused number or font row.
+    draft: Option<(&'static Row, Entity<TextField>, Subscription)>,
     typing: Option<Task<()>>,
     return_focus: Option<FocusHandle>,
     return_rail: ActiveRailItem,
     scroll: ScrollHandle,
+    _search_sub: Subscription,
 }
 
 /// Rows of one group that the current section or search shows.
@@ -132,16 +134,33 @@ impl WorkbenchShell {
         }
         self.checks
             .update(cx, |panel, cx| panel.set_covered(true, cx));
+        let search_field = cx.new(|cx| {
+            TextField::new("Search settings", cx)
+                .density(InputDensity::Compact)
+                .leading_icon(LucideIcon::Search)
+        });
+        let search_sub = cx.subscribe(&search_field, |shell, _, event: &TextFieldEvent, cx| {
+            if let TextFieldEvent::Changed(next) = event
+                && let Some(page) = shell.settings.page.as_mut()
+            {
+                page.search.clone_from(next);
+                page.focus = 0;
+                page.scroll.scroll_to_item(0);
+                cx.notify();
+            }
+        });
         self.settings.page = Some(Page {
             section: 0,
             focus: 1,
             search: String::new(),
+            search_field,
             open: None,
             draft: None,
             typing: None,
             return_focus: window.focused(cx),
             return_rail: self.rail.read(cx).config.active,
             scroll: ScrollHandle::new(),
+            _search_sub: search_sub,
         });
         window.focus(&self.keyboard, cx);
         self.agent_status.set_covered(true);
@@ -157,9 +176,7 @@ impl WorkbenchShell {
         self.checks
             .update(cx, |panel, cx| panel.set_covered(false, cx));
         self.send_settings();
-        if let Some(focus) = page.return_focus {
-            window.focus(&focus, cx);
-        }
+        self.restore_focus(page.return_focus, window, cx);
         self.agent_status.set_covered(false);
         self.set_active_rail_item(page.return_rail, cx);
         self.acknowledge_on_screen_attention(cx);
@@ -167,9 +184,10 @@ impl WorkbenchShell {
     }
 
     fn commit_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((row, text)) = self.settings.page.as_mut().and_then(|p| p.draft.take()) else {
+        let Some((row, field, _)) = self.settings.page.as_mut().and_then(|p| p.draft.take()) else {
             return;
         };
+        let text = field.read(cx).value();
         let value = match row.kind {
             Kind::Number { .. } => text.trim().parse::<f64>().ok().map(Value::from),
             _ => Some(Value::from(text)),
@@ -177,6 +195,74 @@ impl WorkbenchShell {
         if let Some(value) = value {
             self.change_setting(row, &value, window, cx);
         }
+    }
+
+    fn ensure_draft_field(
+        &mut self,
+        row: &'static Row,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TextField>> {
+        if !self.row_enabled(row) {
+            return None;
+        }
+        let current = match row.kind {
+            Kind::Number { .. } => self.settings.values.number(row.key).to_string(),
+            _ => self.settings.values.text(row.key),
+        };
+        let already = self
+            .settings
+            .page
+            .as_ref()
+            .and_then(|p| p.draft.as_ref())
+            .filter(|(r, _, _)| r.key == row.key)
+            .map(|(_, f, _)| f.clone());
+        if let Some(f) = already {
+            return Some(f);
+        }
+        let field = cx.new(|cx| {
+            TextField::new("", cx)
+                .with_value(current)
+                .density(InputDensity::Compact)
+        });
+        let weak_window = window.window_handle();
+        let weak_shell = cx.entity().downgrade();
+        let sub = cx.subscribe(
+            &field,
+            move |shell, _, event: &TextFieldEvent, cx| match event {
+                TextFieldEvent::Changed(_) => {
+                    let handle = weak_window;
+                    if let Some(page) = shell.settings.page.as_mut() {
+                        page.typing = Some(cx.spawn(async move |shell, cx| {
+                            cx.background_executor().timer(TYPING_PAUSE).await;
+                            let _ = cx.update_window(handle, |_, window, cx| {
+                                let _ = shell.update(cx, |shell, cx| {
+                                    shell.apply_draft(window, cx);
+                                });
+                            });
+                        }));
+                    }
+                }
+                TextFieldEvent::Submit => {
+                    let handle = weak_window;
+                    let weak_shell = weak_shell.clone();
+                    cx.defer(move |cx| {
+                        let _ = cx.update_window(handle, |_, window, cx| {
+                            let _ = weak_shell.update(cx, |shell, cx| {
+                                shell.commit_draft(window, cx);
+                                window.focus(&shell.keyboard, cx);
+                                cx.notify();
+                            });
+                        });
+                    });
+                }
+                TextFieldEvent::Cancel | TextFieldEvent::Focused => {}
+            },
+        );
+        if let Some(page) = self.settings.page.as_mut() {
+            page.draft = Some((row, field.clone(), sub));
+        }
+        Some(field)
     }
 
     pub(crate) fn settings_key(
@@ -196,25 +282,43 @@ impl WorkbenchShell {
                 self.commit_draft(window, cx);
                 if let Some(page) = self.settings.page.as_mut() {
                     page.focus_on(0);
+                    orca_ui::text_field::focus_field(&page.search_field, window, cx);
                 }
                 cx.notify();
             }
-            // Other shortcuts (quit, settings) stay with the keymap.
+            // Other shortcuts (quit, settings, editing) stay with the keymap / focused TextField.
             return;
         }
-        cx.stop_propagation();
-        cx.notify();
         let count = page.items().len();
         let item = page.focused();
+        let search_focused = page.search_field.read(cx).focus_handle().is_focused(window);
+        let draft_focused = page
+            .draft
+            .as_ref()
+            .is_some_and(|(_, f, _)| f.read(cx).focus_handle().is_focused(window));
         match key.key.as_str() {
-            "escape" if page.open.is_some() => page.open = None,
-            "escape" => self.close_settings(window, cx),
+            "escape" if page.open.is_some() => {
+                page.open = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "escape" => {
+                self.close_settings(window, cx);
+                cx.stop_propagation();
+            }
             "tab" => {
                 let step = if key.modifiers.shift { count - 1 } else { 1 };
                 self.commit_draft(window, cx);
                 if let Some(page) = self.settings.page.as_mut() {
                     page.focus_on((page.focus + step) % count);
+                    if matches!(page.focused(), Item::Search) {
+                        orca_ui::text_field::focus_field(&page.search_field, window, cx);
+                    } else {
+                        window.focus(&self.keyboard, cx);
+                    }
                 }
+                cx.stop_propagation();
+                cx.notify();
             }
             "up" | "down" => {
                 let down = key.key == "down";
@@ -223,6 +327,8 @@ impl WorkbenchShell {
                 {
                     let step = if down { 1 } else { options.len() - 1 };
                     page.open = Some((highlight + step) % options.len());
+                    cx.stop_propagation();
+                    cx.notify();
                     return;
                 }
                 let next = if down {
@@ -233,9 +339,16 @@ impl WorkbenchShell {
                 self.commit_draft(window, cx);
                 if let Some(page) = self.settings.page.as_mut() {
                     page.focus_on(next);
+                    if matches!(page.focused(), Item::Search) {
+                        orca_ui::text_field::focus_field(&page.search_field, window, cx);
+                    } else {
+                        window.focus(&self.keyboard, cx);
+                    }
                 }
+                cx.stop_propagation();
+                cx.notify();
             }
-            "left" | "right" => {
+            "left" | "right" if !search_focused && !draft_focused => {
                 let direction = if key.key == "right" { 1.0 } else { -1.0 };
                 if let Item::Row(row) = item
                     && let Kind::Number { step, .. } = row.kind
@@ -244,95 +357,100 @@ impl WorkbenchShell {
                     let value = self.settings.values.number(row.key) + direction * step;
                     self.change_setting(row, &json!(value), window, cx);
                 }
+                cx.stop_propagation();
+                cx.notify();
             }
-            "enter" | "space" if matches!(item, Item::Section(_)) => {
+            "enter" | "space"
+                if !search_focused && !draft_focused && matches!(item, Item::Section(_)) =>
+            {
                 page.focus_on(1 + SECTIONS.len());
+                cx.stop_propagation();
+                cx.notify();
             }
-            "enter" | "space" if matches!(item, Item::Row(_)) => {
+            "enter" | "space"
+                if !search_focused && !draft_focused && matches!(item, Item::Row(_)) =>
+            {
                 if let Item::Row(row) = item {
                     match row.kind {
                         Kind::Toggle { .. } | Kind::Select { .. } => {
                             self.activate(row, window, cx);
                         }
-                        // Space is part of a font name.
-                        _ if key.key == "space" => self.type_text(item, Some(" "), window, cx),
-                        _ => self.commit_draft(window, cx),
+                        _ => {
+                            if let Some(field) = self.ensure_draft_field(row, window, cx) {
+                                orca_ui::text_field::focus_field(&field, window, cx);
+                            }
+                        }
                     }
                 }
+                cx.stop_propagation();
+                cx.notify();
             }
-            "backspace" => self.type_text(item, None, window, cx),
-            "space" => self.type_text(item, Some(" "), window, cx),
+            // Let focused TextField handle all editing keys and IME directly.
+            _ if search_focused || draft_focused => {}
+            // Typing on a non-text item redirects into search or opens a row draft field.
             _ => {
-                let typed = key
-                    .key_char
-                    .clone()
-                    .or_else(|| (key.key.chars().count() == 1).then(|| key.key.clone()));
-                if let Some(typed) = typed {
-                    self.type_text(item, Some(&typed), window, cx);
-                }
-            }
-        }
-    }
-
-    /// Appends `typed` to the focused text field, or removes its last character.
-    fn type_text(
-        &mut self,
-        item: Item,
-        typed: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(page) = self.settings.page.as_mut() else {
-            return;
-        };
-        let edit = |text: &mut String| match typed {
-            Some(typed) => text.push_str(typed),
-            None => {
-                text.pop();
-            }
-        };
-        match item {
-            Item::Row(row) if matches!(row.kind, Kind::Number { .. } | Kind::Font { .. }) => {
-                if !self.row_enabled(row) {
-                    return;
-                }
-                let current = match row.kind {
-                    Kind::Number { .. } => self.settings.values.number(row.key).to_string(),
-                    _ => self.settings.values.text(row.key),
-                };
-                let Some(page) = self.settings.page.as_mut() else {
-                    return;
-                };
-                // The first keystroke replaces the value; backspace edits it.
-                let start = if typed.is_some() {
-                    String::new()
+                let typed = if key.key == "space" {
+                    Some(" ".to_owned())
                 } else {
-                    current
+                    key.key_char
+                        .clone()
+                        .or_else(|| (key.key.chars().count() == 1).then(|| key.key.clone()))
                 };
-                let (_, text) = page.draft.get_or_insert((row, start));
-                edit(text);
-                page.typing = Some(cx.spawn_in(window, async move |shell, cx| {
-                    cx.background_executor().timer(TYPING_PAUSE).await;
-                    let _ = shell.update_in(cx, |shell, window, cx| {
-                        shell.apply_draft(window, cx);
-                    });
-                }));
-            }
-            Item::Row(_) => {}
-            // Typing anywhere else searches.
-            _ => {
-                edit(&mut page.search);
-                page.focus = 0;
-                page.scroll.scroll_to_item(0);
+                let is_bs = key.key == "backspace";
+                if !is_bs && typed.is_none() {
+                    return;
+                }
+                match item {
+                    Item::Row(row)
+                        if matches!(row.kind, Kind::Number { .. } | Kind::Font { .. }) =>
+                    {
+                        if let Some(field) = self.ensure_draft_field(row, window, cx) {
+                            field.update(cx, |f, cx| {
+                                if is_bs {
+                                    let mut v = f.value();
+                                    v.pop();
+                                    f.set_value(&v, cx);
+                                } else if let Some(t) = &typed {
+                                    f.set_value(t, cx);
+                                }
+                            });
+                            orca_ui::text_field::focus_field(&field, window, cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    }
+                    Item::Row(_) => {}
+                    _ => {
+                        let search_field = page.search_field.clone();
+                        search_field.update(cx, |f, cx| {
+                            if is_bs {
+                                let mut v = f.value();
+                                v.pop();
+                                f.set_value(&v, cx);
+                            } else if let Some(t) = &typed {
+                                f.insert_text(t, true, cx);
+                            }
+                        });
+                        orca_ui::text_field::focus_field(&search_field, window, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }
             }
         }
     }
 
     /// Applies what has been typed so far without ending the edit; a number below range waits.
     fn apply_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((row, text)) = self.settings.page.as_ref().and_then(|p| p.draft.clone()) else {
+        let Some((row, field)) = self
+            .settings
+            .page
+            .as_ref()
+            .and_then(|p| p.draft.as_ref().map(|(r, f, _)| (*r, f.clone())))
+        else {
             return;
         };
+        let text = field.read(cx).value();
         let value = match row.kind {
             Kind::Number { min, max, .. } => text
                 .trim()
@@ -429,22 +547,38 @@ impl WorkbenchShell {
                 ring(focused, theme).child(select).into_any_element()
             }
             Kind::Number { .. } | Kind::Font { .. } => {
-                let text = page
+                if let Some((_, field, _)) = page
                     .and_then(|p| p.draft.as_ref())
-                    .filter(|(r, _)| r.key == row.key)
-                    .map_or_else(
-                        || match row.kind {
-                            Kind::Number { .. } => values.number(row.key).to_string(),
-                            _ => values.text(row.key),
-                        },
-                        |(_, draft)| draft.clone(),
-                    );
-                let input = Input::new("")
-                    .value(text)
-                    .density(InputDensity::Compact)
-                    .focused(focused)
-                    .build(theme);
-                div().w(px(CONTROL_WIDTH)).child(input).into_any_element()
+                    .filter(|(r, _, _)| r.key == row.key)
+                {
+                    return div()
+                        .w(px(CONTROL_WIDTH))
+                        .child(field.clone())
+                        .into_any_element();
+                }
+                let text = match row.kind {
+                    Kind::Number { .. } => values.number(row.key).to_string(),
+                    _ => values.text(row.key),
+                };
+                div()
+                    .w(px(CONTROL_WIDTH))
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(theme.radii().md))
+                    .border_1()
+                    .border_color(if focused {
+                        theme.ring()
+                    } else {
+                        theme.input_border()
+                    })
+                    .bg(theme.input_surface())
+                    .text_size(px(theme.styleguide.subtext_font_px))
+                    .text_color(theme.foreground())
+                    .truncate()
+                    .child(text)
+                    .into_any_element()
             }
         }
     }
@@ -456,12 +590,7 @@ impl WorkbenchShell {
         let focused = page.focused();
         let sg = theme.styleguide;
 
-        let search = Input::new("Search settings")
-            .value(page.search.clone())
-            .density(InputDensity::Compact)
-            .leading_icon(LucideIcon::Search)
-            .focused(matches!(focused, Item::Search))
-            .build(theme);
+        let search = page.search_field.clone();
         let mut nav = div()
             .flex()
             .flex_col()
@@ -475,12 +604,16 @@ impl WorkbenchShell {
                     .id("settings-search")
                     .pb(px(6.0))
                     .child(search)
-                    .on_click(cx.listener(|shell, _, _, cx| {
-                        if let Some(page) = shell.settings.page.as_mut() {
-                            page.focus_on(0);
-                            cx.notify();
-                        }
-                    })),
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|shell, _, w, cx| {
+                            if let Some(page) = shell.settings.page.as_mut() {
+                                page.focus_on(0);
+                                orca_ui::text_field::focus_field(&page.search_field, w, cx);
+                                cx.notify();
+                            }
+                        }),
+                    ),
             );
         for (i, section) in SECTIONS.iter().enumerate() {
             let active = page.search.is_empty() && i == page.section;
@@ -571,6 +704,11 @@ impl WorkbenchShell {
                         if matches!(row.kind, Kind::Select { .. }) && page.open.is_some() {
                             // A second click closes the list; options take their own clicks.
                             page.open = None;
+                        } else if matches!(row.kind, Kind::Number { .. } | Kind::Font { .. }) {
+                            page.focus_row(row);
+                            if let Some(field) = shell.ensure_draft_field(row, window, cx) {
+                                orca_ui::text_field::focus_field(&field, window, cx);
+                            }
                         } else {
                             page.focus_row(row);
                             shell.activate(row, window, cx);
