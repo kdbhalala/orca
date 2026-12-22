@@ -542,12 +542,12 @@ impl TabGroupTreeView {
                     .rounded(px(999.0))
                     .bg(theme.muted_foreground()),
             );
-        } else if tab.has_activity {
+        }
+        if tab.has_activity {
             pill = pill.child(
                 div()
-                    .size(px(6.0))
-                    .rounded(px(999.0))
-                    .bg(theme.status_warning()),
+                    .text_color(theme.status_warning_text())
+                    .child(gpui::AppContext::new(cx, |_| crate::spinner::Spinner)),
             );
         }
 

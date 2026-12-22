@@ -38,3 +38,4 @@ pub mod palette;
 mod remote;
 pub mod right_sidebar;
 pub mod right_sidebar_state;
+mod spinner;
