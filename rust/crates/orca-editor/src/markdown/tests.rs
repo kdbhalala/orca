@@ -11,6 +11,8 @@ fn link_schemes_and_paths() {
         "data:text/html,x",
         "vscode://open",
         "//host/share",
+        "%2F%2Fhost%2Fshare",
+        "/%2Fhost/share",
         "%2F%2Fhost%5Cshare",
         "C:%5Ctest",
         "..\\secret",

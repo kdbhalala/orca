@@ -6162,6 +6162,7 @@ dependencies = [
  "orca-theme",
  "orca-ui",
  "rand 0.10.5",
+ "reqwest",
  "russh",
  "russh-sftp",
  "serde",

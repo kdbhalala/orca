@@ -1,4 +1,6 @@
-use crate::{catalog, remote, tab_bar::TabGroupTreeView, tab_groups::WorkbenchTabKind};
+use crate::{
+    catalog, remote, remote_image, tab_bar::TabGroupTreeView, tab_groups::WorkbenchTabKind,
+};
 use gpui::{AppContext, Context, Entity, SharedString};
 use orca_core::ids::HostId;
 use orca_editor::markdown::{Open, Resources};
@@ -7,10 +9,7 @@ use orca_os::desktop::DesktopPermit;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
-
-const MAX_REMOTE_BYTES: usize = 32 * 1024 * 1024;
 
 /// The default local reader, for paths on this machine.
 struct Local;
@@ -20,6 +19,10 @@ pub(crate) struct File {
     pub(crate) root: Option<SharedString>,
     pub(crate) path: PathBuf,
     pub(crate) host: Option<SharedString>,
+}
+/// Whether `path` stays under `root` after symlinks.
+fn resolves_inside(root: &str, path: &Path) -> bool {
+    matches!((path.canonicalize(), Path::new(root).canonicalize()), (Ok(p), Ok(r)) if p.starts_with(&r))
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -36,6 +39,15 @@ impl File {
 impl Resources for File {
     fn read_file(&self, path: &Path) -> Result<Vec<u8>, String> {
         let Some(host) = &self.host else {
+            // A link in the repository must not read files elsewhere.
+            if path != self.path
+                && !self
+                    .root
+                    .as_deref()
+                    .is_none_or(|r| resolves_inside(r, path))
+            {
+                return Err("Outside the workspace".into());
+            }
             return Local.read_file(path);
         };
         catalog::runtime()?.block_on(async {
@@ -53,25 +65,8 @@ impl Resources for File {
         })
     }
     fn fetch(&self, url: &str) -> Result<Vec<u8>, String> {
-        // As today's preview: remote images load. They are bounded in size and time.
-        catalog::runtime()?.block_on(async {
-            let client = orca_fs::ports::http_client(None, None).map_err(err)?;
-            let mut response = client
-                .get(url)
-                .timeout(Duration::from_secs(10))
-                .send()
-                .await
-                .and_then(|r| r.error_for_status())
-                .map_err(err)?;
-            let mut bytes = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(err)? {
-                if bytes.len() + chunk.len() > MAX_REMOTE_BYTES {
-                    return Err("Remote image exceeds 32 MiB".into());
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(bytes)
-        })
+        // As today's preview, remote images load, but only from public addresses.
+        catalog::runtime()?.block_on(remote_image::fetch(url))
     }
 }
 impl Storage for File {
@@ -167,9 +162,21 @@ impl TabGroupTreeView {
         .detach();
         cx.subscribe(&editor, move |this, _, event: &Open, cx| {
             let (workspace, root, host) = links.clone();
+            let escapes = |path: &Path| {
+                host.is_none() && root.as_deref().is_some_and(|r| !resolves_inside(r, path))
+            };
+            let outside;
+            let event = match event {
+                Open::File(path, _) if escapes(path) => {
+                    outside = Open::Outside(path.clone());
+                    &outside
+                }
+                event => event,
+            };
             match event {
                 Open::File(path, anchor) => {
-                    let editor = this.open_file(path.clone(), workspace, root, host, cx);
+                    let editor =
+                        this.open_file(path.clone(), workspace, root.clone(), host.clone(), cx);
                     if let Some(anchor) = anchor {
                         editor.update(cx, |e, cx| e.reveal_anchor(anchor, cx));
                     }

@@ -26,7 +26,12 @@ pub fn target(base: &Path, root: &Path, url: &str) -> Option<Target> {
     }
     let (path, fragment) = url.split_once('#').unwrap_or((url, ""));
     let path = decode(path.split('?').next()?)?;
-    if path.is_empty() || path.contains(['\\', ':']) || path.chars().any(char::is_control) {
+    // `%2F%2Fhost` decodes to a Windows network path, which would send credentials.
+    if path.is_empty()
+        || path.starts_with("//")
+        || path.contains(['\\', ':'])
+        || path.chars().any(char::is_control)
+    {
         return None;
     }
     let mut file = base.to_owned();
