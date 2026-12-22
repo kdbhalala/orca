@@ -66,11 +66,12 @@ impl Gate {
                     cx.notify()
                 });
                 // A clean window with needs_present set takes GPUI's present-only callback.
-                let draw = self.window.update(cx, |_, window, cx| {
-                    let start = Instant::now();
-                    window.draw(cx).clear(cx);
-                    start.elapsed().as_secs_f64() * 1000.
-                })?;
+                let draw =
+                    gpui::AppContext::update_window(cx, self.window.into(), |_, window, cx| {
+                        let start = Instant::now();
+                        window.draw(cx).clear(cx);
+                        start.elapsed().as_secs_f64() * 1000.
+                    })?;
                 let present = self.frame(cx)?;
                 draws.push(draw);
                 presents.push(present);
