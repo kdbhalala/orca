@@ -565,18 +565,24 @@ pub fn spawn_with_sink(
     std::thread::Builder::new()
         .name("orca-pty-wait".into())
         .spawn(move || {
-            // Wait WITHOUT reaping first so the OS cannot recycle `pid` before `exited = true`.
+            // `exited` may only be set once the root is gone, and before its PID can be reused.
+            // Unix holds the PID as an unreaped zombie; elsewhere the open child handle does.
             #[cfg(unix)]
-            if let Some(raw_pid) = pid {
-                orca_os::process::pty_retire::wait_no_reap(raw_pid);
-            }
+            let zombie = pid.is_some_and(orca_os::process::pty_retire::wait_no_reap);
+            #[cfg(not(unix))]
+            let zombie = false;
+            // Without a zombie, block outside the guard so kill and retire still reach the child.
+            let reaped = (!zombie).then(|| child.wait());
             let code = {
                 let _reap = wait_reap_guard.lock().unwrap_or_else(|e| e.into_inner());
                 wait_state.store(STATE_EXITED, Ordering::Release);
                 if let Ok(mut lc) = wait_lifecycle.lock() {
                     lc.exited = true;
                 }
-                child.wait().map(|s| s.exit_code()).unwrap_or(1)
+                reaped
+                    .unwrap_or_else(|| child.wait())
+                    .map(|s| s.exit_code())
+                    .unwrap_or(1)
             };
             let _ = exit_tx.send(Some(PtyExit { code }));
         })
