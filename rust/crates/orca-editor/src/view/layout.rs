@@ -515,6 +515,11 @@ impl Editor {
             .font_family(mono())
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            // A click can end before the frame that starts watching the drag.
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.drag = None),
+            )
             .on_scroll(cx.listener(Self::wheel))
             .child(Surface(cx.entity()))
     }
