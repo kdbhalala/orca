@@ -56,30 +56,16 @@ impl Gate {
                 }
             }
         } else {
-            let mut frames = vec![];
-            let mut draws = vec![];
-            let mut presents = vec![];
+            let mut samples = Frames::default();
             for i in 0..100 {
                 view.update(cx, |v, cx| {
                     v.scroll
                         .scroll_to_item_strict(i * rows / 100, gpui::ScrollStrategy::Top);
                     cx.notify()
                 });
-                // A clean window with needs_present set takes GPUI's present-only callback.
-                let draw =
-                    gpui::AppContext::update_window(cx, self.window.into(), |_, window, cx| {
-                        let start = Instant::now();
-                        window.draw(cx).clear(cx);
-                        start.elapsed().as_secs_f64() * 1000.
-                    })?;
-                let present = self.frame(cx)?;
-                draws.push(draw);
-                presents.push(present);
-                frames.push(draw + present);
+                samples.measure(self, cx)?;
             }
-            draws.sort_by(f64::total_cmp);
-            presents.sort_by(f64::total_cmp);
-            frames.sort_by(f64::total_cmp);
+            let stats = samples.stats();
             self.pause(Duration::from_millis(500), cx).await;
             let cpu = cpu_seconds()?;
             self.pause(Duration::from_secs(2), cx).await;
@@ -88,16 +74,68 @@ impl Gate {
                 .args(["-o", "rss=", "-p", &std::process::id().to_string()])
                 .output()?;
             println!(
-                "diff {} {loaded} {} {} {idle} {} {} {} {}",
+                "diff {} {loaded} {} {} {idle} {} {} {} {} {} {}",
                 first.unwrap_or_default(),
-                frames[98],
-                frames.iter().filter(|f| **f > 8.333).count(),
+                stats[0],
+                stats[1],
                 String::from_utf8_lossy(&rss.stdout).trim(),
-                draws[98],
-                presents[98],
-                draws.iter().filter(|d| **d > 8.333).count()
+                stats[2],
+                stats[3],
+                stats[4],
+                stats[5],
+                stats[6]
             );
         }
         Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Frames(Vec<[f64; 4]>);
+
+fn thread_ms() -> f64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: ts is a writable timespec for the duration of the call.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) },
+        0
+    );
+    ts.tv_sec as f64 * 1000. + ts.tv_nsec as f64 / 1e6
+}
+
+impl Frames {
+    pub(super) fn measure(&mut self, gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        // Drawing clears GPUI's dirty flag and requests presentation on the native callback.
+        let (draw, cpu) =
+            gpui::AppContext::update_window(cx, gate.window.into(), |_, window, cx| {
+                let cpu = thread_ms();
+                let start = Instant::now();
+                window.draw(cx).clear(cx);
+                (start.elapsed().as_secs_f64() * 1000., thread_ms() - cpu)
+            })?;
+        let present = gate.frame(cx)?;
+        self.0.push([draw + present, draw, present, cpu]);
+        Ok(())
+    }
+
+    pub(super) fn stats(&mut self) -> [f64; 7] {
+        let mut result = [0.; 7];
+        let index = (self.0.len() * 99).div_ceil(100) - 1;
+        for (column, output) in [(0, 0), (2, 3), (3, 5), (1, 2)] {
+            self.0.sort_by(|a, b| a[column].total_cmp(&b[column]));
+            result[output] = self.0[index][column];
+        }
+        result[6] = self.0[index][3];
+        for (column, output) in [(0, 1), (1, 4)] {
+            result[output] = self
+                .0
+                .iter()
+                .filter(|row| row[column] > 1000. / 120.)
+                .count() as f64;
+        }
+        result
     }
 }

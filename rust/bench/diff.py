@@ -48,7 +48,7 @@ if __name__ == "__main__":
     shots = Path(sys.argv[2]).resolve()
     shots.mkdir(exist_ok=True)
     run(APP, 3, shots)
-    print("first_ms loaded_ms p99_ms over_budget idle_percent rss_kib draw_p99_ms present_callback_p99_ms draw_over_budget", flush=True)
+    print("first_ms loaded_ms p99_ms hidden_window_overruns idle_percent rss_kib draw_p99_ms present_callback_p99_ms draw_over_budget cpu_p99_ms cpu_at_draw_p99_ms", flush=True)
     for count in (1, 100):
         results = {"base": [], "current": []}
         print(count, os.getloadavg(), flush=True)

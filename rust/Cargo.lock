@@ -5730,6 +5730,7 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "libc",
  "mimalloc",
  "objc2 0.6.5",
  "orca-editor",
