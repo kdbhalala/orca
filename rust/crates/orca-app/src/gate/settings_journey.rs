@@ -82,3 +82,51 @@ fn applied(cx: &mut AsyncApp) -> anyhow::Result<()> {
     anyhow::ensure!(size == Some(15.0), "Terminal font size is {size:?}, not 15");
     Ok(())
 }
+
+pub(super) async fn preflight(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let tools = std::path::PathBuf::from(std::env::var("HOME")?).join("tools");
+    anyhow::ensure!(tools.join("codex.new").exists(), "Missing synthetic tools");
+    for (theme_name, expected) in [("dark", "None installed"), ("light", "Codex")] {
+        gate.press_spec("cmd-,", cx)?;
+        let start = std::time::Instant::now();
+        for _ in 0..4 {
+            gate.press_spec("down", cx)?;
+        }
+        let read = |cx: &mut AsyncApp| {
+            gate.window
+                .update(cx, |shell, _, _| shell.gate_integrations())
+                .unwrap_or_default()
+        };
+        gate.wait_for(
+            "integration checks",
+            |cx| !read(cx).is_empty(),
+            WAIT_TIMEOUT,
+            cx,
+        )
+        .await?;
+        let result = read(cx);
+        anyhow::ensure!(
+            result.contains("2.73.0 · Signed in")
+                && result.contains("1.60.0 · Signed out")
+                && result.contains(expected),
+            "Unexpected synthetic status"
+        );
+        println!("preflight_ms {}", start.elapsed().as_secs_f64() * 1000.);
+        gate.frame(cx)?;
+        gate.shot(&format!("preflight-{theme_name}"), cx)?;
+        if theme_name == "dark" {
+            std::fs::rename(tools.join("codex.new"), tools.join("codex"))?;
+            gate.click("health-refresh", cx).await?;
+            gate.wait_for(
+                "Codex after refresh",
+                |cx| read(cx).contains("Codex"),
+                WAIT_TIMEOUT,
+                cx,
+            )
+            .await?;
+            gate.press_spec("escape", cx)?;
+            theme(gate, "up", cx)?;
+        }
+    }
+    Ok(())
+}

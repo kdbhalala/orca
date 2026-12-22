@@ -32,6 +32,7 @@ JOURNEYS = [
     "golden-fresh-profile-terminal",
     "golden-restart-terminals",
     "golden-settings-persist",
+    "golden-preflight",
     "golden-shell-command",
     "golden-agent-tui-launch",
     "golden-shell-after-agent-exit",
@@ -171,6 +172,18 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
         )
         stub.chmod(0o755)
         path_parts = [str(stub_dir), *path_parts]
+    if journey == "golden-preflight":
+        tools = folder / "home" / "tools"
+        tools.mkdir()
+        for name, version, status in (
+            ("gh", "gh version 2.73.0", 0),
+            ("glab", "glab 1.60.0", 1),
+            ("codex.new", "codex-cli 0.93.0", 0),
+        ):
+            file = tools / name
+            file.write_text(f'#!/bin/sh\nif [ "$1" = "--version" ]; then echo "{version}"; exit 0; fi\nexit {status}\n')
+            file.chmod(0o755)
+        path_parts.insert(0, str(tools))
     if journey == "golden-review-checks":
         path_parts = [str(fake_gh(folder)), *path_parts]
     env = {

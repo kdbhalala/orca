@@ -661,6 +661,11 @@ impl Dispatch for Orcad {
                     E2EE_V2_AES256GCM_CAPABILITY,
                 ]
             })),
+            "fullDiskAccessStatus" if matches!(caller, Caller::Desktop | Caller::LocalCli) => {
+                tokio::task::spawn_blocking(|| json!(orca_os::macos_permissions::status()))
+                    .await
+                    .map_err(|_| RpcError::new("runtime_error", "Permission check failed"))
+            }
             "host.platform" => to_value(&HostPlatformResult {
                 platform: match std::env::consts::OS {
                     "macos" => "darwin",

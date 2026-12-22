@@ -5,6 +5,7 @@ pub mod desktop;
 pub mod instance;
 pub mod links;
 pub mod log;
+pub mod macos_permissions;
 pub mod notifications;
 pub mod power;
 pub mod process;

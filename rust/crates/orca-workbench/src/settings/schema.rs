@@ -323,6 +323,10 @@ pub const SECTIONS: &[Section] = &[
             ],
         }],
     },
+    Section {
+        title: ("settings.pages.integrations", "Integrations"),
+        groups: &[],
+    },
 ];
 
 pub fn rows() -> impl Iterator<Item = &'static Row> {
