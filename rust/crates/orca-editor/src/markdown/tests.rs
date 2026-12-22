@@ -105,10 +105,16 @@ fn ranges_stay_inside_their_block() {
         "![foo\n](a.png)",
         "![foo&#10;](a.png)",
         "![&#10;](a.png) ![&#10;](b.png)",
+        "| a |\n|---|\n| &#10; |",
+        "| a | b |\n|---|---|\n| [x](y) | **z**&#10; |",
     ] {
         for block in parse(text) {
-            for image in &block.images {
-                assert!(block.text.get(image.alt.clone()).is_some(), "{text:?}");
+            let ranges = (block.images.iter().map(|i| &i.alt))
+                .chain(&block.cells)
+                .chain(block.spans.iter().map(|s| &s.0))
+                .chain(block.links.iter().map(|l| &l.0));
+            for range in ranges {
+                assert!(block.text.get(range.clone()).is_some(), "{text:?}");
             }
         }
     }
