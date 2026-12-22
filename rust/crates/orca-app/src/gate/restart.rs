@@ -1,6 +1,9 @@
 use super::*;
 use alacritty_terminal::term::TermMode;
 
+/// Columns of one split pane; the exact count follows the font's metrics.
+const HALF_WIDTH: std::ops::RangeInclusive<usize> = 30..=40;
+
 pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     let first = std::env::var_os("GATE_FIRST").is_some();
     let home = std::env::current_dir()?.join("home");
@@ -18,11 +21,11 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
         let right = gate.active_term(cx);
         gate.wait(&right, super::super::prompt_visible, cx).await?;
         gate.wait_for(
-            "two 40-column panes",
+            "two half-width panes",
             |cx| {
-                [&gate.term, &right]
-                    .iter()
-                    .all(|v| cx.read_entity(v, |t, _| t.session().grid_size().cols == 40))
+                [&gate.term, &right].iter().all(|v| {
+                    cx.read_entity(v, |t, _| HALF_WIDTH.contains(&t.session().grid_size().cols))
+                })
             },
             WAIT_TIMEOUT,
             cx,
@@ -55,7 +58,7 @@ printf '\033[?1049l'
                     views.len() == 2
                         && views.iter().all(|v| {
                             let s = v.read(cx).session();
-                            s.grid_size().cols == 40
+                            HALF_WIDTH.contains(&s.grid_size().cols)
                                 && if s.mode().contains(TermMode::ALT_SCREEN) {
                                     s.visible_text().contains("Ready")
                                         && s.status_snapshot().display.is_working()

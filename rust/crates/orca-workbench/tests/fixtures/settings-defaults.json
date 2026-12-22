@@ -1,0 +1,16 @@
+{
+  "computerAwakeMode": "off",
+  "keepScreenOn": false,
+  "skipCloseTerminalWithRunningProcessConfirm": false,
+  "theme": "system",
+  "appFontFamily": "Geist",
+  "terminalFontSize": 14,
+  "terminalLineHeight": 1,
+  "terminalCursorStyle": "block",
+  "terminalScrollbackRows": 5000,
+  "terminalClipboardOnSelect": false,
+  "notifications.enabled": true,
+  "notifications.agentTaskComplete": true,
+  "notifications.agentNeedsInput": true,
+  "notifications.suppressWhenFocused": true
+}

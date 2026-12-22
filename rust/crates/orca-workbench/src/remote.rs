@@ -4,7 +4,7 @@ use orca_core::ids::{HostId, WorktreeId};
 use orca_ssh::exec_wrap::{quote_posix_shell, wrap_remote_command_for_posix_shell};
 use orca_ssh::*;
 use orca_state::{ProfileStateStore, WorkspaceCatalogUpdate};
-use orca_terminal_view::{DEFAULT_SCROLLBACK, RemoteHost, TerminalSession, TerminalView, Uploaded};
+use orca_terminal_view::{RemoteHost, TerminalSession, TerminalView, Uploaded};
 use std::path::PathBuf;
 use std::{path::Path, sync::Arc};
 use tokio::sync::mpsc;
@@ -385,7 +385,7 @@ pub fn open(
     right: &Entity<RightSidebarView>,
     cx: &mut App,
 ) -> Entity<TerminalView> {
-    let mut session = TerminalSession::headless(80, 24, DEFAULT_SCROLLBACK);
+    let mut session = TerminalSession::headless(80, 24, orca_terminal_view::scrollback());
     let (write, input) = mpsc::unbounded_channel();
     let (resize, sizes) = mpsc::unbounded_channel();
     session.attach_transport(write, resize);

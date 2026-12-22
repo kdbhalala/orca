@@ -9,6 +9,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _,
     Render, SharedString, Styled as _, Window, div, px,
 };
+use orca_keymap::gpui_keymap::OpenSettings;
 use orca_terminal_view::SplitTerminalView;
 use orca_ui::platform::traffic_light_pad;
 use orca_ui::primitives::{Button, ButtonSize};
@@ -40,6 +41,7 @@ pub struct WorkbenchShell {
     sidebar_open: bool,
     zoom_factor: f32,
     _activation_sub: Option<gpui::Subscription>,
+    pub settings: crate::settings::Settings,
 }
 
 impl WorkbenchShell {
@@ -217,6 +219,7 @@ impl WorkbenchShell {
             sidebar_open: true,
             zoom_factor: 1.0,
             _activation_sub: None,
+            settings: Default::default(),
         }
     }
 
@@ -250,6 +253,7 @@ impl WorkbenchShell {
             cx,
         );
         self.rearm_status_timer(cx);
+        self.sync_keep_awake(cx);
     }
 
     /// One timer for freshness decay and quiet-window notifications; none while nothing is pending.
@@ -261,6 +265,7 @@ impl WorkbenchShell {
                     s.agent_status
                         .on_timer(&s.sidebar_model, &s.tab_groups, &s.status_bar, cx);
                     s.rearm_status_timer(cx);
+                    s.sync_keep_awake(cx);
                 });
             })
         });
@@ -361,6 +366,7 @@ impl WorkbenchShell {
         {
             return false;
         }
+        self.close_settings(window, cx);
         (self.select)(workspace_id.to_owned().into(), window, cx);
         if let Some(tab_id) = tab_id {
             self.tab_groups.update(cx, |tabs, cx| {
@@ -483,7 +489,6 @@ impl WorkbenchShell {
 impl Render for WorkbenchShell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = OrcaTheme::from_app(cx);
-        let sp = theme.spacing();
 
         let mut body = div().flex().flex_1().min_h_0().w_full().child(
             self.rail.clone().cached(
@@ -493,7 +498,44 @@ impl Render for WorkbenchShell {
                     .flex_shrink_0(),
             ),
         );
+        body = if self.settings.page.is_some() {
+            body.child(self.settings_page(&theme, cx))
+        } else {
+            self.workspace_body(body, &theme)
+        };
 
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.shell_frame())
+            .text_color(theme.foreground());
+        if let Some(family) = self.settings.ui_font.clone() {
+            root = root.font_family(family);
+        }
+        root.child(self.render_header(&theme, cx))
+            .child(body)
+            .child(
+                self.status_bar.clone().cached(
+                    gpui::StyleRefinement::default()
+                        .h(px(24.))
+                        .w_full()
+                        .flex_shrink_0(),
+                ),
+            )
+            .track_focus(&self.keyboard)
+            .capture_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(|shell, _: &OpenSettings, window, cx| {
+                shell.open_settings(window, cx);
+            }))
+            .children(self.overlay(&theme, cx))
+            .children(self.confirm_overlay(&theme, cx))
+    }
+}
+
+impl WorkbenchShell {
+    fn workspace_body(&self, mut body: gpui::Div, theme: &OrcaTheme) -> gpui::Div {
+        let sp = theme.spacing();
         if self.sidebar_open {
             body = body.child(self.sidebar.clone());
         }
@@ -527,36 +569,14 @@ impl Render for WorkbenchShell {
                 px(sp.shell_card_inset)
             })
             .child(card);
-
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(theme.shell_frame())
-            .text_color(theme.foreground())
-            .child(self.render_header(&theme, cx))
-            .child(
-                body.child(center).child(
-                    self.right.clone().cached(
-                        gpui::StyleRefinement::default()
-                            .w(px(crate::right_sidebar::RIGHT_SIDEBAR_WIDTH_PX))
-                            .h_full()
-                            .flex_shrink_0(),
-                    ),
-                ),
-            )
-            .child(
-                self.status_bar.clone().cached(
-                    gpui::StyleRefinement::default()
-                        .h(px(24.))
-                        .w_full()
-                        .flex_shrink_0(),
-                ),
-            )
-            .track_focus(&self.keyboard)
-            .capture_key_down(cx.listener(Self::key))
-            .children(self.overlay(&theme, cx))
-            .children(self.confirm_overlay(&theme, cx))
+        body.child(center).child(
+            self.right.clone().cached(
+                gpui::StyleRefinement::default()
+                    .w(px(crate::right_sidebar::RIGHT_SIDEBAR_WIDTH_PX))
+                    .h_full()
+                    .flex_shrink_0(),
+            ),
+        )
     }
 }
 

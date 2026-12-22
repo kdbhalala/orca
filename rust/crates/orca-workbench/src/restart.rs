@@ -7,8 +7,7 @@ use gpui::{App, AppContext, Context, SharedString, Window};
 use orca_state::PaneLayoutNode as Node;
 use orca_terminal::is_plain_local_path;
 use orca_terminal_view::{
-    DEFAULT_SCROLLBACK, SplitAxis, SplitLayout, SplitNode, SplitTerminalView, TerminalSession,
-    TerminalView,
+    SplitAxis, SplitLayout, SplitNode, SplitTerminalView, TerminalSession, TerminalView,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -371,7 +370,7 @@ impl TabGroupTreeView {
                     &p.cwd,
                     120,
                     36,
-                    DEFAULT_SCROLLBACK,
+                    orca_terminal_view::scrollback(),
                     p.instance.as_deref().zip(p.session),
                 )
                 .unwrap_or_else(|_| spawn_shell_or_error(&default_shell_dir()));

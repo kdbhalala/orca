@@ -277,6 +277,7 @@ impl Gate {
 pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
     match name {
         "golden-restart-terminals" => restart::run(gate, cx).await,
+        "golden-settings-persist" => settings::run(gate, cx).await,
         "golden-fresh-profile-terminal" => fresh_profile_terminal(gate, cx).await,
         "golden-shell-command" => shell_command(gate, cx).await,
         "golden-agent-tui-launch" => agent_tui_launch(gate, cx).await,
@@ -736,3 +737,5 @@ use workspace_journeys::{
 };
 #[path = "restart.rs"]
 mod restart;
+#[path = "settings_journey.rs"]
+mod settings;

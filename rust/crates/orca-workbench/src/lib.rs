@@ -45,6 +45,7 @@ mod remote;
 pub mod review;
 pub mod right_sidebar;
 pub mod right_sidebar_state;
+pub mod settings;
 mod spinner;
 mod tab_hooks;
 mod tab_spawn;

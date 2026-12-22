@@ -37,6 +37,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[derive(Debug)]
 struct LaunchConfig {
     scheme: ThemeScheme,
+    /// `--scheme` wins over the stored theme.
+    scheme_forced: bool,
     seeded: bool,
     primitives: bool,
     terminal_only: bool,
@@ -57,6 +59,7 @@ impl Default for LaunchConfig {
     fn default() -> Self {
         Self {
             scheme: ThemeScheme::Dark,
+            scheme_forced: false,
             seeded: false,
             primitives: false,
             terminal_only: false,
@@ -81,6 +84,7 @@ fn parse_args() -> LaunchConfig {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--scheme" => {
+                cfg.scheme_forced = true;
                 if let Some(val) = args.next() {
                     cfg.scheme = if val.eq_ignore_ascii_case("light") {
                         ThemeScheme::Light
@@ -468,7 +472,8 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
                 let startup = startup
                     .and_then(|job| job.join().ok())
                     .unwrap_or_else(orca_workbench::Startup::prepare);
-                let shell = workbench_for_window(window, cx, startup);
+                let forced = cfg.scheme_forced.then_some(cfg.scheme);
+                let shell = workbench_for_window(window, cx, startup, forced);
                 #[cfg(all(feature = "gate", target_os = "macos"))]
                 {
                     terminal = shell.read(cx).tab_groups.read(cx).active_terminal_view(cx);
@@ -478,7 +483,10 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
             if let Ok(window) = &_window {
                 let quit_win = *window;
                 cx.on_app_quit(move |cx| {
-                    let _ = quit_win.update(cx, |shell, _, cx| shell.shutdown_all_terminals(cx));
+                    let _ = quit_win.update(cx, |shell, _, cx| {
+                        shell.flush_settings();
+                        shell.shutdown_all_terminals(cx);
+                    });
                     async {}
                 })
                 .detach();
@@ -752,6 +760,7 @@ fn workbench_for_window(
     window: &mut gpui::Window,
     cx: &mut App,
     mut startup: orca_workbench::Startup,
+    forced_scheme: Option<ThemeScheme>,
 ) -> gpui::Entity<orca_workbench::WorkbenchShell> {
     use orca_workbench::*;
     let shell = cx.new(|cx| {
@@ -772,6 +781,10 @@ fn workbench_for_window(
     });
     let tabs = shell.read(cx).tab_groups.clone();
     if let Some(root) = TerminalSession::daemon_root() {
+        let stored = std::mem::take(&mut startup.settings);
+        shell.update(cx, |s, cx| {
+            s.start_settings(root.to_path_buf(), stored, forced_scheme, window, cx);
+        });
         tabs.update(cx, |t, cx| {
             t.take_startup(&mut startup);
             t.enable_restart(root, cx)

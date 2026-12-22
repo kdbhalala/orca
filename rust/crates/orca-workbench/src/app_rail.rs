@@ -10,6 +10,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+use orca_keymap::gpui_keymap::OpenSettings;
 use orca_ui::{LucideIcon, OrcaTheme, icon};
 
 /// Matches `APP_RAIL_WIDTH` in `src/renderer/src/components/app-rail/app-rail-layout.ts`.
@@ -237,7 +238,12 @@ impl AppRailView {
             btn = btn.border_1().border_color(theme.sidebar_border());
         }
 
-        if let (Some(item), Some(cb)) = (target, self.on_select.clone()) {
+        if target == Some(ActiveRailItem::Settings) {
+            // The shell owns the page and marks the rail while it is open.
+            btn = btn.on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(OpenSettings), cx);
+            });
+        } else if let (Some(item), Some(cb)) = (target, self.on_select.clone()) {
             btn = btn.on_click(cx.listener(move |this, _, window, cx| {
                 this.config.active = item;
                 this.more_open = false;
