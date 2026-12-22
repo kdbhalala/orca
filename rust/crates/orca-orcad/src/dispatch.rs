@@ -610,7 +610,18 @@ fn not_found(method: &str) -> RpcError {
     RpcError::new("method_not_found", format!("Unknown method: {method}"))
 }
 
+#[path = "desktop.rs"]
+mod desktop;
 impl Dispatch for Orcad {
+    async fn desktop(
+        &self,
+        p: Value,
+        r: impl tokio::io::AsyncRead + Unpin + Send,
+        w: impl tokio::io::AsyncWrite + Unpin + Send,
+        reply: impl FnOnce(Value) -> String + Send,
+    ) -> Result<(), RpcError> {
+        desktop::serve(self, p, r, w, reply).await
+    }
     async fn call(&self, method: &str, params: Value, caller: Caller) -> Result<Value, RpcError> {
         self.call_with_context(method, params, caller, CallContext::default())
             .await

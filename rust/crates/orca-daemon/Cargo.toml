@@ -13,9 +13,4 @@ orca-pty = { path = "../orca-pty" }
 orca-terminal = { path = "../orca-terminal" }
 tokio.workspace = true
 thiserror.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-orca-os = { path = "../orca-os" }
-
-[target.'cfg(unix)'.dev-dependencies]
 orca-os = { path = "../orca-os" }

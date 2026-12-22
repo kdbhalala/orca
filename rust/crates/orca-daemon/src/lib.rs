@@ -173,6 +173,20 @@ impl Registry {
     pub async fn write(&self, id: SessionId, data: Vec<u8>) -> Result<()> {
         Ok(self.get(id).await?.pty.write(data).await?)
     }
+    pub async fn pid(&self, id: SessionId) -> Result<Option<u32>> {
+        Ok(self.get(id).await?.pty.pid())
+    }
+    pub async fn retire(&self, id: SessionId, preserve: bool) -> Result<()> {
+        let pty = self.get(id).await?.pty;
+        tokio::task::spawn_blocking(move || {
+            pty.terminate_graceful(
+                preserve,
+                std::time::Instant::now() + orca_os::process::pty_retire::ROOT_SHELL_HANGUP_GRACE,
+            )
+        })
+        .await
+        .map_err(|_| Error::Closed)
+    }
     pub async fn kill(&self, id: SessionId) -> Result<()> {
         Ok(self.get(id).await?.pty.kill_async().await?)
     }

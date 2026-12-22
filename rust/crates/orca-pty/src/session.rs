@@ -114,7 +114,7 @@ pub enum PtyError {
     Resize(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PtyOptions {
     pub shell_path: String,
     pub shell_args: Vec<String>,
