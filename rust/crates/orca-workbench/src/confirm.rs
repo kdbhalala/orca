@@ -24,9 +24,33 @@ pub enum ConfirmDialog {
     RemoveWorkspace {
         record: WorkspaceRecord,
         check: Option<WorktreeRemovalCheck>,
+        unsaved_count: usize,
         busy: bool,
         error: Option<String>,
     },
+}
+
+/// Single decision gate for whether a workspace removal may proceed.
+/// Refuses pending/failed checks, main/locked worktrees, and dirty git or unsaved editors without `force`.
+#[must_use]
+pub fn removal_allowed(
+    check: Option<&WorktreeRemovalCheck>,
+    unsaved_count: usize,
+    force: bool,
+) -> bool {
+    let Some(resolved) = check else {
+        return false;
+    };
+    if matches!(
+        resolved,
+        WorktreeRemovalCheck::MainWorktree | WorktreeRemovalCheck::Locked
+    ) {
+        return false;
+    }
+    if !force && (matches!(resolved, WorktreeRemovalCheck::Dirty { .. }) || unsaved_count > 0) {
+        return false;
+    }
+    true
 }
 
 impl WorkbenchShell {
@@ -46,10 +70,15 @@ impl WorkbenchShell {
         };
         #[cfg(feature = "gate")]
         clear_confirm_probes();
+        let unsaved_count = self
+            .tab_groups
+            .read(cx)
+            .dirty_editor_count(ws_id.as_ref(), cx);
         let ws_for_check = record.clone();
         self.confirm = Some(ConfirmDialog::RemoveWorkspace {
             record,
             check: None,
+            unsaved_count,
             busy: false,
             error: None,
         });
@@ -77,40 +106,41 @@ impl WorkbenchShell {
         .detach();
     }
 
-    pub(crate) fn confirm_remove_workspace(
+    pub fn confirm_remove_workspace(
         &mut self,
         force: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ws_id = match self.confirm.as_ref() {
+            Some(ConfirmDialog::RemoveWorkspace { record, .. }) => record.id.clone(),
+            _ => return,
+        };
+        let live_unsaved = self
+            .tab_groups
+            .read(cx)
+            .dirty_editor_count(ws_id.as_ref(), cx);
         let Some(ConfirmDialog::RemoveWorkspace {
             record,
             check,
+            unsaved_count,
             busy,
             ..
         }) = self.confirm.as_mut()
         else {
             return;
         };
+        *unsaved_count = live_unsaved;
         if *busy {
             return;
         }
-        // Refuse to discard uncommitted work without explicit force confirmation.
-        if !force && matches!(check, Some(WorktreeRemovalCheck::Dirty { .. })) {
-            return;
-        }
-        if matches!(
-            check,
-            Some(WorktreeRemovalCheck::MainWorktree | WorktreeRemovalCheck::Locked)
-        ) {
+        if !removal_allowed(check.as_ref(), live_unsaved, force) {
             return;
         }
         *busy = true;
         let ws = record.clone();
         let root = self.catalog_path.clone();
-        // Close terminals owned by this workspace before removing its directory.
-        self.tab_groups
-            .update(cx, |tabs, cx| tabs.remove_workspace_state(&ws.id, cx));
+        // Keep tabs and terminals alive until catalog::remove succeeds!
         let job = cx.background_spawn(async move { catalog::remove(&root?, &ws, force) });
         cx.spawn_in(window, async move |weak, cx| {
             let result = job.await;
@@ -122,6 +152,9 @@ impl WorkbenchShell {
                     };
                     match result {
                         Ok(()) => {
+                            shell
+                                .tab_groups
+                                .update(cx, |tabs, cx| tabs.remove_workspace_state(&ws_id, cx));
                             let next = shell
                                 .sidebar_model
                                 .update(cx, |m, cx| m.remove_workspace(&ws_id, cx));
@@ -211,10 +244,14 @@ impl WorkbenchShell {
                                 .variant(ButtonVariant::Destructive)
                                 .build(t),
                         )
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            #[cfg(feature = "gate")]
+                            clear_confirm_probes();
                             s.confirm = None;
-                            s.tab_groups
-                                .update(cx, |tabs, cx| tabs.force_close_tab(gid, tid, cx));
+                            s.tab_groups.update(cx, |tabs, cx| {
+                                tabs.force_close_tab(gid, tid, cx);
+                                tabs.focus_active_terminal(w, cx);
+                            });
                             cx.notify();
                         }));
                     #[cfg(feature = "gate")]
@@ -226,6 +263,7 @@ impl WorkbenchShell {
             ConfirmDialog::RemoveWorkspace {
                 record,
                 check,
+                unsaved_count,
                 busy,
                 error,
             } => {
@@ -236,7 +274,8 @@ impl WorkbenchShell {
                     format!("Remove worktree \"{}\"?", record.name)
                 };
                 let mut col = div().flex().flex_col().gap(px(6.0));
-                let (msg, is_warn, can_remove, can_force) = match check {
+                let has_unsaved = *unsaved_count > 0;
+                let (mut msg, mut is_warn, mut can_remove, mut can_force) = match check {
                     None => (
                         "Checking for uncommitted changes…".to_owned(),
                         false,
@@ -287,6 +326,27 @@ impl WorkbenchShell {
                         true,
                     ),
                 };
+                if has_unsaved
+                    && check.is_some()
+                    && !matches!(
+                        check,
+                        Some(WorktreeRemovalCheck::MainWorktree | WorktreeRemovalCheck::Locked)
+                    )
+                {
+                    let unsaved_msg = if *unsaved_count == 1 {
+                        "1 unsaved file will be lost if you force remove.".to_owned()
+                    } else {
+                        format!("{unsaved_count} unsaved files will be lost if you force remove.")
+                    };
+                    if is_warn {
+                        msg = format!("{msg} {unsaved_msg}");
+                    } else {
+                        msg = format!("{unsaved_msg} {msg}");
+                    }
+                    is_warn = true;
+                    can_remove = false;
+                    can_force = true;
+                }
                 col = col.child(
                     div()
                         .text_size(px(t.styleguide.subtext_font_px))
@@ -373,5 +433,56 @@ impl WorkbenchShell {
                 .child(panel.build(t))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removal_refuses_pending_main_locked_dirty_and_unsaved_without_force() {
+        assert!(!removal_allowed(None, 0, false));
+        assert!(!removal_allowed(None, 0, true));
+        assert!(!removal_allowed(
+            Some(&WorktreeRemovalCheck::MainWorktree),
+            0,
+            true
+        ));
+        assert!(!removal_allowed(
+            Some(&WorktreeRemovalCheck::Locked),
+            0,
+            true
+        ));
+        assert!(!removal_allowed(
+            Some(&WorktreeRemovalCheck::Dirty { count: 1 }),
+            0,
+            false
+        ));
+        assert!(removal_allowed(
+            Some(&WorktreeRemovalCheck::Dirty { count: 1 }),
+            0,
+            true
+        ));
+        assert!(!removal_allowed(
+            Some(&WorktreeRemovalCheck::Folder),
+            1,
+            false
+        ));
+        assert!(removal_allowed(
+            Some(&WorktreeRemovalCheck::Folder),
+            1,
+            true
+        ));
+        assert!(!removal_allowed(
+            Some(&WorktreeRemovalCheck::Clean),
+            2,
+            false
+        ));
+        assert!(removal_allowed(
+            Some(&WorktreeRemovalCheck::Clean),
+            0,
+            false
+        ));
     }
 }

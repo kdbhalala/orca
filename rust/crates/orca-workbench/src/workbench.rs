@@ -59,6 +59,12 @@ impl WorkbenchShell {
         let status_for_select = status_bar.clone();
         let on_select = Rc::new(
             move |ws_id: SharedString, window: &mut Window, cx: &mut App| {
+                // Reselecting the active workspace is a no-op so SSH right-panel state stays intact.
+                if model_for_select.read(cx).active_workspace_id.as_ref() == Some(&ws_id)
+                    && tabs.read(cx).active_workspace.as_ref() == Some(&ws_id)
+                {
+                    return;
+                }
                 let next_status = model_for_select.update(cx, |model, cx| {
                     model.select_workspace(ws_id, cx);
                     status_from_model(model, cx)
@@ -264,6 +270,7 @@ impl WorkbenchShell {
                 });
                 if let Some(group_id) = found {
                     layout.focused_group_id = group_id;
+                    tabs.sync_terminal_visibility(cx);
                     cx.notify();
                 }
             });

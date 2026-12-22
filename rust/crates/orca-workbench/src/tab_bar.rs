@@ -31,6 +31,8 @@ pub struct TabGroupTreeView {
     pub drag: Option<ActiveTabDrag>,
     pub(crate) overflow_open_group: Option<GroupId>,
     pub(crate) new_tab_menu_group: Option<GroupId>,
+    pub(crate) new_tab_agents: Option<Vec<crate::agents::InstalledAgent>>,
+    pub(crate) new_tab_agents_gen: u64,
     pub(crate) terminal_views: HashMap<TabId, Entity<SplitTerminalView>>,
     pub(crate) editors: HashMap<TabId, Entity<orca_editor::Editor>>,
     pub(crate) custom_views: HashMap<TabId, AnyView>,
@@ -56,6 +58,8 @@ impl TabGroupTreeView {
             drag: None,
             overflow_open_group: None,
             new_tab_menu_group: None,
+            new_tab_agents: None,
+            new_tab_agents_gen: 0,
             terminal_views: HashMap::new(),
             editors: HashMap::new(),
             custom_views: HashMap::new(),
@@ -156,6 +160,7 @@ impl TabGroupTreeView {
             .layout
             .drop_tab(source_group_id, tab_id, target_group_id, zone);
         if changed {
+            self.sync_terminal_visibility(cx);
             cx.notify();
         }
         changed
@@ -335,12 +340,11 @@ impl TabGroupTreeView {
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.overflow_open_group = None;
-                                this.new_tab_menu_group =
-                                    if this.new_tab_menu_group == Some(group_id) {
-                                        None
-                                    } else {
-                                        Some(group_id)
-                                    };
+                                if this.new_tab_menu_group == Some(group_id) {
+                                    this.new_tab_menu_group = None;
+                                } else {
+                                    this.open_new_tab_menu(group_id, cx);
+                                }
                                 cx.notify();
                             }))
                             .child(icon(LucideIcon::Plus, px(13.0), theme.muted_foreground()));
@@ -386,6 +390,7 @@ impl TabGroupTreeView {
                                         },
                                     );
                                 }
+                                this.sync_terminal_visibility(cx);
                                 cx.notify();
                             }))
                             .child(icon(
@@ -595,23 +600,10 @@ impl TabGroupTreeView {
             .hover(move |s| s.bg(if active { bg } else { hover_bg }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.layout.focused_group_id = group_id;
-                let prev = this
-                    .layout
-                    .groups
-                    .get(&group_id)
-                    .and_then(|g| g.active_tab_id);
-                if let Some(prev_id) = prev
-                    && prev_id != tab_id
-                    && let Some(prev_split) = this.terminal_views.get(&prev_id).cloned()
-                {
-                    crate::workspace_tabs::set_split_visible(&prev_split, false, cx);
-                }
                 if let Some(group) = this.layout.groups.get_mut(&group_id) {
                     group.activate(tab_id);
                 }
-                if let Some(next_split) = this.terminal_views.get(&tab_id).cloned() {
-                    crate::workspace_tabs::set_split_visible(&next_split, true, cx);
-                }
+                this.sync_terminal_visibility(cx);
                 this.focus_active_terminal(window, cx);
                 cx.notify();
             }))
@@ -674,9 +666,10 @@ impl TabGroupTreeView {
                 .justify_center()
                 .rounded(px(theme.radii().sm))
                 .hover(move |s| s.bg(hover_bg))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.request_close_tab(group_id, tab_id, cx);
+                    this.focus_active_terminal(window, cx);
                 }))
                 .child(icon(LucideIcon::X, px(11.0), theme.muted_foreground()));
             #[cfg(feature = "gate")]

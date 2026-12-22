@@ -347,3 +347,124 @@ fn palette_matches_paths_branches_projects_and_unicode() {
     }
     assert!(rank("𠮷𠮷", &items).is_empty());
 }
+
+#[test]
+fn terminal_visibility_derives_from_active_tab_across_close_and_switch() {
+    use orca_terminal_view::{
+        DEFAULT_SCROLLBACK, SplitTerminalView, TerminalSession, TerminalView,
+    };
+    let mut cx = TestAppContext::single();
+    cx.update(|cx| {
+        AppStore::init(cx, ThemeScheme::Dark);
+        WindowRegistry::init(cx, None);
+    });
+    let dir_a = tempfile::tempdir().expect("dir_a");
+    let dir_b = tempfile::tempdir().expect("dir_b");
+    let ws_a = orca_workbench::WorkspaceRecord {
+        id: "local::a".into(),
+        host_id: "local".into(),
+        host_kind: HostKind::Local,
+        project_id: "p".into(),
+        name: "a".into(),
+        path: Some(dir_a.path().display().to_string().into()),
+        kind: WorkspaceEntryKind::Folder,
+        branch: None,
+        git_summary: None,
+        unread_count: 0,
+        pinned: false,
+        archived: false,
+        agent_status: AgentStatus::Idle,
+    };
+    let ws_b = orca_workbench::WorkspaceRecord {
+        id: "local::b".into(),
+        path: Some(dir_b.path().display().to_string().into()),
+        name: "b".into(),
+        ..ws_a.clone()
+    };
+
+    let (tabs, right, t1, t2) = cx.update(|cx| {
+        let tabs = cx.new(|_| {
+            orca_workbench::TabGroupTreeView::new(TabGroupLayout::single(vec![WorkbenchTab {
+                id: 1,
+                workspace_id: ws_a.id.clone(),
+                title: "T1".into(),
+                kind: WorkbenchTabKind::Terminal,
+                dirty: false,
+                pinned: false,
+                has_activity: false,
+            }]))
+        });
+        let right = cx.new(|_| orca_workbench::right_sidebar::RightSidebarView::new(true));
+        let t1 = cx
+            .new(|cx| TerminalView::new(TerminalSession::headless(80, 24, DEFAULT_SCROLLBACK), cx));
+        let t2 = cx
+            .new(|cx| TerminalView::new(TerminalSession::headless(80, 24, DEFAULT_SCROLLBACK), cx));
+        let s1 = cx.new(|cx| SplitTerminalView::new(t1.clone(), cx));
+        let s2 = cx.new(|cx| SplitTerminalView::new(t2.clone(), cx));
+        tabs.update(cx, |t, cx| {
+            t.attach_terminal_view_for_tab(1, s1);
+            let id2 = t
+                .layout
+                .add_tab(1, ws_a.id.clone(), "T2".into(), WorkbenchTabKind::Terminal);
+            assert_eq!(id2, 2);
+            t.attach_terminal_view_for_tab(id2, s2);
+            t.sync_terminal_visibility(cx);
+        });
+        (tabs, right, t1, t2)
+    });
+
+    // Initially tab 2 is active so only t2 is visible.
+    cx.update(|cx| {
+        assert!(!t1.read(cx).is_visible());
+        assert!(t2.read(cx).is_visible());
+    });
+
+    // Closing active tab 2 must unfreeze neighbour t1 immediately.
+    cx.update(|cx| {
+        tabs.update(cx, |t, cx| t.force_close_tab(1, 2, cx));
+        assert!(t1.read(cx).is_visible());
+        assert!(!t2.read(cx).is_visible());
+    });
+
+    // Switching workspaces hides ws_a's terminal and shows only active tab on restore.
+    let window = cx.add_window(|_, cx| {
+        orca_workbench::WorkbenchShell::new(
+            &FixtureDataSource::demo(),
+            TabGroupLayout::single(Vec::new()),
+            Default::default(),
+            cx,
+        )
+    });
+    let _ = window.update(&mut cx, |_, window, cx| {
+        tabs.update(cx, |t, cx| {
+            t.switch_workspace(Some(&ws_a), &right, window, cx);
+            let t_a1 = t.active_terminal_view(cx).expect("ws_a initial term");
+            let t_a2 = cx.new(|cx| {
+                TerminalView::new(TerminalSession::headless(80, 24, DEFAULT_SCROLLBACK), cx)
+            });
+            let s_a2 = cx.new(|cx| SplitTerminalView::new(t_a2.clone(), cx));
+            let id_new =
+                t.layout
+                    .add_tab(1, ws_a.id.clone(), "T3".into(), WorkbenchTabKind::Terminal);
+            t.attach_terminal_view_for_tab(id_new, s_a2);
+            t.sync_terminal_visibility(cx);
+            assert!(t_a2.read(cx).is_visible());
+            assert!(!t_a1.read(cx).is_visible());
+
+            // Switch to ws_b: both ws_a tabs must be hidden.
+            t.switch_workspace(Some(&ws_b), &right, window, cx);
+            assert!(!t_a1.read(cx).is_visible());
+            assert!(!t_a2.read(cx).is_visible());
+
+            // Switch back to ws_a: ONLY active tab t_a2 is visible (not every tab!).
+            t.switch_workspace(Some(&ws_a), &right, window, cx);
+            assert!(!t_a1.read(cx).is_visible());
+            assert!(t_a2.read(cx).is_visible());
+
+            // Closing active tab t_a2 unfreezes t_a1.
+            t.force_close_tab(1, id_new, cx);
+            assert!(t_a1.read(cx).is_visible());
+            t.terminate_all_terminals(cx);
+        });
+    });
+}

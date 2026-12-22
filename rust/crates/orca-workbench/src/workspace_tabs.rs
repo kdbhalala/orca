@@ -73,10 +73,6 @@ impl TabGroupTreeView {
             return;
         }
         if let Some(prev_id) = self.active_workspace.take() {
-            let splits: Vec<_> = self.terminal_views.values().cloned().collect();
-            for split in splits {
-                set_split_visible(&split, false, cx);
-            }
             let stashed = WorkspaceTabState {
                 layout: std::mem::replace(&mut self.layout, TabGroupLayout::single(Vec::new())),
                 terminal_views: std::mem::take(&mut self.terminal_views),
@@ -107,10 +103,7 @@ impl TabGroupTreeView {
             self.active_missing_error = restored.missing_error;
             self.active_remote_sender = restored.remote_sender;
             self.active_remote_root_label = restored.remote_root_label;
-            let splits: Vec<_> = self.terminal_views.values().cloned().collect();
-            for split in splits {
-                set_split_visible(&split, true, cx);
-            }
+            self.sync_terminal_visibility(cx);
             if let Some(tx) = self.active_remote_sender.clone() {
                 let root_label = self.active_remote_root_label.clone().unwrap_or_default();
                 let is_folder = restored.is_folder;
@@ -144,6 +137,7 @@ impl TabGroupTreeView {
         };
         self.layout = TabGroupLayout::single(vec![initial_tab]);
         self.spawn_into_tab(1, ws, right, window, cx);
+        self.sync_terminal_visibility(cx);
         cx.notify();
     }
 
@@ -240,6 +234,7 @@ impl TabGroupTreeView {
                 window.focus(&handle, cx);
             }
         }
+        self.sync_terminal_visibility(cx);
         cx.notify();
     }
 
@@ -305,6 +300,7 @@ impl TabGroupTreeView {
         });
         self.terminal_views.insert(tab_id, split);
         self.agent_labels.insert(tab_id, label);
+        self.sync_terminal_visibility(cx);
         let handle = term.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
@@ -366,19 +362,25 @@ impl TabGroupTreeView {
         self.force_close_tab(group_id, tab_id, cx);
     }
 
-    /// Immediately closes a tab and terminates all of its terminal process trees.
+    /// Immediately closes a tab and starts background retirement of its process trees.
     pub fn force_close_tab(&mut self, group_id: GroupId, tab_id: TabId, cx: &mut Context<Self>) {
+        let is_agent = self.agent_labels.remove(&tab_id).is_some();
         if let Some(split) = self.terminal_views.remove(&tab_id) {
-            split.read(cx).terminate_all(cx);
+            let views = split.read(cx).all_views();
+            for v in &views {
+                v.update(cx, |tv, cx| tv.set_visible(false, cx));
+            }
+            split.read(cx).terminate_all_async(is_agent, cx);
         }
         if let Some(view) = self.custom_views.remove(&tab_id)
             && let Ok(term) = view.downcast::<TerminalView>()
         {
-            term.read(cx).session().terminate();
+            term.update(cx, |tv, cx| tv.set_visible(false, cx));
+            term.read(cx).session().terminate_async(is_agent);
         }
         self.editors.remove(&tab_id);
-        self.agent_labels.remove(&tab_id);
         self.layout.close_tab(group_id, tab_id);
+        self.sync_terminal_visibility(cx);
         cx.notify();
     }
 
@@ -400,11 +402,12 @@ impl TabGroupTreeView {
         has_any_child_process(&pids)
     }
 
-    /// Terminates and discards every terminal belonging to `workspace_id`.
+    /// Terminates and discards every terminal belonging to `workspace_id` without blocking UI.
     pub fn remove_workspace_state(&mut self, workspace_id: &str, cx: &mut Context<Self>) {
         if self.active_workspace.as_deref() == Some(workspace_id) {
-            for split in self.terminal_views.drain().map(|(_, v)| v) {
-                split.read(cx).terminate_all(cx);
+            for (tab_id, split) in self.terminal_views.drain() {
+                let is_agent = self.agent_labels.contains_key(&tab_id);
+                split.read(cx).terminate_all_async(is_agent, cx);
             }
             self.editors.clear();
             self.custom_views.clear();
@@ -416,24 +419,118 @@ impl TabGroupTreeView {
             self.active_remote_sender = None;
             self.active_remote_root_label = None;
             self.layout = TabGroupLayout::single(Vec::new());
+            self.sync_terminal_visibility(cx);
             cx.notify();
         } else if let Some(state) = self.workspace_states.remove(workspace_id) {
-            for split in state.terminal_views.into_values() {
-                split.read(cx).terminate_all(cx);
+            for (tab_id, split) in state.terminal_views {
+                let is_agent = state.agent_labels.contains_key(&tab_id);
+                split.read(cx).terminate_all_async(is_agent, cx);
             }
         }
     }
 
-    /// Terminates every live PTY across active and hidden workspaces (used on app quit).
+    /// Terminates every live PTY across active and hidden workspaces using ONE shared deadline.
     pub fn terminate_all_terminals(&self, cx: &App) {
-        for split in self.terminal_views.values() {
-            split.read(cx).terminate_all(cx);
+        let mut plans = Vec::new();
+        for (&tab_id, split) in &self.terminal_views {
+            let is_agent = self.agent_labels.contains_key(&tab_id);
+            plans.extend(split.read(cx).collect_retire_plans(is_agent, cx));
         }
         for state in self.workspace_states.values() {
-            for split in state.terminal_views.values() {
-                split.read(cx).terminate_all(cx);
+            for (&tab_id, split) in &state.terminal_views {
+                let is_agent = state.agent_labels.contains_key(&tab_id);
+                plans.extend(split.read(cx).collect_retire_plans(is_agent, cx));
             }
         }
+        if plans.is_empty() {
+            return;
+        }
+        let deadline = std::time::Instant::now() + orca_terminal_view::ROOT_SHELL_HANGUP_GRACE;
+        for plan in &plans {
+            let _ = plan.wait_until(deadline);
+        }
+        for plan in &plans {
+            plan.escalate_if_alive();
+        }
+    }
+
+    /// Counts dirty (unsaved) editor tabs in `workspace_id`, whether active or hidden.
+    #[must_use]
+    pub fn dirty_editor_count(&self, workspace_id: &str, cx: &App) -> usize {
+        if self.active_workspace.as_deref() == Some(workspace_id) {
+            self.editors.values().filter(|e| e.read(cx).dirty()).count()
+        } else if let Some(state) = self.workspace_states.get(workspace_id) {
+            state
+                .editors
+                .values()
+                .filter(|e| e.read(cx).dirty())
+                .count()
+        } else {
+            0
+        }
+    }
+
+    /// Derives visibility for every terminal from layout state:
+    /// visible iff the terminal belongs to the active tab of a group in the active workspace.
+    pub fn sync_terminal_visibility(&self, cx: &mut App) {
+        let active_tabs: std::collections::HashSet<TabId> = self
+            .layout
+            .groups
+            .values()
+            .filter_map(|g| g.active_tab_id)
+            .collect();
+        let active_updates: Vec<(Entity<TerminalView>, bool)> = self
+            .terminal_views
+            .iter()
+            .flat_map(|(tab_id, split)| {
+                let vis = active_tabs.contains(tab_id);
+                split
+                    .read(cx)
+                    .all_views()
+                    .into_iter()
+                    .map(move |v| (v, vis))
+            })
+            .collect();
+        let hidden_updates: Vec<Entity<TerminalView>> = self
+            .workspace_states
+            .values()
+            .flat_map(|state| state.terminal_views.values())
+            .flat_map(|split| split.read(cx).all_views())
+            .collect();
+        for (view, vis) in active_updates {
+            view.update(cx, |v, cx| v.set_visible(vis, cx));
+        }
+        for view in hidden_updates {
+            view.update(cx, |v, cx| v.set_visible(false, cx));
+        }
+    }
+
+    /// Opens the `+` new-tab menu and scans installed agents once off the UI thread.
+    pub fn open_new_tab_menu(&mut self, group_id: GroupId, cx: &mut Context<Self>) {
+        self.new_tab_menu_group = Some(group_id);
+        let is_ssh = self
+            .active_workspace_record
+            .as_ref()
+            .is_some_and(|w| w.host_kind == HostKind::Ssh);
+        if is_ssh {
+            self.new_tab_agents = Some(Vec::new());
+            return;
+        }
+        self.new_tab_agents = None;
+        self.new_tab_agents_gen = self.new_tab_agents_gen.wrapping_add(1);
+        let scan_gen = self.new_tab_agents_gen;
+        let scan = cx.background_spawn(async move { agents::detect_installed() });
+        cx.spawn(async move |weak, cx| {
+            let list = scan.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.new_tab_agents_gen == scan_gen && this.new_tab_menu_group == Some(group_id)
+                {
+                    this.new_tab_agents = Some(list);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     #[must_use]
@@ -507,11 +604,7 @@ impl TabGroupTreeView {
             .active_workspace_record
             .as_ref()
             .is_some_and(|w| w.host_kind == HostKind::Ssh);
-        let installed = if is_ssh {
-            Vec::new()
-        } else {
-            agents::detect_installed()
-        };
+        let installed = self.new_tab_agents.as_deref();
 
         let hover_bg = theme.accent();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -550,6 +643,7 @@ impl TabGroupTreeView {
                         .unwrap_or_else(default_shell_dir);
                     let split = make_split_for_dir(cwd, cx);
                     this.terminal_views.insert(id, split);
+                    this.sync_terminal_visibility(cx);
                     this.focus_active_terminal(window, cx);
                     cx.notify();
                 }
@@ -582,46 +676,60 @@ impl TabGroupTreeView {
                     .child("Launch Agent")
                     .into_any_element(),
             );
-            if installed.is_empty() {
-                rows.push(
-                    div()
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .text_size(px(theme.fonts().xs2.px))
-                        .text_color(theme.muted_foreground())
-                        .child("No agents found on PATH")
-                        .into_any_element(),
-                );
-            } else {
-                for agent in installed {
-                    let probe_id = format!("new-tab-agent-{}", agent.spec.id);
-                    let display = agent.spec.display_name;
-                    let agent_clone = agent.clone();
-                    let item = div()
-                        .id(SharedString::from(probe_id.clone()))
-                        .relative()
-                        .flex()
-                        .h(px(28.0))
-                        .items_center()
-                        .gap(px(8.0))
-                        .px(px(8.0))
-                        .rounded(px(theme.radii().sm))
-                        .text_size(px(theme.styleguide.subtext_font_px))
-                        .text_color(theme.foreground())
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_agent_tab(group_id, agent_clone.clone(), window, cx);
-                        }))
-                        .child(icon(
-                            LucideIcon::Sparkles,
-                            px(13.0),
-                            theme.muted_foreground(),
-                        ))
-                        .child(display);
-                    #[cfg(feature = "gate")]
-                    let item = item.child(crate::gate_bounds::probe(probe_id));
-                    rows.push(item.into_any_element());
+            match installed {
+                None => {
+                    rows.push(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_size(px(theme.fonts().xs2.px))
+                            .text_color(theme.muted_foreground())
+                            .child("Checking installed agents…")
+                            .into_any_element(),
+                    );
+                }
+                Some([]) => {
+                    rows.push(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_size(px(theme.fonts().xs2.px))
+                            .text_color(theme.muted_foreground())
+                            .child("No agents found on PATH")
+                            .into_any_element(),
+                    );
+                }
+                Some(list) => {
+                    for agent in list {
+                        let probe_id = format!("new-tab-agent-{}", agent.spec.id);
+                        let display = agent.spec.display_name;
+                        let agent_clone = agent.clone();
+                        let item = div()
+                            .id(SharedString::from(probe_id.clone()))
+                            .relative()
+                            .flex()
+                            .h(px(28.0))
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(8.0))
+                            .rounded(px(theme.radii().sm))
+                            .text_size(px(theme.styleguide.subtext_font_px))
+                            .text_color(theme.foreground())
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_agent_tab(group_id, agent_clone.clone(), window, cx);
+                            }))
+                            .child(icon(
+                                LucideIcon::Sparkles,
+                                px(13.0),
+                                theme.muted_foreground(),
+                            ))
+                            .child(display);
+                        #[cfg(feature = "gate")]
+                        let item = item.child(crate::gate_bounds::probe(probe_id));
+                        rows.push(item.into_any_element());
+                    }
                 }
             }
         }
@@ -676,13 +784,6 @@ fn make_split_for_dir(
     cx.new(|cx| {
         SplitTerminalView::new(term, cx).with_session_factory(move |_| spawn_shell_or_error(&cwd))
     })
-}
-
-pub(crate) fn set_split_visible(split: &Entity<SplitTerminalView>, visible: bool, cx: &mut App) {
-    let views = split.read(cx).all_views();
-    for view in views {
-        view.update(cx, |v, cx| v.set_visible(visible, cx));
-    }
 }
 
 pub(crate) fn render_drop_overlay(zone: TabDropZone, theme: &OrcaTheme) -> AnyElement {
