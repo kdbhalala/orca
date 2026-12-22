@@ -23,6 +23,7 @@ pub struct PaneCard {
     leading_icon: Option<LucideIcon>,
     focused: bool,
     flush_edges: bool,
+    flush_content: bool,
     polarity: PaneSurfacePolarity,
     content: Vec<AnyElement>,
 }
@@ -36,6 +37,7 @@ impl PaneCard {
             leading_icon: None,
             focused: false,
             flush_edges: false,
+            flush_content: false,
             polarity: PaneSurfacePolarity::FollowApp,
             content: Vec::new(),
         }
@@ -62,6 +64,12 @@ impl PaneCard {
     #[must_use]
     pub const fn flush_edges(mut self, flush: bool) -> Self {
         self.flush_edges = flush;
+        self
+    }
+
+    #[must_use]
+    pub const fn flush_content(mut self, flush: bool) -> Self {
+        self.flush_content = flush;
         self
     }
 
@@ -142,19 +150,13 @@ impl PaneCard {
                 .border_color(border_color);
         }
 
+        let mut body = div().flex().flex_col().flex_1().min_h_0().min_w_0();
+        if !self.flush_content {
+            body = body.px(px(10.0)).pb(px(10.0)).gap(px(4.0));
+        }
+
         card.child(header)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .px(px(10.0))
-                    .pb(px(10.0))
-                    .gap(px(4.0))
-                    .children(self.content),
-            )
+            .child(body.children(self.content))
             .into_any_element()
     }
 }

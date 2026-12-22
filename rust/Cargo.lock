@@ -5651,6 +5651,8 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "mimalloc",
+ "orca-pty",
+ "orca-terminal-view",
  "orca-theme",
  "orca-ui",
 ]
@@ -5904,6 +5906,24 @@ dependencies = [
  "alacritty_terminal",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "orca-terminal-view"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "futures",
+ "gpui",
+ "gpui_platform",
+ "orca-pty",
+ "orca-terminal",
+ "orca-theme",
+ "orca-ui",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{App, AppContext as _};
+use orca_pty::{PtyEnvOptions, ShellRequest};
+use orca_terminal_view::{DEFAULT_SCROLLBACK, TerminalSession, TerminalView};
 use orca_theme::ThemeScheme;
 use orca_ui::{
     AppShell, AppStore, OrcaAssets, PrimitivesGallery, WindowRegistry, WindowRole,
@@ -20,6 +22,7 @@ struct LaunchConfig {
     scheme: ThemeScheme,
     seeded: bool,
     primitives: bool,
+    terminal_only: bool,
     role: WindowRole,
     headless_screenshot: Option<PathBuf>,
     width: f32,
@@ -34,6 +37,7 @@ impl Default for LaunchConfig {
             scheme: ThemeScheme::Dark,
             seeded: false,
             primitives: false,
+            terminal_only: false,
             role: WindowRole::Main,
             headless_screenshot: None,
             width: 1280.0,
@@ -74,6 +78,7 @@ fn parse_args() -> LaunchConfig {
             }
             "--seeded" => cfg.seeded = true,
             "--primitives" => cfg.primitives = true,
+            "--terminal-only" => cfg.terminal_only = true,
             "--headless-screenshot" => {
                 cfg.headless_screenshot = args.next().map(PathBuf::from);
             }
@@ -133,6 +138,23 @@ fn run_headless(cfg: LaunchConfig) -> anyhow::Result<()> {
             },
             |_, cx| cx.new(|_| PrimitivesGallery::new()),
         )?
+    } else if cfg.terminal_only {
+        orca_ui::headless::render_view_offscreen(
+            text_system,
+            gpui_platform::current_headless_renderer,
+            options,
+            move |cx: &mut App| {
+                if seeded {
+                    seed_demo_state(cx);
+                }
+            },
+            |window, cx| {
+                let view = cx.new(|cx| TerminalView::new(seeded_terminal_session(), cx));
+                let handle = gpui::Focusable::focus_handle(view.read(cx), cx);
+                window.focus(&handle, cx);
+                view
+            },
+        )?
     } else {
         orca_ui::headless::render_view_offscreen(
             text_system,
@@ -143,7 +165,12 @@ fn run_headless(cfg: LaunchConfig) -> anyhow::Result<()> {
                     seed_demo_state(cx);
                 }
             },
-            |_, cx| cx.new(AppShell::observed),
+            |window, cx| {
+                let term_view = cx.new(|cx| TerminalView::new(seeded_terminal_session(), cx));
+                let handle = gpui::Focusable::focus_handle(term_view.read(cx), cx);
+                window.focus(&handle, cx);
+                cx.new(|cx| AppShell::observed(cx).with_pane_view("pane-shell", term_view.into()))
+            },
         )?
     };
 
@@ -187,8 +214,57 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
         if primitives {
             let _ = open_role_window(cx, role, |_, cx| cx.new(|_| PrimitivesGallery::new()));
         } else {
-            let _ = open_role_window(cx, role, |_, cx| cx.new(AppShell::observed));
+            let _ = open_role_window(cx, role, |window, cx| {
+                let session = spawn_local_shell_session();
+                let term_view = cx.new(|cx| TerminalView::new(session, cx));
+                let handle = gpui::Focusable::focus_handle(term_view.read(cx), cx);
+                window.focus(&handle, cx);
+                cx.new(|cx| AppShell::observed(cx).with_pane_view("pane-shell", term_view.into()))
+            });
         }
     });
     Ok(())
+}
+
+fn spawn_local_shell_session() -> TerminalSession {
+    let cwd = std::env::temp_dir();
+    let req = ShellRequest {
+        cwd: Some(cwd),
+        ..Default::default()
+    };
+    let env_opts = PtyEnvOptions::default();
+    match TerminalSession::spawn_shell(&req, &env_opts, 120, 36, DEFAULT_SCROLLBACK) {
+        Ok(session) => session,
+        Err(err) => {
+            let fallback = TerminalSession::headless(120, 36, DEFAULT_SCROLLBACK);
+            fallback.feed_bytes(format!("Failed to start local shell: {err}\r\n").as_bytes());
+            fallback
+        }
+    }
+}
+
+#[cfg(feature = "headless-render")]
+fn seeded_terminal_session() -> TerminalSession {
+    let session = TerminalSession::headless(48, 36, DEFAULT_SCROLLBACK);
+    let fixture = concat!(
+        "\x1b[1;32mdemo@orca\x1b[0m \x1b[1;34m~/src/orca\x1b[0m\r\n",
+        "\x1b[2m(kdbhalala/rust-t15-terminal)\x1b[0m\r\n",
+        "$ cargo check -p orca-terminal-view\r\n",
+        "  \x1b[1;32mChecking\x1b[0m alacritty_terminal v0.26.0\r\n",
+        "  \x1b[1;32mChecking\x1b[0m orca-pty v0.1.0\r\n",
+        "  \x1b[1;32mChecking\x1b[0m orca-terminal-view v0.1.0\r\n",
+        "  \x1b[1;32mFinished\x1b[0m `dev` profile in 1.42s\r\n",
+        "\r\n",
+        "\x1b[1mBold\x1b[0m \x1b[3mItalic\x1b[0m \x1b[4mUnderline\x1b[0m ",
+        "\x1b[9mStrike\x1b[0m \x1b[2mDim\x1b[0m \x1b[7m Inv \x1b[0m\r\n",
+        "\x1b[1mANSI:\x1b[0m ",
+        "\x1b[41m  \x1b[42m  \x1b[43m  \x1b[44m  \x1b[45m  \x1b[46m  \x1b[47m  \x1b[0m ",
+        "\x1b[48;2;255;120;60m  \x1b[48;2;120;200;255m  \x1b[48;2;160;120;255m  \x1b[0m\r\n",
+        "\x1b[1mWide:\x1b[0m 日本語 中文 한국어 🚀 ⚡ ✓\r\n",
+        "\x1b[1;33mNote:\x1b[0m \x1b[4;36mBatched glyph runs (GPUI)\x1b[0m\r\n",
+        "\r\n",
+        "\x1b[1;32m$\x1b[0m echo \"GPU terminal ready\"",
+    );
+    session.feed_bytes(fixture.as_bytes());
+    session
 }

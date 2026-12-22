@@ -6,9 +6,11 @@
 //! - 1px `--split-divider` seams between groups
 //! - flush no-workspace landing (not wrapped in a pane card)
 
+use std::collections::HashMap;
+
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, px,
+    AnyElement, AnyView, Context, FontWeight, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
 
 use crate::icons::{LucideIcon, icon, icon_sm};
@@ -26,16 +28,18 @@ pub struct AppShell {
     show_toasts: bool,
     focused_group: bool,
     zoom_factor: f32,
+    pane_views: HashMap<SharedString, AnyView>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AppShell {
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             show_toasts: true,
             focused_group: true,
             zoom_factor: 1.0,
+            pane_views: HashMap::new(),
             _subscriptions: Vec::new(),
         }
     }
@@ -68,8 +72,20 @@ impl AppShell {
             show_toasts: true,
             focused_group: true,
             zoom_factor: 1.0,
+            pane_views: HashMap::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Mounts a live GPUI view inside the named pane card (for example a GPU terminal pane).
+    #[must_use]
+    pub fn with_pane_view(mut self, pane_id: impl Into<SharedString>, view: AnyView) -> Self {
+        self.pane_views.insert(pane_id.into(), view);
+        self
+    }
+
+    pub fn set_pane_view(&mut self, pane_id: impl Into<SharedString>, view: AnyView) {
+        self.pane_views.insert(pane_id.into(), view);
     }
 
     #[must_use]
@@ -500,16 +516,18 @@ impl AppShell {
             .bg(theme.app_canvas());
 
         if let Some(pane) = primary_pane {
+            let embedded = self.pane_views.get(&pane.id);
             split = split.child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
-                    .child(render_pane_card(&pane, theme)),
+                    .child(render_pane_card(&pane, embedded, theme)),
             );
         }
 
         if let Some(editor) = secondary_pane {
+            let embedded = self.pane_views.get(&editor.id);
             split = split
                 .child(div().w(px(1.0)).h_full().bg(theme.split_divider()))
                 .child(
@@ -517,7 +535,7 @@ impl AppShell {
                         .flex()
                         .flex_1()
                         .min_w_0()
-                        .child(render_pane_card(&editor, theme)),
+                        .child(render_pane_card(&editor, embedded, theme)),
                 );
         }
 
@@ -666,7 +684,7 @@ impl Render for AppShell {
     }
 }
 
-fn render_pane_card(pane: &PaneItem, theme: &OrcaTheme) -> AnyElement {
+fn render_pane_card(pane: &PaneItem, embedded: Option<&AnyView>, theme: &OrcaTheme) -> AnyElement {
     let icon_kind = match pane.kind {
         PaneKind::Terminal => LucideIcon::Terminal,
         PaneKind::Editor => LucideIcon::Layers,
@@ -683,17 +701,29 @@ fn render_pane_card(pane: &PaneItem, theme: &OrcaTheme) -> AnyElement {
         .focused(pane.focused)
         .flush_edges(true)
         .polarity(polarity);
-    for line in &pane.lines {
-        card = card.child(
+    if let Some(view) = embedded {
+        card = card.flush_content(true).child(
             div()
-                .text_size(px(theme.fonts().chat_code.px))
-                .text_color(if pane.focused {
-                    theme.foreground()
-                } else {
-                    theme.muted_foreground()
-                })
-                .child(line.clone()),
+                .flex()
+                .flex_1()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .child(view.clone()),
         );
+    } else {
+        for line in &pane.lines {
+            card = card.child(
+                div()
+                    .text_size(px(theme.fonts().chat_code.px))
+                    .text_color(if pane.focused {
+                        theme.foreground()
+                    } else {
+                        theme.muted_foreground()
+                    })
+                    .child(line.clone()),
+            );
+        }
     }
     card.build(theme)
 }
