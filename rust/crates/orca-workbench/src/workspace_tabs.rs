@@ -25,7 +25,6 @@ pub type OnRequestCloseTab = std::rc::Rc<dyn Fn(PendingCloseTab, &mut App)>;
 pub type OnNewTerminal = std::rc::Rc<dyn Fn(GroupId, &mut Window, &mut App)>;
 pub type OnTerminalSession =
     std::rc::Rc<dyn Fn(&TerminalSession, SharedString, TabId, orca_terminal_view::PaneId)>;
-pub type OnTabClosed = std::rc::Rc<dyn Fn(SharedString, TabId, &mut App)>;
 pub type OnWorkspaceRemoved = std::rc::Rc<dyn Fn(SharedString, &mut App)>;
 pub type OnSurfaceChanged = std::rc::Rc<dyn Fn(&mut App)>;
 
@@ -355,10 +354,6 @@ impl TabGroupTreeView {
         self.on_terminal_session = Some(cb);
     }
 
-    pub fn set_on_tab_closed(&mut self, cb: OnTabClosed) {
-        self.on_tab_closed = Some(cb);
-    }
-
     pub fn set_on_workspace_removed(&mut self, cb: OnWorkspaceRemoved) {
         self.on_workspace_removed = Some(cb);
     }
@@ -410,7 +405,6 @@ impl TabGroupTreeView {
 
     /// Immediately closes a tab and starts background retirement of its process trees.
     pub fn force_close_tab(&mut self, group_id: GroupId, tab_id: TabId, cx: &mut Context<Self>) {
-        let ws_id = self.active_workspace.clone();
         let is_agent = self.agent_labels.remove(&tab_id).is_some();
         if let Some(split) = self.terminal_views.remove(&tab_id) {
             let views = split.read(cx).all_views();
@@ -434,9 +428,6 @@ impl TabGroupTreeView {
         self.editors.remove(&tab_id);
         self.layout.close_tab(group_id, tab_id);
         self.sync_terminal_visibility(cx);
-        if let (Some(ws_id), Some(cb)) = (ws_id, self.on_tab_closed.clone()) {
-            cb(ws_id, tab_id, cx);
-        }
         cx.notify();
     }
 

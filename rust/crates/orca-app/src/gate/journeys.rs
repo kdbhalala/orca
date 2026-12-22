@@ -1056,6 +1056,8 @@ async fn worktree_remove_dirty(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result
 }
 
 async fn agent_status(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    use orca_workbench::data_source::AgentStatus;
+
     let base = std::env::current_dir()?;
     let dir_a = base.join("ws-status-a");
     let dir_b = base.join("ws-status-b");

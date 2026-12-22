@@ -63,12 +63,7 @@ impl WorkbenchShell {
         let (mut agent_status, status_wake_rx) = AgentStatusHub::new();
         let drain_task = spawn_status_drain(status_wake_rx, cx.entity().downgrade(), cx);
         agent_status.set_drain_task(drain_task);
-        let status_queue_maker = {
-            let hub_shell = cx.entity().downgrade();
-            let _ = hub_shell;
-            // Capture the hub's thread-safe sink factory by building a closure over a shared queue.
-            agent_status.sink_factory()
-        };
+        let status_queue_maker = agent_status.sink_factory();
 
         let shell_for_select = cx.entity().downgrade();
         let on_select = Rc::new(
@@ -151,7 +146,6 @@ impl WorkbenchShell {
         });
 
         let shell_for_close = cx.entity().downgrade();
-        let shell_for_tab_closed = cx.entity().downgrade();
         let shell_for_ws_removed = cx.entity().downgrade();
         let shell_for_surface = cx.entity().downgrade();
         let right_for_new = right.clone();
@@ -178,19 +172,21 @@ impl WorkbenchShell {
                     pane_id,
                 }));
             }));
-            tg.set_on_tab_closed(Rc::new(move |ws_id, tab_id, cx| {
-                let _ = shell_for_tab_closed.update(cx, |shell, cx| {
-                    shell.clear_tab_agent_status(&ws_id, tab_id, cx);
-                });
-            }));
+            // Deferred: these fire from inside shell updates.
             tg.set_on_workspace_removed(Rc::new(move |ws_id, cx| {
-                let _ = shell_for_ws_removed.update(cx, |shell, cx| {
-                    shell.clear_workspace_agent_status(ws_id.as_ref(), cx);
+                let shell = shell_for_ws_removed.clone();
+                cx.defer(move |cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.clear_workspace_agent_status(ws_id.as_ref(), cx);
+                    });
                 });
             }));
             tg.set_on_surface_changed(Rc::new(move |cx| {
-                let _ = shell_for_surface.update(cx, |shell, cx| {
-                    shell.acknowledge_on_screen_attention(cx);
+                let shell = shell_for_surface.clone();
+                cx.defer(move |cx| {
+                    let _ = shell.update(cx, |shell, cx| {
+                        shell.acknowledge_on_screen_attention(cx);
+                    });
                 });
             }));
         });
@@ -245,13 +241,6 @@ impl WorkbenchShell {
         self.agent_status.set_notifier(notifier);
     }
 
-    pub fn set_window_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
-        self.agent_status.set_window_focused(focused);
-        if focused {
-            self.acknowledge_on_screen_attention(cx);
-        }
-    }
-
     pub fn drain_agent_status(&mut self, cx: &mut Context<Self>) {
         self.agent_status.process_pending(
             &self.sidebar_model,
@@ -259,50 +248,26 @@ impl WorkbenchShell {
             &self.status_bar,
             cx,
         );
-        self.rearm_freshness_timer(cx);
+        self.rearm_status_timer(cx);
     }
 
-    fn rearm_freshness_timer(&mut self, cx: &mut Context<Self>) {
-        let Some(deadline_ms) = self.agent_status.earliest_deadline_ms() else {
-            self.agent_status.clear_freshness_timer();
-            return;
-        };
-        let shell = cx.entity().downgrade();
-        self.agent_status.rearm_freshness_timer(move |wait| {
-            cx.spawn(async move |_, cx| {
+    /// One timer for freshness decay and quiet-window notifications; none while nothing is pending.
+    fn rearm_status_timer(&mut self, cx: &mut Context<Self>) {
+        let timer = self.agent_status.next_wake().map(|wait| {
+            cx.spawn(async move |shell, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = shell.update(cx, |s, cx| {
-                    s.agent_status.expire_stale(
-                        deadline_ms,
-                        &s.sidebar_model,
-                        &s.tab_groups,
-                        &s.status_bar,
-                        cx,
-                    );
-                    s.rearm_freshness_timer(cx);
+                    s.agent_status
+                        .on_timer(&s.sidebar_model, &s.tab_groups, &s.status_bar, cx);
+                    s.rearm_status_timer(cx);
                 });
             })
         });
+        self.agent_status.set_timer(timer);
     }
 
     pub fn acknowledge_on_screen_attention(&mut self, cx: &mut Context<Self>) {
         self.agent_status.acknowledge_on_screen(
-            &self.sidebar_model,
-            &self.tab_groups,
-            &self.status_bar,
-            cx,
-        );
-    }
-
-    pub fn clear_tab_agent_status(
-        &mut self,
-        workspace_id: &SharedString,
-        tab_id: u64,
-        cx: &mut Context<Self>,
-    ) {
-        self.agent_status.clear_tab(
-            workspace_id,
-            tab_id,
             &self.sidebar_model,
             &self.tab_groups,
             &self.status_bar,

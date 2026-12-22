@@ -335,7 +335,9 @@ impl SidebarModel {
         let Some(entity) = self.row_states.get(workspace_id).cloned() else {
             return (false, false);
         };
-        let row_changed = entity.read(cx).record.agent_status != status;
+        // Ignores the spinner frame, so a repeated `working` does not repaint.
+        let row_changed = std::mem::discriminant(&entity.read(cx).record.agent_status)
+            != std::mem::discriminant(&status);
         let prev_count = self.active_agent_ids.len();
         let is_working = status.is_working();
         if row_changed {

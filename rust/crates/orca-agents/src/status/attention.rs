@@ -238,6 +238,16 @@ impl LocalAttentionLedger {
         }
     }
 
+    /// Unread pane keys shown by `tabs` of one workspace; includes panes whose agent has exited.
+    #[must_use]
+    pub fn unread_on_tabs(&self, workspace_id: &str, tabs: &HashSet<u64>) -> Vec<String> {
+        self.unread
+            .values()
+            .filter(|u| u.workspace_id == workspace_id && tabs.contains(&u.tab_id))
+            .map(|u| u.pane_key.clone())
+            .collect()
+    }
+
     #[must_use]
     pub fn is_pane_unread(&self, pane_key: &str) -> bool {
         self.unread.contains_key(pane_key)

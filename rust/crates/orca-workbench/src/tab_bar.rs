@@ -24,8 +24,8 @@ use crate::tab_groups::{
     WorkbenchTab, WorkbenchTabKind,
 };
 use crate::workspace_tabs::{
-    OnNewTerminal, OnRequestCloseTab, OnSurfaceChanged, OnTabClosed, OnTerminalSession,
-    OnWorkspaceRemoved, WorkspaceTabState,
+    OnNewTerminal, OnRequestCloseTab, OnSurfaceChanged, OnTerminalSession, OnWorkspaceRemoved,
+    WorkspaceTabState,
 };
 
 /// Tab-group host view managing pill tab strips, drag state, overflow menus, and split groups.
@@ -52,7 +52,6 @@ pub struct TabGroupTreeView {
     pub(crate) on_request_close_tab: Option<OnRequestCloseTab>,
     pub(crate) on_new_terminal: Option<OnNewTerminal>,
     pub(crate) on_terminal_session: Option<OnTerminalSession>,
-    pub(crate) on_tab_closed: Option<OnTabClosed>,
     pub(crate) on_workspace_removed: Option<OnWorkspaceRemoved>,
     pub(crate) on_surface_changed: Option<OnSurfaceChanged>,
 }
@@ -82,7 +81,6 @@ impl TabGroupTreeView {
             on_request_close_tab: None,
             on_new_terminal: None,
             on_terminal_session: None,
-            on_tab_closed: None,
             on_workspace_removed: None,
             on_surface_changed: None,
         }

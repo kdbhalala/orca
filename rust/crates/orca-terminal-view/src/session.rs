@@ -666,31 +666,13 @@ impl TerminalSession {
             .unwrap_or_default()
     }
 
-    #[must_use]
-    pub fn next_freshness_deadline_ms(&self) -> Option<i64> {
-        self.status
-            .lock()
-            .ok()
-            .and_then(|c| c.machine.next_freshness_deadline_ms())
-    }
-
-    pub fn expire_stale_status(&self, now_ms: i64) -> Option<TerminalStatusUpdate> {
-        let (upd, sink) = {
-            let mut cell = self.status.lock().ok()?;
-            let upd = cell.machine.expire_stale(now_ms)?;
-            (upd, cell.sink.clone())
-        };
-        if let Some(sink) = sink {
-            sink(upd.clone());
-        }
-        Some(upd)
-    }
-
+    /// The pane is closing: drop its status and unread mark, and ignore later output.
     pub fn clear_status(&self) {
         let (upd, sink) = if let Ok(mut cell) = self.status.lock() {
             let mut upd = cell.machine.clear();
             upd.cleared = true;
-            (Some(upd), cell.sink.clone())
+            upd.pane_closed = true;
+            (Some(upd), cell.sink.take())
         } else {
             (None, None)
         };

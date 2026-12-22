@@ -20,18 +20,31 @@ fn main() {
         b"\x1b]2;Codex ready\x07",
     ];
 
+    let scanned: Vec<_> = frames
+        .iter()
+        .map(|frame| {
+            events.clear();
+            scanner.scan(frame, &mut events);
+            events.clone()
+        })
+        .collect();
+
     let iterations = 10_000usize;
-    let start = Instant::now();
-    for i in 0..iterations {
-        events.clear();
-        scanner.scan(frames[i % frames.len()], &mut events);
-        let now_ms = (i as i64) * 10;
-        for ev in &events {
-            black_box(machine.handle_osc_event(ev, now_ms));
+    // Machine alone (the limit), then with the byte scan the terminal already does.
+    for with_scan in [false, true] {
+        let start = Instant::now();
+        for i in 0..iterations {
+            let frame = i % frames.len();
+            if with_scan {
+                events.clear();
+                scanner.scan(frames[frame], &mut events);
+            }
+            let batch = if with_scan { &events } else { &scanned[frame] };
+            for ev in batch {
+                black_box(machine.handle_osc_event(ev, (i as i64) * 10));
+            }
         }
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        println!("10,000 status events (scan: {with_scan}): {ms:.3} ms");
     }
-    let elapsed = start.elapsed();
-    let ms = elapsed.as_secs_f64() * 1000.0;
-    let ns_per = elapsed.as_nanos() as f64 / iterations as f64;
-    println!("10,000 status events: {ms:.3} ms ({ns_per:.1} ns/event)");
 }

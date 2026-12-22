@@ -400,13 +400,6 @@ fn transitions_untrusted_payload_stripping_and_attention_ack() {
         machine.next_freshness_deadline_ms(),
         Some(10_000 + AGENT_STATUS_STALE_AFTER_MS)
     );
-    assert!(
-        machine
-            .expire_stale(10_000 + AGENT_STATUS_STALE_AFTER_MS + 1)
-            .is_some()
-    );
-    assert_eq!(machine.display_status(), TerminalDisplayStatus::Idle);
-
     // Attention admission + auto-ack + badge count.
     let mut ledger = LocalAttentionLedger::new();
     let subj = TerminalAttentionSubject {
@@ -461,4 +454,25 @@ fn transitions_untrusted_payload_stripping_and_attention_ack() {
     assert_eq!(ledger.workspace_unread_count("ws-a"), 0);
     assert_eq!(ledger.dock_badge_count(), 0);
     assert!(!is_agent_turn_unacknowledged(500, Some(500)));
+}
+
+#[test]
+fn reported_status_outranks_titles_and_ends_at_the_shell_prompt() {
+    use orca_terminal::OscEvent;
+    let mut m = TerminalStatusMachine::new();
+    let report = OscEvent::AgentStatus(br#"{"state":"working"}"#.to_vec());
+    assert!(!m.handle_osc_event(&report, 1_000).is_noop());
+    assert!(m.handle_osc_event(&report, 2_000).is_noop());
+    assert!(m.handle_osc_event(&report, 62_000).refreshed);
+
+    let idle = m.handle_osc_event(&OscEvent::Title("\u{2733} Claude Code".into()), 63_000);
+    assert_eq!(idle.display, TerminalDisplayStatus::Working);
+    assert_eq!(idle.transition, None);
+
+    // An agent TUI redraw with RIS is not an exit; the shell prompt is.
+    m.handle_osc_event(&OscEvent::FullReset, 64_000);
+    assert_eq!(m.display_status(), TerminalDisplayStatus::Working);
+    let prompt = m.handle_osc_event(&OscEvent::PromptStart, 65_000);
+    assert!(prompt.cleared && !prompt.pane_closed);
+    assert_eq!(prompt.display, TerminalDisplayStatus::Idle);
 }

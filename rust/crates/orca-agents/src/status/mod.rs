@@ -12,6 +12,8 @@ pub mod records;
 pub mod terminal;
 pub mod text;
 pub mod title;
+mod title_providers;
+mod title_tokens;
 
 pub use attention::{
     AgentAttentionDecision, AgentAttentionDeliveryRequest, AgentAttentionRequest,

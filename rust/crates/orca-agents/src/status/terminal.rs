@@ -6,8 +6,8 @@
 use orca_terminal::OscEvent;
 
 use super::contracts::{
-    AGENT_STATUS_STALE_AFTER_MS, AgentStatusState, AgentTurnOutcome, FreshnessInput,
-    ParsedAgentStatusPayload, is_agent_status_fresh, parse_agent_status_payload,
+    AGENT_STATUS_STALE_AFTER_MS, AgentStatusState, AgentTurnOutcome, ParsedAgentStatusPayload,
+    parse_agent_status_payload,
 };
 use super::facet::ProgramStatusFacet;
 use super::lifecycle::{
@@ -15,12 +15,19 @@ use super::lifecycle::{
     hook_row_agent_phase, hook_row_transition, next_agent_phase,
 };
 use super::projector::ProgramStatusProjector;
-use super::text::sanitize_single_line;
-use super::title::{AgentStatusTracker, TitleAgentStatus, TrackerEdge};
+use super::protocol::{ProgramStatusKind, ProgramStatusState};
+use super::text::{is_invisible_formatting, sanitize_single_line};
+use super::title::{
+    AgentStatusTracker, TitleAgentStatus, TrackerEdge, detect_agent_status_from_title,
+};
 
 const MAX_DISPLAY_TITLE_CHARS: usize = 120;
 const MAX_AGENT_LABEL_CHARS: usize = 40;
 const MAX_MESSAGE_CHARS: usize = 200;
+/// Titles are classified before display truncation: some agent markers sit at the end.
+const MAX_CLASSIFIED_TITLE_CHARS: usize = 1024;
+/// A repeated non-done report is re-emitted this often so the consumer's freshness deadline moves.
+const FRESHNESS_REFRESH_MS: i64 = 60_000;
 
 /// Aggregated status state suitable for sidebar rows, tabs, status bar, and notifications.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -70,12 +77,22 @@ pub struct TerminalStatusUpdate {
     pub tool_input: String,
     pub state_started_at_ms: i64,
     pub cleared: bool,
+    /// Status after this update.
+    pub display: TerminalDisplayStatus,
+    /// When `display` decays as stale; `None` for done and title-derived states.
+    pub fresh_deadline_ms: Option<i64>,
+    /// The pane is gone, so its unread mark goes too.
+    pub pane_closed: bool,
+    /// A sign-in block that may clear itself (token refresh).
+    pub transient_auth_block: bool,
+    /// Same state reported again; only the freshness deadline moved.
+    pub refreshed: bool,
 }
 
 impl TerminalStatusUpdate {
     #[must_use]
     pub fn is_noop(&self) -> bool {
-        !self.display_changed && self.transition.is_none() && !self.cleared
+        !self.display_changed && self.transition.is_none() && !self.cleared && !self.refreshed
     }
 }
 
@@ -114,6 +131,9 @@ pub struct TerminalStatusMachine {
     state_started_at_ms: i64,
     updated_at_ms: i64,
     has_active_program: bool,
+    /// An OSC 9999/7501 report owns the status, so title heuristics stay quiet.
+    payload_owned: bool,
+    refreshed_at_ms: i64,
 }
 
 impl Default for TerminalStatusMachine {
@@ -140,6 +160,8 @@ impl TerminalStatusMachine {
             state_started_at_ms: 0,
             updated_at_ms: 0,
             has_active_program: false,
+            payload_owned: false,
+            refreshed_at_ms: 0,
         }
     }
 
@@ -172,42 +194,14 @@ impl TerminalStatusMachine {
         self.phase
     }
 
-    /// Returns the millisecond timestamp at which a non-done state decays as stale,
-    /// or `None` when idle/done (so zero timers are armed while idle).
+    /// When an explicit non-done report decays as stale.
     #[must_use]
     pub fn next_freshness_deadline_ms(&self) -> Option<i64> {
         let state = self.explicit_state?;
-        if state == AgentStatusState::Done {
-            return None;
-        }
-        Some(
+        (self.payload_owned && state != AgentStatusState::Done).then(|| {
             self.updated_at_ms
-                .saturating_add(AGENT_STATUS_STALE_AFTER_MS),
-        )
-    }
-
-    /// Decays a stale non-done state back to idle if `now_ms` passed the threshold.
-    pub fn expire_stale(&mut self, now_ms: i64) -> Option<TerminalStatusUpdate> {
-        let state = self.explicit_state?;
-        if state == AgentStatusState::Done {
-            return None;
-        }
-        let fresh = is_agent_status_fresh(
-            FreshnessInput {
-                state,
-                updated_at_ms: self.updated_at_ms,
-                evidence_observed_at_ms: None,
-                mirrored_evidence_received_at_ms: None,
-                restored_unconfirmed: false,
-                structured_host_owned: false,
-            },
-            now_ms,
-            AGENT_STATUS_STALE_AFTER_MS,
-        );
-        if fresh {
-            return None;
-        }
-        Some(self.clear())
+                .saturating_add(AGENT_STATUS_STALE_AFTER_MS)
+        })
     }
 
     /// Clears all state (shell exit, agent exit, tab close, or workspace removal).
@@ -229,28 +223,48 @@ impl TerminalStatusMachine {
         self.state_started_at_ms = 0;
         self.updated_at_ms = 0;
         self.has_active_program = false;
+        self.payload_owned = false;
+        self.refreshed_at_ms = 0;
         TerminalStatusUpdate {
             display_changed: had_state,
             transition: None,
             state: None,
             outcome: None,
-            agent_label: String::new(),
-            title: self.title.clone(),
-            message: String::new(),
-            tool_name: String::new(),
-            tool_input: String::new(),
             state_started_at_ms: 0,
             cleared: had_state,
+            ..self.noop_update()
         }
     }
 
     /// Processes a single event already extracted by `orca_terminal::OscScanner`.
     pub fn handle_osc_event(&mut self, event: &OscEvent, now_ms: i64) -> TerminalStatusUpdate {
+        let mut update = self.apply_osc_event(event, now_ms);
+        if update.transition.is_some() {
+            update.agent_label = self.agent_label();
+            update.title.clone_from(&self.title);
+            update.message.clone_from(&self.message);
+            update.tool_name.clone_from(&self.tool_name);
+            update.tool_input.clone_from(&self.tool_input);
+        }
+        update.display = self.display;
+        update.fresh_deadline_ms = self.next_freshness_deadline_ms();
+        update.transient_auth_block = self.projector.last_facet().is_some_and(|f| {
+            f.state == ProgramStatusState::Blocked && f.kind == Some(ProgramStatusKind::Auth)
+        });
+        update
+    }
+
+    fn apply_osc_event(&mut self, event: &OscEvent, now_ms: i64) -> TerminalStatusUpdate {
         match event {
             OscEvent::Title(raw) => {
-                let clean = sanitize_single_line(raw, MAX_DISPLAY_TITLE_CHARS);
-                self.title = clean.clone();
-                self.handle_title(&clean, now_ms)
+                // Spacing is significant to the classifier, so only strip and bound here.
+                let classified: String = raw
+                    .chars()
+                    .filter(|&c| !c.is_control() && !is_invisible_formatting(c))
+                    .take(MAX_CLASSIFIED_TITLE_CHARS)
+                    .collect();
+                self.title = sanitize_single_line(raw, MAX_DISPLAY_TITLE_CHARS);
+                self.handle_title(&classified, now_ms)
             }
             OscEvent::AgentStatus(raw) => {
                 let Ok(text) = std::str::from_utf8(raw) else {
@@ -270,18 +284,18 @@ impl TerminalStatusMachine {
             }
             OscEvent::PromptStart => {
                 let update = self.projector.on_prompt_start(0, now_ms);
-                self.apply_program_update(update, now_ms)
-            }
-            OscEvent::FullReset => {
-                let update = self.projector.on_full_reset(0, now_ms);
-                self.tracker.reset();
                 let mut res = self.apply_program_update(update, now_ms);
-                if self.display != TerminalDisplayStatus::Idle {
+                // The shell is back at its prompt, so an unfinished turn has no agent behind it.
+                if self.phase != AgentPhase::Done && self.display != TerminalDisplayStatus::Idle {
                     let cleared = self.clear();
                     res.display_changed |= cleared.display_changed;
                     res.cleared |= cleared.cleared;
                 }
                 res
+            }
+            OscEvent::FullReset => {
+                let update = self.projector.on_full_reset(0, now_ms);
+                self.apply_program_update(update, now_ms)
             }
             OscEvent::Cwd(_)
             | OscEvent::CommandStart
@@ -303,7 +317,7 @@ impl TerminalStatusMachine {
             }
         }
         for item in update.payloads {
-            if item.removes_row && item.at_program_end {
+            if item.removes_row {
                 let cleared = self.clear();
                 combined.display_changed |= cleared.display_changed;
                 combined.cleared |= cleared.cleared;
@@ -311,26 +325,12 @@ impl TerminalStatusMachine {
             }
             let next = self.apply_explicit_payload(item.payload, now_ms);
             combined.display_changed |= next.display_changed;
+            combined.refreshed |= next.refreshed;
+            combined.state = next.state;
+            combined.outcome = next.outcome;
+            combined.state_started_at_ms = next.state_started_at_ms;
             if next.transition.is_some() {
                 combined.transition = next.transition;
-                combined.state = next.state;
-                combined.outcome = next.outcome;
-                combined.agent_label = next.agent_label;
-                combined.message = next.message;
-                combined.tool_name = next.tool_name;
-                combined.tool_input = next.tool_input;
-                combined.state_started_at_ms = next.state_started_at_ms;
-            }
-            if item.removes_row {
-                self.has_active_program = false;
-                if self.explicit_state == Some(AgentStatusState::Done)
-                    && self.outcome != Some(AgentTurnOutcome::Failure)
-                {
-                    let prev = self.display;
-                    self.display = TerminalDisplayStatus::Idle;
-                    combined.display_changed |= prev != self.display;
-                    combined.cleared = true;
-                }
             }
         }
         combined
@@ -359,6 +359,13 @@ impl TerminalStatusMachine {
         let transition = hook_row_transition(prev_phase, raw_phase, verdict, is_boundary);
 
         self.phase = next_phase;
+        let refreshed = payload.state != AgentStatusState::Done
+            && (self.explicit_state != Some(payload.state)
+                || now_ms.saturating_sub(self.refreshed_at_ms) >= FRESHNESS_REFRESH_MS);
+        if refreshed {
+            self.refreshed_at_ms = now_ms;
+        }
+        self.payload_owned = true;
         self.explicit_state = Some(payload.state);
         self.outcome = verdict.main_agent_outcome;
         self.updated_at_ms = now_ms;
@@ -383,10 +390,8 @@ impl TerminalStatusMachine {
         }
 
         if prev_phase != next_phase || self.state_started_at_ms == 0 {
-            self.state_started_at_ms = payload
-                .main_agent
-                .as_ref()
-                .map_or(now_ms, |m| m.state_started_at_ms);
+            // Local receive time: a payload stamp is untrusted output.
+            self.state_started_at_ms = now_ms;
         }
 
         self.display = match payload.state {
@@ -413,24 +418,42 @@ impl TerminalStatusMachine {
             transition,
             state: Some(payload.state),
             outcome: self.outcome,
-            agent_label: self.agent_label(),
-            title: self.title.clone(),
-            message: self.message.clone(),
-            tool_name: self.tool_name.clone(),
-            tool_input: self.tool_input.clone(),
             state_started_at_ms: self.state_started_at_ms,
-            cleared: false,
+            refreshed,
+            ..self.noop_update()
         }
     }
 
     fn handle_title(&mut self, title: &str, now_ms: i64) -> TerminalStatusUpdate {
         let mut out = self.noop_update();
         let edges = self.tracker.handle_title(title, false);
-        // Explicit OSC 7501/9999 state outranks title heuristics while active.
-        if self.projector.last_activity().is_some() {
+        // Explicit OSC 7501/9999 state outranks title heuristics while fresh; only exit passes.
+        let owned = self.payload_owned
+            && now_ms.saturating_sub(self.updated_at_ms) <= AGENT_STATUS_STALE_AFTER_MS;
+        if owned {
+            if edges.contains(&TrackerEdge::AgentExited) {
+                self.fold_tracker_edges(&[TrackerEdge::AgentExited], now_ms, &mut out);
+            }
             return out;
         }
+        self.payload_owned = false;
         self.fold_tracker_edges(&edges, now_ms, &mut out);
+        // A rest-to-permission title has no tracker edge but still needs its dot.
+        let prev = self.display;
+        match detect_agent_status_from_title(title) {
+            Some(TitleAgentStatus::Permission) => {
+                self.phase = AgentPhase::NeedsYou;
+                self.explicit_state = Some(AgentStatusState::Waiting);
+                self.display = TerminalDisplayStatus::NeedsAttention;
+            }
+            Some(TitleAgentStatus::Idle) if prev == TerminalDisplayStatus::NeedsAttention => {
+                self.phase = AgentPhase::Rest;
+                self.explicit_state = None;
+                self.display = TerminalDisplayStatus::Idle;
+            }
+            _ => {}
+        }
+        out.display_changed |= prev != self.display;
         out
     }
 
@@ -488,11 +511,6 @@ impl TerminalStatusMachine {
             }
             out.display_changed |= prev_display != self.display;
         }
-        out.agent_label = self.agent_label();
-        out.title = self.title.clone();
-        out.message = self.message.clone();
-        out.tool_name = self.tool_name.clone();
-        out.tool_input = self.tool_input.clone();
     }
 
     fn agent_label(&self) -> String {
@@ -521,19 +539,25 @@ impl TerminalStatusMachine {
         }
     }
 
+    /// Text fields stay empty here; `handle_osc_event` fills them for transitions.
     fn noop_update(&self) -> TerminalStatusUpdate {
         TerminalStatusUpdate {
             display_changed: false,
             transition: None,
             state: None,
             outcome: None,
-            agent_label: self.agent_label(),
-            title: self.title.clone(),
-            message: self.message.clone(),
-            tool_name: self.tool_name.clone(),
-            tool_input: self.tool_input.clone(),
+            agent_label: String::new(),
+            title: String::new(),
+            message: String::new(),
+            tool_name: String::new(),
+            tool_input: String::new(),
             state_started_at_ms: self.state_started_at_ms,
             cleared: false,
+            display: self.display,
+            fresh_deadline_ms: None,
+            pane_closed: false,
+            transient_auth_block: false,
+            refreshed: false,
         }
     }
 }

@@ -41,6 +41,7 @@ name = "shot_workbench"
 required-features = ["headless-render"]
 
 [dev-dependencies]
+orca-terminal = { path = "../orca-terminal" }
 libc = "0.2"
 rand = "0.10"
 russh-sftp = "=4.0.0"

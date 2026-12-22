@@ -2,8 +2,8 @@
 //! workspace dots, tab activity marks, status bar agent counts, unread badges, focus auto-ack,
 //! and gated desktop notifications.
 //!
-//! Coalesces bursts onto at most one UI drain wakeup per frame via a capacity-1 channel.
-//! Uses a single freshness timer armed ONLY when a non-done state exists (0 timers when idle).
+//! Bursts coalesce to a bounded queue per terminal and at most one UI drain per frame.
+//! One timer, armed only while a freshness deadline or a delayed notification is pending.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -14,16 +14,16 @@ use futures::StreamExt as _;
 use futures::channel::mpsc as futures_mpsc;
 use gpui::{App, Entity, SharedString, Task};
 use orca_agents::status::{
-    AgentAttentionDecision, AgentAttentionRequest, AgentAttentionUnreadReason, AgentStatusState,
-    AgentTransition, AgentTurnOutcome, LocalAttentionLedger, TerminalDisplayStatus,
-    TerminalStatusUpdate, resolve_agent_attention,
+    AGENT_AUTH_BLOCK_QUIET_MS, AGENT_DONE_QUIET_MS, AgentAttentionDecision, AgentAttentionRequest,
+    AgentAttentionUnreadReason, AgentStatusState, AgentTransition, AgentTurnOutcome,
+    LocalAttentionLedger, TerminalDisplayStatus, TerminalStatusUpdate, resolve_agent_attention,
 };
 use orca_os::notifications::{
     AgentState as NotifyAgentState, Gate as NotificationGate, Message as NotificationMessage,
     NotificationSettings, Notifier, Request as NotificationRequest, Source as NotificationSource,
     Target as NotificationTarget, TurnOutcome as NotifyTurnOutcome,
 };
-use orca_terminal_view::{PaneId, StatusSink, TerminalSession};
+use orca_terminal_view::{PaneId, StatusSink};
 
 use crate::data_source::AgentStatus;
 use crate::sidebar_state::SidebarModel;
@@ -32,6 +32,8 @@ use crate::tab_bar::TabGroupTreeView;
 use crate::tab_groups::TabId;
 
 const MAX_ADMITTED_HISTORY: usize = 64;
+/// Past this a flooding terminal drops its oldest queued update.
+const MAX_QUEUED_PER_PANE: usize = 8;
 /// Cap drain bursts to ~120 Hz so 10,000 events cause at most one UI pass per frame.
 const MIN_DRAIN_INTERVAL: Duration = Duration::from_millis(8);
 
@@ -49,15 +51,49 @@ impl TerminalBinding {
     }
 }
 
-struct QueuedEvent {
+struct PaneQueue {
     binding: TerminalBinding,
-    pane_key: String,
-    update: TerminalStatusUpdate,
+    updates: VecDeque<TerminalStatusUpdate>,
 }
 
 struct SharedQueue {
-    events: VecDeque<QueuedEvent>,
+    panes: HashMap<String, PaneQueue>,
     wake_tx: futures_mpsc::Sender<()>,
+}
+
+fn queue_sink(queue: Arc<Mutex<SharedQueue>>, binding: TerminalBinding) -> StatusSink {
+    let pane_key = binding.pane_key();
+    Arc::new(move |update| {
+        let Ok(mut q) = queue.lock() else { return };
+        let pane = q
+            .panes
+            .entry(pane_key.clone())
+            .or_insert_with(|| PaneQueue {
+                binding: binding.clone(),
+                updates: VecDeque::new(),
+            });
+        let merges = !(update.cleared || update.transition.is_some())
+            && pane
+                .updates
+                .back()
+                .is_some_and(|last| !(last.cleared || last.transition.is_some()));
+        if merges {
+            pane.updates.pop_back();
+        } else if pane.updates.len() >= MAX_QUEUED_PER_PANE {
+            pane.updates.pop_front();
+        }
+        pane.updates.push_back(update);
+        // Capacity-1 channel guarantees at most one pending wakeup per burst.
+        let _ = q.wake_tx.try_send(());
+    })
+}
+
+/// A notification waiting out its quiet window.
+struct Announcement {
+    binding: TerminalBinding,
+    transition: AgentTransition,
+    update: TerminalStatusUpdate,
+    due: Instant,
 }
 
 #[derive(Clone, Debug)]
@@ -80,12 +116,12 @@ pub struct AgentStatusHub {
     window_focused: bool,
     #[cfg(any(test, feature = "gate"))]
     window_focused_override: Option<bool>,
-    freshness_timer: Option<Task<()>>,
+    pending: HashMap<String, Announcement>,
+    /// Unread counts this hub wrote, so persisted unread flags it never touched survive.
+    written_unread: HashMap<SharedString, usize>,
+    timer: Option<Task<()>>,
+    // No keep-awake guard: Electron defaults `keepComputerAwakeWhileAgentsRun` to false.
     _drain_task: Option<Task<()>>,
-    /// Keep-awake is intentionally NOT held by default: Electron's
-    /// `default-global-settings.ts` sets `keepComputerAwakeWhileAgentsRun: false`
-    /// and `AgentAwakeService` defaults `mode: 'off'`.
-    _keep_awake_default_off: bool,
 }
 
 impl AgentStatusHub {
@@ -95,7 +131,7 @@ impl AgentStatusHub {
         (
             Self {
                 queue: Arc::new(Mutex::new(SharedQueue {
-                    events: VecDeque::new(),
+                    panes: HashMap::new(),
                     wake_tx,
                 })),
                 terminals: HashMap::new(),
@@ -107,9 +143,10 @@ impl AgentStatusHub {
                 window_focused: false,
                 #[cfg(any(test, feature = "gate"))]
                 window_focused_override: None,
-                freshness_timer: None,
+                pending: HashMap::new(),
+                written_unread: HashMap::new(),
+                timer: None,
                 _drain_task: None,
-                _keep_awake_default_off: false,
             },
             wake_rx,
         )
@@ -149,53 +186,12 @@ impl AgentStatusHub {
     #[must_use]
     pub fn sink_factory(&self) -> Rc<dyn Fn(TerminalBinding) -> StatusSink> {
         let queue = Arc::clone(&self.queue);
-        Rc::new(move |binding: TerminalBinding| {
-            let queue = Arc::clone(&queue);
-            let pane_key = binding.pane_key();
-            Arc::new(move |update| {
-                if let Ok(mut q) = queue.lock() {
-                    q.events.push_back(QueuedEvent {
-                        binding: binding.clone(),
-                        pane_key: pane_key.clone(),
-                        update,
-                    });
-                    // Capacity-1 channel guarantees at most one pending wakeup per burst.
-                    let _ = q.wake_tx.try_send(());
-                }
-            })
-        })
+        Rc::new(move |binding| queue_sink(Arc::clone(&queue), binding))
     }
 
     #[must_use]
     pub fn make_sink(&self, binding: TerminalBinding) -> StatusSink {
-        let queue = Arc::clone(&self.queue);
-        let pane_key = binding.pane_key();
-        Arc::new(move |update| {
-            if let Ok(mut q) = queue.lock() {
-                q.events.push_back(QueuedEvent {
-                    binding: binding.clone(),
-                    pane_key: pane_key.clone(),
-                    update,
-                });
-                // Capacity-1 channel guarantees at most one pending wakeup per burst.
-                let _ = q.wake_tx.try_send(());
-            }
-        })
-    }
-
-    pub fn attach_session(&self, session: &TerminalSession, binding: TerminalBinding) {
-        session.set_status_sink(self.make_sink(binding));
-    }
-
-    fn drain_queued(&mut self) -> Vec<QueuedEvent> {
-        let mut out = Vec::new();
-        if let Ok(mut q) = self.queue.lock() {
-            out.reserve(q.events.len());
-            while let Some(ev) = q.events.pop_front() {
-                out.push(ev);
-            }
-        }
-        out
+        queue_sink(Arc::clone(&self.queue), binding)
     }
 
     pub fn process_pending(
@@ -205,66 +201,69 @@ impl AgentStatusHub {
         status_bar: &Entity<StatusBarView>,
         cx: &mut App,
     ) {
-        let events = self.drain_queued();
-        if events.is_empty() {
+        let panes = self
+            .queue
+            .lock()
+            .map(|mut q| std::mem::take(&mut q.panes))
+            .unwrap_or_default();
+        if panes.is_empty() {
             return;
         }
-        let now_ms = now_unix_ms();
         let mut dirty_workspaces: HashSet<SharedString> = HashSet::new();
         let mut dirty_tabs: HashSet<(SharedString, TabId)> = HashSet::new();
 
-        for ev in events {
-            let ws_id = ev.binding.workspace_id.clone();
-            let tab_id = ev.binding.tab_id;
-            let pane_key = ev.pane_key;
-            let upd = ev.update;
-
-            if upd.cleared {
-                self.terminals.remove(&pane_key);
-                self.ledger.clear_pane(&pane_key);
-                dirty_workspaces.insert(ws_id.clone());
-                dirty_tabs.insert((ws_id, tab_id));
-                continue;
-            }
-
-            let next_display = display_from_update(&upd, self.terminals.get(&pane_key));
-            let deadline_ms = match upd.state {
-                Some(
-                    AgentStatusState::Working
-                    | AgentStatusState::Waiting
-                    | AgentStatusState::Blocked,
-                ) => Some(now_ms.saturating_add(orca_agents::status::AGENT_STATUS_STALE_AFTER_MS)),
-                Some(AgentStatusState::Done) => None,
-                None => self.terminals.get(&pane_key).and_then(|t| t.deadline_ms),
-            };
-            self.terminals.insert(
-                pane_key.clone(),
-                TrackedTerminal {
-                    workspace_id: ws_id.clone(),
-                    tab_id,
-                    display: next_display,
-                    deadline_ms,
-                },
-            );
+        for (pane_key, pane) in panes {
+            let ws_id = pane.binding.workspace_id.clone();
             dirty_workspaces.insert(ws_id.clone());
-            dirty_tabs.insert((ws_id.clone(), tab_id));
-
-            if upd.state_started_at_ms > 0 {
-                self.ledger
-                    .record_turn_started(&pane_key, upd.state_started_at_ms);
-            }
-
-            if let Some(transition) = upd.transition {
-                self.handle_transition(
-                    transition,
-                    &ws_id,
-                    tab_id,
-                    &pane_key,
-                    &upd,
-                    sidebar_model,
-                    tab_groups,
-                    cx,
+            dirty_tabs.insert((ws_id.clone(), pane.binding.tab_id));
+            for upd in pane.updates {
+                if upd.cleared {
+                    self.terminals.remove(&pane_key);
+                    if upd.pane_closed {
+                        self.pending.remove(&pane_key);
+                        self.ledger.clear_pane(&pane_key);
+                    }
+                    continue;
+                }
+                self.terminals.insert(
+                    pane_key.clone(),
+                    TrackedTerminal {
+                        workspace_id: ws_id.clone(),
+                        tab_id: pane.binding.tab_id,
+                        display: upd.display,
+                        deadline_ms: upd.fresh_deadline_ms,
+                    },
                 );
+                if upd.state_started_at_ms > 0 {
+                    self.ledger
+                        .record_turn_started(&pane_key, upd.state_started_at_ms);
+                }
+                if upd.state == Some(AgentStatusState::Working) {
+                    self.pending.remove(&pane_key);
+                }
+                let Some(transition) = upd.transition else {
+                    continue;
+                };
+                let quiet_ms = match transition {
+                    AgentTransition::PromptSubmitted => continue,
+                    AgentTransition::NeedsInput if upd.transient_auth_block => {
+                        AGENT_AUTH_BLOCK_QUIET_MS
+                    }
+                    AgentTransition::NeedsInput => 0,
+                    AgentTransition::TurnFinished | AgentTransition::Errored => AGENT_DONE_QUIET_MS,
+                };
+                let announcement = Announcement {
+                    binding: pane.binding.clone(),
+                    transition,
+                    update: upd,
+                    due: Instant::now() + Duration::from_millis(quiet_ms as u64),
+                };
+                if quiet_ms == 0 {
+                    self.pending.remove(&pane_key);
+                    self.announce(&pane_key, &announcement, sidebar_model, tab_groups, cx);
+                } else {
+                    self.pending.insert(pane_key.clone(), announcement);
+                }
             }
         }
 
@@ -278,24 +277,27 @@ impl AgentStatusHub {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn handle_transition(
+    fn announce(
         &mut self,
-        transition: AgentTransition,
-        ws_id: &SharedString,
-        tab_id: TabId,
         pane_key: &str,
-        upd: &TerminalStatusUpdate,
+        announcement: &Announcement,
         sidebar_model: &Entity<SidebarModel>,
         tab_groups: &Entity<TabGroupTreeView>,
         cx: &mut App,
     ) {
+        let Announcement {
+            binding,
+            transition,
+            update: upd,
+            ..
+        } = announcement;
         let reason = match transition {
             AgentTransition::TurnFinished => AgentAttentionUnreadReason::Done,
             AgentTransition::Errored => AgentAttentionUnreadReason::Error,
             AgentTransition::NeedsInput => AgentAttentionUnreadReason::NeedsInput,
             AgentTransition::PromptSubmitted => return,
         };
+        let (ws_id, tab_id) = (&binding.workspace_id, binding.tab_id);
         let window_focused = self.effective_window_focused();
         let workspace_is_active =
             sidebar_model.read(cx).active_workspace_id.as_ref() == Some(ws_id);
@@ -306,8 +308,6 @@ impl AgentStatusHub {
                 .groups
                 .values()
                 .any(|g| g.active_tab_id == Some(tab_id));
-        let surface_is_viewed = window_focused && tab_is_on_screen;
-
         let req = AgentAttentionRequest {
             subject: orca_agents::status::TerminalAttentionSubject {
                 workspace_id: ws_id.to_string(),
@@ -320,7 +320,7 @@ impl AgentStatusHub {
             workspace_muted: self.ledger.is_workspace_muted(ws_id.as_ref()),
             has_live_session: true,
             workspace_is_active,
-            surface_is_viewed,
+            surface_is_viewed: window_focused && tab_is_on_screen,
         };
         let decision = resolve_agent_attention(&req);
         if !matches!(decision, AgentAttentionDecision::Admitted { .. }) {
@@ -350,10 +350,11 @@ impl AgentStatusHub {
             source: NotificationSource::AgentTaskComplete,
             target: target.clone(),
             host: None,
-            attention_key: Some(format!("{pane_key}:{}", upd.state_started_at_ms)),
+            // No terminal-supplied data, so output cannot defeat the cooldown.
+            attention_key: Some(format!("{pane_key}:{reason:?}")),
             notification_source_id: None,
             is_active_workspace: workspace_is_active,
-            agent_state: Some(map_notify_state(upd.state, transition)),
+            agent_state: Some(map_notify_state(upd.state, *transition)),
             outcome: map_notify_outcome(upd.outcome),
             repo_label,
             worktree_label,
@@ -398,12 +399,7 @@ impl AgentStatusHub {
             .values()
             .filter_map(|g| g.active_tab_id)
             .collect();
-        let on_screen_keys: Vec<String> = self
-            .terminals
-            .iter()
-            .filter(|(_, t)| t.workspace_id == ws_id && active_tabs.contains(&t.tab_id))
-            .map(|(k, _)| k.clone())
-            .collect();
+        let on_screen_keys = self.ledger.unread_on_tabs(ws_id.as_ref(), &active_tabs);
         let changed_ws = self.ledger.scan_on_screen(true, &on_screen_keys);
         if changed_ws.is_empty() {
             return;
@@ -411,42 +407,6 @@ impl AgentStatusHub {
         let dirty_ws: HashSet<SharedString> =
             changed_ws.into_iter().map(SharedString::from).collect();
         let dirty_tabs = HashSet::new();
-        self.apply_dirty_views(
-            &dirty_ws,
-            &dirty_tabs,
-            sidebar_model,
-            tab_groups,
-            status_bar,
-            cx,
-        );
-    }
-
-    pub fn clear_tab(
-        &mut self,
-        workspace_id: &SharedString,
-        tab_id: TabId,
-        sidebar_model: &Entity<SidebarModel>,
-        tab_groups: &Entity<TabGroupTreeView>,
-        status_bar: &Entity<StatusBarView>,
-        cx: &mut App,
-    ) {
-        let keys: Vec<String> = self
-            .terminals
-            .iter()
-            .filter(|(_, t)| t.workspace_id == *workspace_id && t.tab_id == tab_id)
-            .map(|(k, _)| k.clone())
-            .collect();
-        if keys.is_empty() {
-            return;
-        }
-        for key in keys {
-            self.terminals.remove(&key);
-            self.ledger.clear_pane(&key);
-        }
-        let mut dirty_ws = HashSet::new();
-        dirty_ws.insert(workspace_id.clone());
-        let mut dirty_tabs = HashSet::new();
-        dirty_tabs.insert((workspace_id.clone(), tab_id));
         self.apply_dirty_views(
             &dirty_ws,
             &dirty_tabs,
@@ -465,15 +425,12 @@ impl AgentStatusHub {
         status_bar: &Entity<StatusBarView>,
         cx: &mut App,
     ) {
-        let keys: Vec<String> = self
-            .terminals
-            .iter()
-            .filter(|(_, t)| t.workspace_id.as_ref() == workspace_id)
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in keys {
-            self.terminals.remove(&key);
-        }
+        self.terminals
+            .retain(|_, t| t.workspace_id.as_ref() != workspace_id);
+        self.pending
+            .retain(|_, a| a.binding.workspace_id.as_ref() != workspace_id);
+        self.written_unread
+            .retain(|ws, _| ws.as_ref() != workspace_id);
         self.ledger.clear_workspace(workspace_id);
         let running = sidebar_model.read(cx).running_agent_count();
         status_bar.update(cx, |sb, cx| {
@@ -485,34 +442,46 @@ impl AgentStatusHub {
         let _ = tab_groups;
     }
 
-    pub fn expire_stale(
+    pub fn on_timer(
         &mut self,
-        now_ms: i64,
         sidebar_model: &Entity<SidebarModel>,
         tab_groups: &Entity<TabGroupTreeView>,
         status_bar: &Entity<StatusBarView>,
         cx: &mut App,
     ) {
-        let expired: Vec<(String, SharedString, TabId)> = self
-            .terminals
-            .iter()
-            .filter_map(|(k, t)| {
-                let deadline = t.deadline_ms?;
-                (now_ms >= deadline).then(|| (k.clone(), t.workspace_id.clone(), t.tab_id))
-            })
-            .collect();
-        if expired.is_empty() {
-            return;
-        }
         let mut dirty_ws = HashSet::new();
         let mut dirty_tabs = HashSet::new();
-        for (key, ws_id, tab_id) in expired {
-            if let Some(t) = self.terminals.get_mut(&key) {
+        let now_ms = now_unix_ms();
+        for t in self.terminals.values_mut() {
+            if t.deadline_ms.is_some_and(|d| now_ms >= d) {
                 t.display = TerminalDisplayStatus::Idle;
                 t.deadline_ms = None;
+                dirty_ws.insert(t.workspace_id.clone());
+                dirty_tabs.insert((t.workspace_id.clone(), t.tab_id));
             }
-            dirty_ws.insert(ws_id.clone());
-            dirty_tabs.insert((ws_id, tab_id));
+        }
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .pending
+            .iter()
+            .filter(|(_, a)| a.due <= now)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in due {
+            let Some(announcement) = self.pending.remove(&key) else {
+                continue;
+            };
+            // A sign-in block that cleared itself is not news.
+            if announcement.transition == AgentTransition::NeedsInput
+                && self
+                    .terminals
+                    .get(&key)
+                    .is_none_or(|t| t.display != TerminalDisplayStatus::NeedsAttention)
+            {
+                continue;
+            }
+            dirty_ws.insert(announcement.binding.workspace_id.clone());
+            self.announce(&key, &announcement, sidebar_model, tab_groups, cx);
         }
         self.apply_dirty_views(
             &dirty_ws,
@@ -525,7 +494,7 @@ impl AgentStatusHub {
     }
 
     fn apply_dirty_views(
-        &self,
+        &mut self,
         dirty_workspaces: &HashSet<SharedString>,
         dirty_tabs: &HashSet<(SharedString, TabId)>,
         sidebar_model: &Entity<SidebarModel>,
@@ -537,9 +506,20 @@ impl AgentStatusHub {
         for ws_id in dirty_workspaces {
             let agg = self.aggregate_workspace_status(ws_id.as_ref());
             let unread = self.ledger.workspace_unread_count(ws_id.as_ref());
+            let write_unread = self.written_unread.get(ws_id) != Some(&unread)
+                && (unread > 0 || self.written_unread.contains_key(ws_id));
+            if write_unread {
+                self.written_unread.insert(ws_id.clone(), unread);
+            }
             let (_, count_changed) = sidebar_model.update(cx, |model, cx| {
                 let res = model.set_agent_status_if_changed(ws_id.as_ref(), agg, cx);
-                model.set_unread_count_if_changed(ws_id.as_ref(), unread, cx);
+                if write_unread {
+                    model.set_unread_count_if_changed(ws_id.as_ref(), unread, cx);
+                }
+                if res.1 {
+                    // Tray and badge observe the model, not the rows.
+                    cx.notify();
+                }
                 res
             });
             if count_changed {
@@ -596,43 +576,27 @@ impl AgentStatusHub {
         })
     }
 
+    /// Time to the next freshness expiry or delayed notification; `None` arms no timer.
     #[must_use]
-    pub fn earliest_deadline_ms(&self) -> Option<i64> {
-        self.terminals.values().filter_map(|t| t.deadline_ms).min()
-    }
-
-    pub fn clear_freshness_timer(&mut self) {
-        self.freshness_timer = None;
-    }
-
-    /// Arms a single freshness timer ONLY when at least one terminal has a non-done deadline.
-    pub fn rearm_freshness_timer(&mut self, on_fire: impl FnOnce(Duration) -> Task<()>) {
-        self.freshness_timer = None;
-        let Some(deadline_ms) = self.earliest_deadline_ms() else {
-            return;
-        };
+    pub fn next_wake(&self) -> Option<Duration> {
         let now_ms = now_unix_ms();
-        let wait_ms = deadline_ms.saturating_sub(now_ms).max(1) as u64;
-        self.freshness_timer = Some(on_fire(Duration::from_millis(wait_ms)));
+        let fresh = self
+            .terminals
+            .values()
+            .filter_map(|t| t.deadline_ms)
+            .min()
+            .map(|d| Duration::from_millis(d.saturating_sub(now_ms).max(1) as u64));
+        let now = Instant::now();
+        let quiet = self
+            .pending
+            .values()
+            .map(|a| a.due.saturating_duration_since(now))
+            .min();
+        fresh.into_iter().chain(quiet).min()
     }
-}
 
-fn display_from_update(
-    upd: &TerminalStatusUpdate,
-    prev: Option<&TrackedTerminal>,
-) -> TerminalDisplayStatus {
-    match upd.state {
-        Some(AgentStatusState::Working) => TerminalDisplayStatus::Working,
-        Some(AgentStatusState::Waiting | AgentStatusState::Blocked) => {
-            TerminalDisplayStatus::NeedsAttention
-        }
-        Some(AgentStatusState::Done) => match upd.outcome {
-            Some(AgentTurnOutcome::Failure | AgentTurnOutcome::Interruption) => {
-                TerminalDisplayStatus::Failed
-            }
-            _ => TerminalDisplayStatus::Idle,
-        },
-        None => prev.map_or(TerminalDisplayStatus::Idle, |t| t.display),
+    pub fn set_timer(&mut self, timer: Option<Task<()>>) {
+        self.timer = timer;
     }
 }
 
@@ -694,4 +658,33 @@ pub fn spawn_status_drain(
             last_drain = Some(Instant::now());
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orca_agents::status::TerminalStatusMachine;
+    use orca_terminal::OscEvent;
+
+    #[test]
+    fn a_flooding_terminal_keeps_a_bounded_queue() {
+        let (hub, _wake) = AgentStatusHub::new();
+        let sink = hub.make_sink(TerminalBinding {
+            workspace_id: "ws".into(),
+            tab_id: 1,
+            pane_id: 1,
+        });
+        let mut machine = TerminalStatusMachine::new();
+        for i in 0..10_000 {
+            let state = if i % 2 == 0 { "working" } else { "done" };
+            let body = format!(r#"{{"state":"{state}"}}"#).into_bytes();
+            sink(machine.handle_osc_event(&OscEvent::AgentStatus(body), i));
+        }
+        let queued: usize = hub
+            .queue
+            .lock()
+            .map(|q| q.panes.values().map(|p| p.updates.len()).sum())
+            .unwrap_or(0);
+        assert_eq!(queued, MAX_QUEUED_PER_PANE);
+    }
 }

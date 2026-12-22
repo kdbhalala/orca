@@ -6114,6 +6114,7 @@ dependencies = [
  "orca-os",
  "orca-ssh",
  "orca-state",
+ "orca-terminal",
  "orca-terminal-view",
  "orca-theme",
  "orca-ui",
