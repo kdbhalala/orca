@@ -4,6 +4,7 @@ mod apply;
 pub mod model;
 mod page;
 pub mod schema;
+mod state;
 pub mod sync;
 
 pub use apply::Settings;

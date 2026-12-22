@@ -14,7 +14,8 @@ use serde_json::{Map, Value};
 
 use super::model::Values;
 use super::page::Page;
-use super::schema::{Kind, Row};
+use super::schema::{Kind, Row, find};
+use super::state::State;
 use super::sync::{Command, Event, start};
 use crate::WorkbenchShell;
 
@@ -25,12 +26,11 @@ const FLUSH_LIMIT: Duration = Duration::from_secs(2);
 pub struct Settings {
     /// What the app shows: stored values plus changes orcad has not confirmed yet.
     pub values: Values,
-    stored: Map<String, Value>,
+    state: State,
     writer: Option<tokio::sync::mpsc::UnboundedSender<Command>>,
     /// Why nothing can be saved.
     pub(super) unavailable: Option<SharedString>,
     pub(super) failure: Option<SharedString>,
-    pending: Vec<(String, Value)>,
     debounce: Option<Task<()>>,
     events: Option<Task<()>>,
     appearance: Option<gpui::Subscription>,
@@ -51,8 +51,8 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         self.settings.scheme_override = scheme_override;
-        self.settings.values = Values(stored.clone());
-        self.settings.stored = stored;
+        self.settings.state = State::new(stored);
+        self.settings.values = self.settings.state.values();
         match unreadable {
             // Writing over a database this build cannot read would lose it.
             Some(reason) => self.settings.unavailable = Some(reason.into()),
@@ -80,23 +80,31 @@ impl WorkbenchShell {
 
     fn settings_event(&mut self, event: Event, cx: &mut Context<Self>) {
         match event {
-            Event::Loaded(stored) => self.settings.stored = stored,
+            Event::Loaded(stored) => self.settings.state.loaded(stored),
+            Event::Saved(stored) => self.settings.state.saved(stored),
             Event::Failed(message) => {
+                self.settings.state.failed();
                 self.settings.failure = Some(format!("Couldn’t save: {message}").into());
             }
             Event::Unavailable(reason) => {
                 self.settings.unavailable = Some(reason.into());
                 self.settings.writer = None;
-                self.settings.pending.clear();
+                self.settings.state.abandon();
             }
         }
-        let mut values = Values(self.settings.stored.clone());
-        super::model::apply(&mut values.0, &self.settings.pending);
+        let values = self.settings.state.values();
         if values != self.settings.values {
             self.settings.values = values;
             self.apply_settings(cx.window_appearance(), cx);
         }
         cx.notify();
+    }
+
+    pub fn set_theme(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = find("theme") {
+            let theme = if dark { "dark" } else { "light" };
+            self.change_setting(row, &Value::from(theme), window, cx);
+        }
     }
 
     pub(super) fn change_setting(
@@ -117,10 +125,7 @@ impl WorkbenchShell {
             self.settings.scheme_override = None;
         }
         self.settings.failure = None;
-        for (key, value) in writes {
-            self.settings.pending.retain(|(k, _)| *k != key);
-            self.settings.pending.push((key, value));
-        }
+        self.settings.state.edit(writes);
         if matches!(row.kind, Kind::Number { .. }) {
             self.settings.debounce = Some(cx.spawn(async move |shell, cx| {
                 cx.background_executor().timer(DEBOUNCE).await;
@@ -134,11 +139,9 @@ impl WorkbenchShell {
     }
 
     pub(super) fn send_settings(&mut self) {
-        let writes = std::mem::take(&mut self.settings.pending);
         if let Some(writer) = &self.settings.writer
-            && !writes.is_empty()
+            && let Some(writes) = self.settings.state.send()
         {
-            super::model::apply(&mut self.settings.stored, &writes);
             let _ = writer.send(Command::Set(writes));
         }
     }

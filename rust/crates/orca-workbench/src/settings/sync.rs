@@ -20,6 +20,8 @@ pub enum Command {
 
 pub enum Event {
     Loaded(Map<String, Value>),
+    /// The answer to one `Set`: exactly one of `Saved` or `Failed`, in order.
+    Saved(Map<String, Value>),
     Failed(String),
     /// Nothing can be saved any more.
     Unavailable(String),
@@ -92,24 +94,29 @@ async fn run(
     };
     tokio::spawn(watch(client.clone(), own, events.clone()));
     while let Some(command) = inbox.recv().await {
-        let result = match command {
-            Command::Set(writes) => save(&client, writes).await,
-            Command::Reload => get(&client).await,
+        let event = match command {
+            Command::Set(writes) => match save(&client, writes).await {
+                Ok(stored) => Event::Saved(stored),
+                Err(message) => {
+                    let _ = events.unbounded_send(Event::Failed(message));
+                    // The write may have landed before the reply was lost.
+                    match get(&client).await {
+                        Ok(stored) => Event::Loaded(stored),
+                        Err(_) => continue,
+                    }
+                }
+            },
+            Command::Reload => match get(&client).await {
+                Ok(stored) => Event::Loaded(stored),
+                // The last confirmed values stay; a dead orcad ends the watch too.
+                Err(_) => continue,
+            },
             Command::Flush(done) => {
                 let _ = done.send(());
                 continue;
             }
         };
-        match result {
-            // A queued write would make this answer stale.
-            Ok(settings) if inbox.is_empty() => {
-                let _ = events.unbounded_send(Event::Loaded(settings));
-            }
-            Ok(_) => {}
-            Err(message) => {
-                let _ = events.unbounded_send(Event::Failed(message));
-            }
-        }
+        let _ = events.unbounded_send(event);
     }
 }
 
