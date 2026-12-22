@@ -263,7 +263,8 @@ impl Editor {
             self.parsed = None;
             return;
         }
-        if self.parsed == Some(rev) {
+        // Restarting a first parse on every key would pile up full parses.
+        if self.parsed == Some(rev) || (self.syntax.is_none() && self.parse_task.is_some()) {
             return;
         }
         let rope = b.text().clone();
@@ -286,7 +287,16 @@ impl Editor {
                 if syntax.is_some() {
                     this.syntax = syntax;
                 }
-                cx.notify()
+                this.parse_task = None;
+                cx.notify();
+                // Catch up with what was typed during a first parse.
+                if this
+                    .buffer
+                    .as_ref()
+                    .is_some_and(|b| b.state.revision != rev)
+                {
+                    this.changed(cx);
+                }
             });
         }));
     }
