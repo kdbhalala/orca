@@ -118,10 +118,15 @@ impl TerminalSession {
         Self::spawn_in_process(opts, scrollback)
     }
     fn spawn_in_process(opts: PtyOptions, scrollback: usize) -> Result<Self, TerminalSessionError> {
+        let mut session = Self::headless(opts.cols as usize, opts.rows as usize, scrollback);
+        session.start_pty(&opts)?;
+        Ok(session)
+    }
+    /// Runs `opts` in this process, feeding this session's grid.
+    pub(super) fn start_pty(&mut self, opts: &PtyOptions) -> Result<(), TerminalSessionError> {
         let handle = shared_runtime()?;
         let _guard = handle.enter();
-
-        let mut session = Self::headless(opts.cols as usize, opts.rows as usize, scrollback);
+        let session = self;
         let (write_tx, mut write_rx) = tokio_mpsc::unbounded_channel::<Vec<u8>>();
         let (resize_tx, mut resize_rx) = tokio_mpsc::unbounded_channel::<(u16, u16)>();
         session.write_tx = Some(write_tx.clone());
@@ -148,7 +153,7 @@ impl TerminalSession {
         let mut img_cmds = Vec::new();
 
         let pty = orca_pty::spawn_with_sink(
-            &opts,
+            opts,
             move |chunk| {
                 // Scan OSC and inline image metadata outside the Term lock so UI paints never wait.
                 local_osc.scan(chunk, &mut events);
@@ -226,6 +231,6 @@ impl TerminalSession {
             }
         });
 
-        Ok(session)
+        Ok(())
     }
 }

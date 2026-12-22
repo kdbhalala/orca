@@ -616,7 +616,7 @@ impl TerminalSession {
     pub fn pid(&self) -> Option<u32> {
         self.desktop
             .as_ref()
-            .and_then(|d| d.pid)
+            .and_then(Desktop::pid)
             .or_else(|| self.pty.as_ref().and_then(|p| p.pid()))
     }
 
