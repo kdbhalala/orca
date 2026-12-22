@@ -10,4 +10,5 @@ pub mod power;
 pub mod process;
 pub mod protocol;
 pub mod secrets;
+pub mod startup;
 pub mod tray;

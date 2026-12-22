@@ -406,6 +406,7 @@ fn run_headless(cfg: LaunchConfig) -> anyhow::Result<()> {
 }
 
 fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
+    orca_os::startup::check_os(true).map_err(anyhow::Error::msg)?;
     let (forwarded, launches) = mpsc::channel(16);
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(primary) = claim_instance(forwarded.clone(), &args)? else {
@@ -414,10 +415,9 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
     // Windows and Linux deliver a cold-start link as an argument.
     let _ = forwarded.try_send(args);
     let background = orca_ui::background_launch_enabled();
-    if (!background || std::env::var_os("ORCA_WORKBENCH_DATA_DIR").is_some())
-        && !cfg.primitives
-        && let Ok(root) = orca_workbench::catalog::catalog_root()
-    {
+    if (!background || std::env::var_os("ORCA_WORKBENCH_DATA_DIR").is_some()) && !cfg.primitives {
+        let root = orca_workbench::catalog::catalog_root().map_err(anyhow::Error::msg)?;
+        orca_os::startup::writable(&root).map_err(anyhow::Error::msg)?;
         TerminalSession::configure_daemon(root);
     }
     let startup = (!cfg.primitives && (!background || cfg!(target_os = "macos")))
