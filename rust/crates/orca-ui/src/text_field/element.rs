@@ -25,7 +25,7 @@ struct Row {
 }
 
 #[derive(Clone)]
-pub(crate) struct FieldLayout {
+pub struct FieldLayout {
     pub viewport: Bounds<Pixels>,
     pub origin: Point<Pixels>,
     pub line_height: Pixels,
@@ -37,6 +37,7 @@ pub(crate) struct FieldLayout {
 
 impl FieldLayout {
     /// Maps a screen point to a byte offset in `display_text()`.
+    #[must_use]
     pub fn byte_index_for_point(&self, pos: Point<Pixels>) -> usize {
         let local_x = pos.x - self.origin.x;
         let local_y = (pos.y - self.origin.y).max(px(0.0));
@@ -105,6 +106,7 @@ impl FieldLayout {
     }
 
     /// Returns the first and last caret byte of the visual row containing `byte_idx`.
+    #[must_use]
     pub fn visual_row_bounds_for_byte(&self, byte_idx: usize) -> Option<(usize, usize)> {
         let rows = self.rows();
         let row = rows.get(self.row_of(&rows, byte_idx))?;
@@ -113,6 +115,7 @@ impl FieldLayout {
     }
 
     /// Moves one visual wrapped row up or down while keeping `preferred_x`.
+    #[must_use]
     pub fn visual_move_vertical(
         &self,
         byte_idx: usize,
@@ -140,6 +143,7 @@ impl FieldLayout {
     }
 
     /// Computes screen bounds for a byte range in `display_text()` (for IME candidate window).
+    #[must_use]
     pub fn bounds_for_bytes(&self, range: Range<usize>) -> Bounds<Pixels> {
         let caret_pos = self.point_for_byte(range.start);
         let end_pos = self.point_for_byte(range.end);
@@ -151,7 +155,9 @@ impl FieldLayout {
         Bounds::new(caret_pos, size(width, self.line_height))
     }
 
-    fn point_for_byte(&self, byte_idx: usize) -> Point<Pixels> {
+    /// Top left corner of the caret before `byte_idx`.
+    #[must_use]
+    pub fn point_for_byte(&self, byte_idx: usize) -> Point<Pixels> {
         let Some(lines) = &self.wrapped else {
             return self.origin;
         };
@@ -273,7 +279,7 @@ impl Element for TextFieldElement {
 
         for part in self.text.split('\n') {
             let len = part.len();
-            let runs = build_runs(
+            let runs = text_runs(
                 len,
                 byte_offset,
                 &self.font,
@@ -354,7 +360,7 @@ impl Element for TextFieldElement {
 
         let mut selection_rects = Vec::new();
         if !self.placeholder && !self.selection.is_empty() {
-            selection_rects = compute_selection_rects(&layout, &self.selection);
+            selection_rects = layout.selection_rects(&self.selection, px(4.0));
         }
 
         let caret_rect = if self.focused && !self.disabled && self.selection.is_empty() {
@@ -469,7 +475,9 @@ impl Element for TextFieldElement {
     }
 }
 
-fn build_runs(
+/// Runs for one line starting at `line_start`, underlining the IME `marked` bytes.
+#[must_use]
+pub fn text_runs(
     line_len: usize,
     line_start: usize,
     font: &Font,
@@ -511,7 +519,23 @@ fn build_runs(
     runs
 }
 
-fn compute_selection_rects(layout: &FieldLayout, selection: &Range<usize>) -> Vec<Bounds<Pixels>> {
+impl FieldLayout {
+    /// One rectangle per visual row of `selection`; a covered newline adds `newline` width.
+    #[must_use]
+    pub fn selection_rects(
+        &self,
+        selection: &Range<usize>,
+        newline: Pixels,
+    ) -> Vec<Bounds<Pixels>> {
+        compute_selection_rects(self, selection, newline)
+    }
+}
+
+fn compute_selection_rects(
+    layout: &FieldLayout,
+    selection: &Range<usize>,
+    newline: Pixels,
+) -> Vec<Bounds<Pixels>> {
     let mut rects = Vec::new();
     let Some(lines) = &layout.wrapped else {
         return rects;
@@ -533,7 +557,7 @@ fn compute_selection_rects(layout: &FieldLayout, selection: &Range<usize>) -> Ve
                 .unwrap_or(p1);
             if (p1.y - p2.y).abs() < px(1.0) {
                 let trailing = if selection.end > end {
-                    px(4.0)
+                    newline
                 } else {
                     px(0.0)
                 };
@@ -558,7 +582,15 @@ fn compute_selection_rects(layout: &FieldLayout, selection: &Range<usize>) -> Ve
                 }
                 rects.push(Bounds::new(
                     point(layout.origin.x, layout.origin.y + y + p2.y),
-                    size(p2.x.max(px(0.0)), layout.line_height),
+                    size(
+                        p2.x.max(px(0.0))
+                            + if selection.end > end {
+                                newline
+                            } else {
+                                px(0.0)
+                            },
+                        layout.line_height,
+                    ),
                 ));
             }
         }

@@ -2,17 +2,30 @@
 //! Reused by both `TextField` (`orca-ui`) and `Editor` (`orca-editor`).
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
+
+mod lines;
+pub use lines::Indent;
 
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const MAX_SINGLE_LINE_PASTE_BYTES: usize = 64 * 1024;
 pub const MAX_MULTILINE_PASTE_BYTES: usize = 1024 * 1024;
+/// Typing pause that starts a new undo group.
+pub const UNDO_GROUP_PAUSE: Duration = Duration::from_millis(800);
+/// Every line break `ropey` splits on.
+const LINE_BREAKS: [char; 7] = [
+    '\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
+];
 
 #[derive(Clone)]
 pub struct BufferState {
     pub text: Rope,
+    /// Sorted and disjoint.
     pub selections: Vec<Range<usize>>,
+    /// Which selections have the caret at their start; missing entries mean the end.
+    reversed: Vec<bool>,
     pub revision: u64,
 }
 
@@ -22,6 +35,9 @@ pub struct Buffer {
     redo: Vec<BufferState>,
     next: u64,
     grouping: bool,
+    last_typed: Option<Instant>,
+    /// State before the current IME composition.
+    preedit: Option<BufferState>,
     bom: bool,
     newline: &'static str,
     pub saved: BufferState,
@@ -47,6 +63,7 @@ impl Buffer {
         let state = BufferState {
             text: Rope::from_str(initial),
             selections: std::iter::once(0..0).collect(),
+            reversed: Vec::new(),
             revision: 0,
         };
         Self {
@@ -56,6 +73,8 @@ impl Buffer {
             redo: Vec::new(),
             next: 0,
             grouping: false,
+            last_typed: None,
+            preedit: None,
             bom: false,
             newline,
         }
@@ -98,6 +117,7 @@ impl Buffer {
         self.undo.clear();
         self.redo.clear();
         self.grouping = false;
+        self.preedit = None;
     }
 
     /// Replaces the text and resets undo history (for syncing external values).
@@ -106,13 +126,12 @@ impl Buffer {
         self.state = BufferState {
             text: Rope::from_str(text),
             selections: std::iter::once(len..len).collect(),
+            reversed: Vec::new(),
             revision: self.next.wrapping_add(1),
         };
         self.next = self.state.revision;
         self.saved = self.state.clone();
-        self.undo.clear();
-        self.redo.clear();
-        self.grouping = false;
+        self.clear_history();
     }
 
     /// Drops text and undo/redo history.
@@ -120,77 +139,200 @@ impl Buffer {
         self.state = BufferState {
             text: Rope::new(),
             selections: std::iter::once(0..0).collect(),
+            reversed: Vec::new(),
             revision: 0,
         };
         self.saved = self.state.clone();
-        self.undo.clear();
-        self.redo.clear();
-        self.grouping = false;
+        self.clear_history();
     }
 
     pub fn select_one(&mut self, range: Range<usize>) {
         self.select(std::iter::once(range).collect());
     }
 
-    pub fn select(&mut self, mut ranges: Vec<Range<usize>>) {
-        ranges.sort_by_key(|r| r.start);
-        let mut out: Vec<Range<usize>> = Vec::new();
-        for r in ranges {
-            if r.start > r.end || r.end > self.text().len_chars() {
-                return;
-            }
-            if let Some(last) = out.last_mut()
+    pub fn select(&mut self, ranges: Vec<Range<usize>>) {
+        if ranges.iter().all(|r| r.start <= r.end) {
+            self.select_cursors(ranges.into_iter().map(|r| (r.start, r.end)).collect());
+        }
+    }
+
+    /// Selects `(anchor, caret)` pairs, merging overlaps. Out-of-range input is ignored.
+    pub fn select_cursors(&mut self, cursors: Vec<(usize, usize)>) {
+        let before = self.state.selections.clone();
+        self.place(cursors);
+        if self.state.selections != before {
+            self.grouping = false;
+        }
+    }
+
+    /// Moves the carets an edit left behind, without ending its undo group.
+    fn place(&mut self, mut cursors: Vec<(usize, usize)>) {
+        let len = self.text().len_chars();
+        if cursors.is_empty() || cursors.iter().any(|&(a, h)| a.max(h) > len) {
+            return;
+        }
+        cursors.sort_by_key(|&(a, h)| (a.min(h), a.max(h)));
+        let mut selections: Vec<Range<usize>> = Vec::new();
+        let mut reversed = Vec::new();
+        for (anchor, head) in cursors {
+            let r = anchor.min(head)..anchor.max(head);
+            if let Some(last) = selections.last_mut()
                 && (r.start < last.end || r.start == last.start)
             {
                 last.end = last.end.max(r.end);
             } else {
-                out.push(r);
+                reversed.push(head < anchor);
+                selections.push(r);
             }
         }
-        if !out.is_empty() && out != self.state.selections {
-            self.grouping = false;
-            self.state.selections = out;
-        }
+        self.state.selections = selections;
+        self.state.reversed = reversed;
     }
 
-    pub fn insert(&mut self, s: &str, group: bool) {
-        if s.is_empty() && self.state.selections.iter().all(Range::is_empty) {
+    /// `(anchor, caret)` for every selection.
+    #[must_use]
+    pub fn cursors(&self) -> Vec<(usize, usize)> {
+        let back = &self.state.reversed;
+        self.state
+            .selections
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                if back.get(i) == Some(&true) {
+                    (r.end, r.start)
+                } else {
+                    (r.start, r.end)
+                }
+            })
+            .collect()
+    }
+
+    /// Replaces sorted, disjoint ranges as one edit and carries the carets along.
+    /// `group` joins it to the previous grouped edit's undo step.
+    pub fn apply(&mut self, edits: &[(Range<usize>, String)], group: bool) {
+        if edits.iter().all(|(r, s)| r.is_empty() && s.is_empty()) {
             return;
         }
-        let s = s.replace("\r\n", "\n").replace('\n', self.newline);
         if !group || !self.grouping {
             self.undo.push(self.state.clone());
         }
         self.grouping = group;
         self.redo.clear();
+        let cursors = self
+            .cursors()
+            .into_iter()
+            .map(|(a, h)| (mapped(edits, a), mapped(edits, h)))
+            .collect();
+        self.splice(edits);
+        self.place(cursors);
+    }
+
+    fn splice(&mut self, edits: &[(Range<usize>, String)]) {
+        for (r, s) in edits.iter().rev() {
+            self.state.text.remove(r.clone());
+            self.state.text.insert(r.start, s);
+        }
         self.next += 1;
         self.state.revision = self.next;
-        let mut offset = 0isize;
-        for r in &mut self.state.selections {
-            let start = r.start.saturating_add_signed(offset);
-            self.state.text.remove(start..start + r.len());
-            self.state.text.insert(start, &s);
-            let end = start + s.chars().count();
-            offset = end as isize - r.end as isize;
-            *r = end..end;
+    }
+
+    /// Puts `texts[i % len]` over the i-th selection, leaving a caret after each.
+    fn replacements(&self, texts: &[&str]) -> Vec<(Range<usize>, String)> {
+        self.state
+            .selections
+            .iter()
+            .zip(texts.iter().cycle())
+            .map(|(r, s)| {
+                let s = s.replace("\r\n", "\n").replace('\n', self.newline);
+                (r.clone(), s)
+            })
+            .collect()
+    }
+
+    fn collapse_to_end(&mut self) {
+        let ends = self.state.selections.iter().map(|r| (r.end, r.end));
+        self.place(ends.collect());
+    }
+
+    pub fn insert(&mut self, s: &str, group: bool) {
+        self.insert_each(&[s], group);
+    }
+
+    /// Like `insert`, with the i-th text going to the i-th selection (multi-caret paste).
+    pub fn insert_each(&mut self, texts: &[&str], group: bool) {
+        let edits = self.replacements(texts);
+        // Selecting the replaced text first leaves each caret after its insertion.
+        self.apply(&edits, group);
+        self.collapse_to_end();
+    }
+
+    /// Keyboard input: consecutive letters of a word share one undo step.
+    pub fn type_text(&mut self, s: &str) {
+        let breaks = s.chars().any(char::is_whitespace);
+        let single = s.chars().count() == 1;
+        let paused = self
+            .last_typed
+            .is_some_and(|t| t.elapsed() > UNDO_GROUP_PAUSE);
+        if paused || breaks || !single {
+            self.grouping = false;
+        }
+        self.insert(s, single && !breaks);
+        self.last_typed = Some(Instant::now());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn expire_typing_pause(&mut self) {
+        self.last_typed = Instant::now().checked_sub(UNDO_GROUP_PAUSE * 2);
+    }
+
+    #[must_use]
+    pub fn composing(&self) -> bool {
+        self.preedit.is_some()
+    }
+
+    /// Shows IME preedit text over every selection, without an undo step.
+    pub fn compose(&mut self, s: &str) {
+        match &self.preedit {
+            Some(before) => self.state = before.clone(),
+            None => self.preedit = Some(self.state.clone()),
+        }
+        let edits = self.replacements(&[s]);
+        let cursors = self
+            .state
+            .selections
+            .iter()
+            .map(|r| (mapped(&edits, r.end), mapped(&edits, r.end)))
+            .collect();
+        self.splice(&edits);
+        self.place(cursors);
+    }
+
+    /// Drops the preedit text.
+    pub fn cancel_compose(&mut self) {
+        if let Some(before) = self.preedit.take() {
+            self.state = before;
         }
     }
 
-    /// Inserts without recording undo history (for IME preedit updates or cleared state).
-    pub fn replace_no_undo(&mut self, range: Range<usize>, s: &str) {
-        let len = self.state.text.len_chars();
-        let start = range.start.min(len);
-        let end = range.end.min(len).max(start);
-        self.state.text.remove(start..end);
-        self.state.text.insert(start, s);
-        let next = start + s.chars().count();
-        self.state.selections = std::iter::once(next..next).collect();
-        self.next += 1;
-        self.state.revision = self.next;
+    /// Commits `s` in place of the preedit text as one undo step.
+    pub fn commit_compose(&mut self, s: &str) {
+        self.cancel_compose();
+        self.grouping = false;
+        self.insert(s, false);
+    }
+
+    /// Keeps the preedit text as typed.
+    pub fn end_compose(&mut self) {
+        if let Some(before) = self.preedit.take() {
+            self.undo.push(before);
+            self.redo.clear();
+            self.grouping = false;
+        }
     }
 
     pub fn undo(&mut self) -> bool {
         self.grouping = false;
+        self.preedit = None;
         if let Some(s) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.state, s));
             true
@@ -201,6 +343,7 @@ impl Buffer {
 
     pub fn redo(&mut self) -> bool {
         self.grouping = false;
+        self.preedit = None;
         if let Some(s) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.state, s));
             true
@@ -350,7 +493,7 @@ impl Buffer {
         let content_len = rope
             .line(line)
             .to_string()
-            .trim_end_matches(['\r', '\n'])
+            .trim_end_matches(LINE_BREAKS)
             .chars()
             .count();
         (start, start + content_len)
@@ -382,6 +525,22 @@ impl Buffer {
         self.grouping = false;
         self.state.clone()
     }
+}
+
+/// Where `pos` lands after `edits`; an insertion at `pos` pushes it forward.
+fn mapped(edits: &[(Range<usize>, String)], pos: usize) -> usize {
+    let mut delta = 0isize;
+    for (r, s) in edits {
+        let len = s.chars().count();
+        if r.end <= pos {
+            delta += len as isize - r.len() as isize;
+        } else if r.start < pos {
+            return (r.start + len.min(pos - r.start)).saturating_add_signed(delta);
+        } else {
+            break;
+        }
+    }
+    pos.saturating_add_signed(delta)
 }
 
 /// Sanitizes and byte-bounds inserted/pasted text on a grapheme boundary.

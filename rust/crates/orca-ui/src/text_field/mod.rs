@@ -5,11 +5,12 @@
 mod element;
 mod input;
 
+pub use element::{FieldLayout, text_runs};
+
 use std::cell::RefCell;
 use std::fmt;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -20,13 +21,13 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::buffer::{
-    Buffer, BufferState, MAX_MULTILINE_PASTE_BYTES, MAX_SINGLE_LINE_PASTE_BYTES, sanitize_input,
+    Buffer, MAX_MULTILINE_PASTE_BYTES, MAX_SINGLE_LINE_PASTE_BYTES, sanitize_input,
 };
 use crate::icons::{LucideIcon, icon};
 use crate::primitives::InputDensity;
 use crate::theme::OrcaTheme;
 
-use element::{FieldLayout, TextFieldElement};
+use element::TextFieldElement;
 
 /// Default visible row cap for multi-line fields before scrolling.
 pub const DEFAULT_MAX_LINES: usize = 6;
@@ -34,8 +35,6 @@ pub const DEFAULT_MAX_LINES: usize = 6;
 const LINE_HEIGHT_RATIO: f32 = 1.4;
 /// Bullet character rendered in password mode.
 const PASSWORD_DOT: char = '\u{2022}';
-/// Typing pause that starts a new undo group.
-pub(crate) const UNDO_GROUP_PAUSE: Duration = Duration::from_millis(800);
 
 /// Events emitted by [`TextField`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,8 +53,6 @@ pub struct TextField {
     anchor: Option<usize>,
     /// Active IME marked range in UTF-16 code units of `buffer`.
     marked: Option<Range<usize>>,
-    /// Pre-composition snapshot + original UTF-16 range so a whole IME composition undoes in one step.
-    preedit_before: Option<(BufferState, Range<usize>)>,
     placeholder: gpui::SharedString,
     focus_handle: FocusHandle,
     multiline: bool,
@@ -73,7 +70,6 @@ pub struct TextField {
     selecting: bool,
     preferred_x: Option<Pixels>,
     cached_wrapped_rows: Option<usize>,
-    last_edit_at: Option<Instant>,
     last_layout: Rc<RefCell<Option<FieldLayout>>>,
 }
 
@@ -100,7 +96,6 @@ impl Drop for TextField {
     fn drop(&mut self) {
         if self.password {
             self.buffer.clear();
-            self.preedit_before = None;
             self.marked = None;
         }
     }
@@ -119,7 +114,6 @@ impl TextField {
             buffer: Buffer::new(""),
             anchor: None,
             marked: None,
-            preedit_before: None,
             placeholder: placeholder.into(),
             focus_handle: cx.focus_handle(),
             multiline: false,
@@ -137,7 +131,6 @@ impl TextField {
             selecting: false,
             preferred_x: None,
             cached_wrapped_rows: None,
-            last_edit_at: None,
             last_layout: Rc::new(RefCell::new(None)),
         }
     }
@@ -224,7 +217,6 @@ impl TextField {
         if self.password != password {
             if self.password {
                 self.buffer.clear();
-                self.preedit_before = None;
                 self.marked = None;
             }
             self.password = password;
@@ -281,9 +273,7 @@ impl TextField {
         self.buffer.reset_text(&cleaned);
         self.anchor = None;
         self.marked = None;
-        self.preedit_before = None;
         self.preferred_x = None;
-        self.last_edit_at = None;
         self.cached_wrapped_rows = None;
         self.scroll_to_caret = true;
         cx.notify();
@@ -297,9 +287,7 @@ impl TextField {
         }
         self.anchor = None;
         self.marked = None;
-        self.preedit_before = None;
         self.preferred_x = None;
-        self.last_edit_at = None;
         self.cached_wrapped_rows = None;
         self.scroll_x = px(0.0);
         self.scroll_y = px(0.0);
@@ -345,7 +333,7 @@ impl TextField {
         }
         let cleaned = self.clean(text);
         if self.marked.take().is_some() {
-            self.preedit_before = None;
+            self.buffer.end_compose();
         }
         if cleaned.is_empty() && self.buffer.state.selections[0].is_empty() {
             return;
@@ -374,7 +362,6 @@ impl TextField {
         if self.buffer.undo() {
             self.anchor = None;
             self.marked = None;
-            self.preedit_before = None;
             self.scroll_to_caret = true;
             cx.emit(TextFieldEvent::Changed(self.value()));
             cx.notify();
@@ -388,7 +375,6 @@ impl TextField {
         if self.buffer.redo() {
             self.anchor = None;
             self.marked = None;
-            self.preedit_before = None;
             self.scroll_to_caret = true;
             cx.emit(TextFieldEvent::Changed(self.value()));
             cx.notify();
