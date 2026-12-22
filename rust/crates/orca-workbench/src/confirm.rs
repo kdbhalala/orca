@@ -4,6 +4,7 @@ use gpui::{
     AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
+use orca_git::review::{MergeMethod, Review};
 use orca_ui::OrcaTheme;
 use orca_ui::primitives::{Button, ButtonVariant, Dialog as Surface};
 
@@ -21,6 +22,7 @@ fn clear_confirm_probes() {
 
 pub enum ConfirmDialog {
     CloseTab(PendingCloseTab),
+    MergeReview(Box<Review>, MergeMethod),
     RemoveWorkspace {
         record: WorkspaceRecord,
         check: Option<WorktreeRemovalCheck>,
@@ -56,6 +58,13 @@ pub fn removal_allowed(
 impl WorkbenchShell {
     pub fn prompt_close_tab(&mut self, pending: PendingCloseTab, cx: &mut Context<Self>) {
         self.confirm = Some(ConfirmDialog::CloseTab(pending));
+        cx.notify();
+    }
+
+    pub fn prompt_merge(&mut self, review: Review, method: MergeMethod, cx: &mut Context<Self>) {
+        #[cfg(feature = "gate")]
+        clear_confirm_probes();
+        self.confirm = Some(ConfirmDialog::MergeReview(Box::new(review), method));
         cx.notify();
     }
 
@@ -215,6 +224,38 @@ impl WorkbenchShell {
         };
 
         let (title, body, primary_btn) = match dialog {
+            ConfirmDialog::MergeReview(review, method) => {
+                let title = format!("{} #{}?", method.label(), review.number);
+                let body = div()
+                    .text_size(px(t.styleguide.subtext_font_px))
+                    .text_color(t.muted_foreground())
+                    .child(format!(
+                        "\"{}\" will be merged into {}. This cannot be undone.",
+                        review.title, review.base
+                    ))
+                    .into_any_element();
+                let (review, method) = (review.clone(), *method);
+                let el = div()
+                    .id("confirm-accept")
+                    .relative()
+                    .child(
+                        Button::new("confirm-accept-btn", "Merge")
+                            .variant(ButtonVariant::Destructive)
+                            .build(t),
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        #[cfg(feature = "gate")]
+                        clear_confirm_probes();
+                        s.confirm = None;
+                        s.checks.update(cx, |panel, cx| {
+                            panel.merge((*review).clone(), method, cx);
+                        });
+                        cx.notify();
+                    }));
+                #[cfg(feature = "gate")]
+                let el = el.child(crate::gate_bounds::probe("confirm-accept"));
+                (title, body, Some(el))
+            }
             ConfirmDialog::CloseTab(pending) => {
                 let title = if let Some(agent) = &pending.agent_name {
                     format!("Stop {agent}?")

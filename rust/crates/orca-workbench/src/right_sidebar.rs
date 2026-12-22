@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle,
-    Window, div, px, uniform_list,
+    AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 #[path = "control.rs"]
 mod control;
@@ -20,6 +20,7 @@ use orca_ui::primitives::{
 };
 use orca_ui::{LucideIcon, OrcaTheme, icon};
 
+use crate::checks::ChecksPanel;
 use crate::right_sidebar_state::{
     ExplorerModel, PortsModel, RightSidebarTab, SearchModel, SourceControlModel,
     status_badge_letter,
@@ -58,6 +59,7 @@ pub struct RightSidebarView {
     pub(crate) on_review: Option<OnReview>,
     on_open_file: Option<OnOpenFile>,
     on_sc_action: Option<OnSourceControlAction>,
+    pub(crate) checks: Option<Entity<ChecksPanel>>,
 }
 
 impl RightSidebarView {
@@ -78,6 +80,7 @@ impl RightSidebarView {
             on_review: None,
             on_open_file: None,
             on_sc_action: None,
+            checks: None,
         }
     }
 
@@ -118,6 +121,10 @@ impl RightSidebarView {
             if tab == RightSidebarTab::Ports {
                 self.run(ScAction::Ports, cx);
             }
+        }
+        if let Some(checks) = &self.checks {
+            let open = self.active_tab == RightSidebarTab::Checks;
+            checks.update(cx, |panel, cx| panel.set_tab_open(open, cx));
         }
         cx.notify();
     }
@@ -180,8 +187,8 @@ impl RightSidebarView {
                 .flex()
                 .h(px(theme.spacing().pill_height))
                 .items_center()
-                .gap(px(5.0))
-                .px(px(8.0))
+                .gap(px(4.0))
+                .px(px(6.0))
                 .rounded(px(theme.radii().md))
                 .bg(bg)
                 .text_size(px(theme.fonts().xs2.px))
@@ -196,7 +203,8 @@ impl RightSidebarView {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_tab(tab, cx);
                 }))
-                .child(icon(tab_icon(tab), px(13.0), fg))
+                // Five labels do not fit beside five icons, so only the active tab has one.
+                .children(active.then(|| icon(tab_icon(tab), px(13.0), fg)))
                 .child(tab.label());
             #[cfg(feature = "gate")]
             let btn = btn.child(crate::gate_bounds::probe(format!(
@@ -684,6 +692,10 @@ impl Render for RightSidebarView {
             RightSidebarTab::SourceControl => self.render_source_control(&theme, cx),
             RightSidebarTab::Search => self.render_search(&theme, cx),
             RightSidebarTab::Ports => self.render_ports(&theme),
+            RightSidebarTab::Checks => match &self.checks {
+                Some(checks) => checks.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
         };
 
         div()
@@ -729,5 +741,6 @@ const fn tab_icon(tab: RightSidebarTab) -> LucideIcon {
         RightSidebarTab::SourceControl => LucideIcon::GitBranch,
         RightSidebarTab::Search => LucideIcon::Search,
         RightSidebarTab::Ports => LucideIcon::Server,
+        RightSidebarTab::Checks => LucideIcon::ListTodo,
     }
 }

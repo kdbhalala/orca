@@ -1,0 +1,143 @@
+//! See a review with its failed check first, rerun it, then merge through the confirm dialog.
+//! `gh` is the fake script `bench/journeys.py` puts on PATH; nothing real is called.
+
+use std::path::PathBuf;
+
+use super::{Gate, WAIT_TIMEOUT, git_output, repo_env, settings};
+use gpui::AsyncApp;
+
+pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let state = PathBuf::from(
+        std::env::var_os("GATE_GH_STATE")
+            .ok_or_else(|| anyhow::anyhow!("Missing GATE_GH_STATE"))?,
+    );
+    let calls = || std::fs::read_to_string(state.join("calls")).unwrap_or_default();
+    let repo = repo_env()?;
+    gate.create_worktree_via_ui(&repo, "main", "topic", cx)
+        .await?;
+    let worktree = repo
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("no parent"))?
+        .join("topic");
+    let branch = git_output(&worktree, &["symbolic-ref", "--short", "HEAD"])?;
+    let branch = branch.trim();
+    // Added after the worktree exists, so nothing fetches from it.
+    git_output(
+        &worktree,
+        &["remote", "add", "origin", "git@github.com:acme/widgets.git"],
+    )?;
+    git_output(
+        &worktree,
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{branch}"),
+            "HEAD",
+        ],
+    )?;
+    anyhow::ensure!(calls().is_empty(), "gh ran while the tab was hidden");
+    // A hidden window is never the window in use.
+    gate.window.update(cx, |shell, _, cx| {
+        shell
+            .checks
+            .update(cx, |panel, cx| panel.set_window_active(true, cx));
+    })?;
+    gate.click("rsb-tab-Checks", cx).await?;
+    let text = expect(gate, "check Failed lint", cx).await?;
+    let failed = text.find("check Failed lint");
+    let passed = text.find("check Passed build");
+    anyhow::ensure!(
+        failed.is_some() && failed < passed,
+        "Failed check is not first:\n{text}"
+    );
+
+    shoot(gate, &state, "dark", cx).await?;
+    settings::theme(gate, "up", cx)?;
+    shoot(gate, &state, "light", cx).await?;
+    settings::theme(gate, "down", cx)?;
+    show(gate, &state, "none", "no review", cx).await?;
+    gate.click("checks-new", cx).await?;
+    gate.frame(cx)?;
+    gate.shot("checks-create", cx)?;
+    // The fake answers `pr create` by switching back to the review.
+    gate.click("checks-create", cx).await?;
+    expect(gate, "check Failed lint", cx).await?;
+    anyhow::ensure!(calls().matches("pr create").count() == 1, "{}", calls());
+
+    gate.click("checks-rerun", cx).await?;
+    expect(gate, "check Passed lint", cx).await?;
+    anyhow::ensure!(
+        calls().matches("rerun-failed-jobs").count() == 1,
+        "{}",
+        calls()
+    );
+
+    gate.click("checks-merge", cx).await?;
+    gate.frame(cx)?;
+    anyhow::ensure!(!calls().contains("pr merge"), "Merged without confirming");
+    gate.shot("checks-confirm", cx)?;
+    gate.click("confirm-accept", cx).await?;
+    expect(gate, "Merged", cx).await?;
+    let calls = calls();
+    anyhow::ensure!(
+        calls.matches("pr merge").count() == 1
+            && calls.contains("--squash")
+            && calls.contains("--match-head-commit="),
+        "{calls}"
+    );
+    Ok(())
+}
+
+fn panel_text(gate: &Gate, cx: &mut AsyncApp) -> String {
+    gate.window
+        .update(cx, |shell, _, cx| shell.checks.read(cx).gate_text())
+        .unwrap_or_default()
+}
+
+/// Waits for a settled read that contains `needle`.
+async fn expect(gate: &Gate, needle: &str, cx: &mut AsyncApp) -> anyhow::Result<String> {
+    let done = gate
+        .wait_for(
+            &format!("checks panel containing '{needle}'"),
+            |cx| {
+                let text = panel_text(gate, cx);
+                text.contains("busy=None") && text.contains(needle)
+            },
+            WAIT_TIMEOUT,
+            cx,
+        )
+        .await;
+    let text = panel_text(gate, cx);
+    done.map_err(|e| anyhow::anyhow!("{e}\n{text}"))?;
+    Ok(text)
+}
+
+async fn show(
+    gate: &Gate,
+    state: &std::path::Path,
+    mode: &str,
+    needle: &str,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    std::fs::write(state.join("mode"), mode)?;
+    gate.click("checks-refresh", cx).await?;
+    expect(gate, needle, cx).await?;
+    gate.frame(cx)?;
+    Ok(())
+}
+
+async fn shoot(
+    gate: &Gate,
+    state: &std::path::Path,
+    theme: &str,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    for (mode, needle) in [
+        ("mixed", "check Failed lint"),
+        ("none", "no review"),
+        ("signedout", "is signed out"),
+    ] {
+        show(gate, state, mode, needle, cx).await?;
+        gate.shot(&format!("checks-{mode}-{theme}"), cx)?;
+    }
+    Ok(())
+}

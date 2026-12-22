@@ -278,6 +278,7 @@ pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::R
     match name {
         "golden-restart-terminals" => restart::run(gate, cx).await,
         "golden-settings-persist" => settings::run(gate, cx).await,
+        "golden-review-checks" => checks::run(gate, cx).await,
         "golden-fresh-profile-terminal" => fresh_profile_terminal(gate, cx).await,
         "golden-shell-command" => shell_command(gate, cx).await,
         "golden-agent-tui-launch" => agent_tui_launch(gate, cx).await,
@@ -735,6 +736,8 @@ mod workspace_journeys;
 use workspace_journeys::{
     agent_status, tab_bar_new_and_agent, workspace_terminals, worktree_remove_dirty,
 };
+#[path = "checks_journey.rs"]
+mod checks;
 #[path = "restart.rs"]
 mod restart;
 #[path = "settings_journey.rs"]

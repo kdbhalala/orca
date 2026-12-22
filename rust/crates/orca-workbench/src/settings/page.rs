@@ -130,6 +130,8 @@ impl WorkbenchShell {
         if self.settings.page.is_some() {
             return;
         }
+        self.checks
+            .update(cx, |panel, cx| panel.set_covered(true, cx));
         self.settings.page = Some(Page {
             section: 0,
             focus: 1,
@@ -152,6 +154,8 @@ impl WorkbenchShell {
         let Some(page) = self.settings.page.take() else {
             return;
         };
+        self.checks
+            .update(cx, |panel, cx| panel.set_covered(false, cx));
         self.send_settings();
         if let Some(focus) = page.return_focus {
             window.focus(&focus, cx);

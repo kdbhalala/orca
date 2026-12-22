@@ -50,7 +50,7 @@ fn open(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<bool> {
         .update(cx, |shell, _, _| shell.is_settings_open())
 }
 
-fn theme(gate: &Gate, direction: &'static str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+pub(super) fn theme(gate: &Gate, direction: &'static str, cx: &mut AsyncApp) -> anyhow::Result<()> {
     gate.press_spec("cmd-,", cx)?;
     for key in ["down", "enter", "enter", direction, "enter", "escape"] {
         gate.press_spec(key, cx)?;

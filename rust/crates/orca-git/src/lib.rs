@@ -9,6 +9,7 @@ pub mod command;
 pub mod env;
 pub mod error;
 pub mod parse;
+pub mod review;
 pub mod runner;
 pub mod version;
 
