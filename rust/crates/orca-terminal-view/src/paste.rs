@@ -135,7 +135,9 @@ pub fn quote_path(path: &str, shell: TargetShell) -> Option<String> {
             let mut out = String::from("$'");
             for c in path.chars() {
                 match c {
-                    '\\' | '\'' => out.extend(['\\', c]),
+                    // Shells without `$'..'` read `\'` as a closing quote, so neither may appear.
+                    '\\' => out.push_str("\\x5c"),
+                    '\'' => out.push_str("\\x27"),
                     '\t' => out.push_str("\\t"),
                     '\n' => out.push_str("\\n"),
                     '\r' => out.push_str("\\r"),
@@ -328,7 +330,7 @@ mod tests {
     fn hostile_names_stay_one_inert_word() {
         let posix = |p| quote_path(p, TargetShell::Posix).unwrap();
         assert_eq!(posix("/a b'; rm -rf ~ #"), r#"'/a b'\''; rm -rf ~ #'"#);
-        assert_eq!(posix("/x\n\x1b[201~'y"), r"$'/x\n\x1b[201~\'y'");
+        assert_eq!(posix("/x\n\x1b[201~'y"), r"$'/x\n\x1b[201~\x27y'");
         assert_eq!(posix("$(id)"), "'$(id)'");
         assert_eq!(posix(r"a\';id"), r"'a'\\''\'';id'");
         assert_eq!(
@@ -385,6 +387,28 @@ mod tests {
             of(vec![image(), text("hi")]),
             PasteContent::Text("hi".into())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hostile_control_name_runs_nothing_in_real_shells() {
+        let name = "a\x01\\'; : > ran; echo '";
+        let quoted = quote_path(name, TargetShell::Posix).unwrap();
+        for shell in ["/bin/sh", "/bin/dash", "/bin/bash", "/bin/zsh"] {
+            if !std::path::Path::new(shell).exists() {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let out = std::process::Command::new(shell)
+                .args(["-c", &format!("printf %s {quoted}")])
+                .current_dir(dir.path())
+                .output()
+                .unwrap();
+            assert!(!dir.path().join("ran").exists(), "{shell} ran the name");
+            if shell.ends_with("bash") || shell.ends_with("zsh") {
+                assert_eq!(out.stdout, name.as_bytes(), "{shell}");
+            }
+        }
     }
 
     #[cfg(unix)]

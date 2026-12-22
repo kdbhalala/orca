@@ -10,6 +10,8 @@ use orca_keymap::{
     MacOptionAsAltSetting, Platform, apply_app_menus, gpui_keymap, read_keybinding_file,
     user_keybindings_path,
 };
+use orca_os::desktop::DesktopPermit;
+use orca_os::notifications::Notifier;
 use orca_pty::{PtyEnvOptions, ShellRequest};
 use orca_terminal_view::{DEFAULT_SCROLLBACK, TerminalSession, TerminalView};
 #[cfg(feature = "headless-render")]
@@ -387,6 +389,9 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
                 window.focus(&handle, cx);
                 workbench(term_view, cx)
             });
+            if let Ok(window) = &_window {
+                route_notification_clicks(*window, cx);
+            }
             #[cfg(all(feature = "gate", target_os = "macos"))]
             if let (Ok(window), Some(terminal)) = (_window, terminal) {
                 gate::start(window, terminal, cx);
@@ -394,6 +399,29 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
         }
     });
     Ok(())
+}
+
+/// Background launches get no permit, so they never create a notification center.
+fn route_notification_clicks(
+    window: gpui::WindowHandle<orca_workbench::WorkbenchShell>,
+    cx: &mut App,
+) {
+    let Some((notifier, mut clicks)) = DesktopPermit::acquire().and_then(Notifier::new) else {
+        return;
+    };
+    cx.spawn(async move |cx| {
+        // Lives as long as the listener: it owns the click delegate.
+        let _notifier = notifier;
+        while let Some(target) = clicks.recv().await {
+            let _ = window.update(cx, |shell, window, cx| {
+                window.activate_window();
+                if !shell.reveal(&target.workspace_id, target.tab_id, window, cx) {
+                    eprintln!("The notification's workspace no longer exists");
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 fn load_startup_keybindings(platform: Platform) -> KeybindingFileSnapshot {
