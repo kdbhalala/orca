@@ -92,6 +92,9 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
         if idle == "hidden" {
             gate.click("rsb-tab-Files", cx).await?;
         }
+        // Sampled here: the final pause blocks the UI thread, so no timer would fire.
+        println!("idle_ready");
+        gate.pause(std::time::Duration::from_secs(70), cx).await;
     }
     Ok(())
 }
