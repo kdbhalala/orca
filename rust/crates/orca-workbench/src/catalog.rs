@@ -134,6 +134,172 @@ pub fn create(
     })
 }
 
+pub enum WorktreeRemovalCheck {
+    Folder,
+    Remote,
+    Missing,
+    MainWorktree,
+    Locked,
+    Clean,
+    Dirty { count: usize },
+}
+
+pub fn check_removal(ws: &WorkspaceRecord) -> Result<WorktreeRemovalCheck, String> {
+    if ws.kind.is_folder() {
+        return Ok(WorktreeRemovalCheck::Folder);
+    }
+    if ws.host_kind == HostKind::Ssh {
+        return Ok(WorktreeRemovalCheck::Remote);
+    }
+    let Some(parsed) = orca_core::ids::WorktreeId::split_raw(ws.id.as_ref()) else {
+        return Ok(WorktreeRemovalCheck::Folder);
+    };
+    let wt_path = Path::new(&parsed.worktree_path);
+    if !wt_path.exists() {
+        return Ok(WorktreeRemovalCheck::Missing);
+    }
+    let repo_root = Path::new(&parsed.repo_id);
+    runtime()?.block_on(async {
+        let runner = orca_git::GitRunner::default();
+        let Some(repo) = orca_git::worktrees::Worktrees::open(&runner, Some(repo_root))
+            .await
+            .map_err(err)?
+        else {
+            return Err("Repository not found".into());
+        };
+        let canon_wt = wt_path
+            .canonicalize()
+            .unwrap_or_else(|_| wt_path.to_path_buf());
+        let list = repo.list().await.map_err(err)?;
+        if let Some(info) = list.iter().find(|info| {
+            Path::new(&info.path)
+                .canonicalize()
+                .ok()
+                .is_some_and(|p| p == canon_wt)
+        }) {
+            if info.is_main_worktree || info.is_bare {
+                return Ok(WorktreeRemovalCheck::MainWorktree);
+            }
+            if info.locked {
+                return Ok(WorktreeRemovalCheck::Locked);
+            }
+        }
+        let status = runner
+            .run(orca_git::GitCommand::new(
+                wt_path,
+                [
+                    "--no-optional-locks",
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=all",
+                ],
+            ))
+            .await
+            .map_err(err)?
+            .into_ok()
+            .map_err(err)?;
+        let count = status
+            .stdout_lossy()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count();
+        if count > 0 {
+            Ok(WorktreeRemovalCheck::Dirty { count })
+        } else {
+            Ok(WorktreeRemovalCheck::Clean)
+        }
+    })
+}
+
+/// Removes a workspace from disk (only unlocked linked git worktrees) and from the catalog.
+/// Folder workspace files and SSH remote files are never deleted.
+pub fn remove(root: &Path, ws: &WorkspaceRecord, force: bool) -> Result<(), String> {
+    runtime()?.block_on(async {
+        if ws.kind == WorkspaceEntryKind::GitWorktree && ws.host_kind == HostKind::Local {
+            let parsed = orca_core::ids::WorktreeId::split_raw(ws.id.as_ref())
+                .ok_or("Invalid worktree ID")?;
+            let repo_root = Path::new(&parsed.repo_id);
+            let wt_path = Path::new(&parsed.worktree_path);
+            if wt_path.exists() {
+                let runner = orca_git::GitRunner::default();
+                let repo = orca_git::worktrees::Worktrees::open(&runner, Some(repo_root))
+                    .await
+                    .map_err(err)?
+                    .ok_or("Repository not found")?;
+                if force {
+                    remove_linked_force(&runner, repo_root, wt_path).await?;
+                } else {
+                    repo.remove(wt_path).await.map_err(err)?;
+                }
+            }
+        }
+        let store = ProfileStateStore::open_profile(root, "default")
+            .await
+            .map_err(err)?;
+        let mut catalog = store.read_workspace_catalog().await.map_err(err)?;
+        let mut update = WorkspaceCatalogUpdate::default();
+        if ws.kind.is_folder() {
+            catalog.folder_workspaces.retain(|f| f.id != ws.id.as_ref());
+            update.folder_workspaces = Some(catalog.folder_workspaces.clone());
+        } else {
+            catalog.worktree_meta.remove(ws.id.as_ref());
+            update.worktree_meta = Some(catalog.worktree_meta.clone());
+        }
+        store
+            .write_workspace_catalog(catalog.revision, &update)
+            .await
+            .map_err(err)?;
+        Ok(())
+    })
+}
+
+async fn remove_linked_force(
+    runner: &orca_git::GitRunner,
+    repo_root: &Path,
+    wt_path: &Path,
+) -> Result<(), String> {
+    let canon_root = repo_root.canonicalize().map_err(err)?;
+    let canon_wt = wt_path.canonicalize().map_err(err)?;
+    if canon_wt == canon_root {
+        return Err("Cannot remove the main worktree".into());
+    }
+    let list = runner
+        .worktree_list(&canon_root, orca_git::Tier::Interactive)
+        .await
+        .map_err(err)?;
+    let Some(info) = list.iter().find(|info| {
+        Path::new(&info.path)
+            .canonicalize()
+            .ok()
+            .is_some_and(|p| p == canon_wt)
+    }) else {
+        return Err("Worktree is not registered in repository".into());
+    };
+    if info.is_main_worktree || info.is_bare || info.locked || info.prunable {
+        return Err("Cannot remove main, bare, locked, or prunable worktree".into());
+    }
+    runner
+        .run(
+            orca_git::GitCommand::new(
+                &canon_root,
+                [
+                    std::ffi::OsStr::new("worktree"),
+                    std::ffi::OsStr::new("remove"),
+                    std::ffi::OsStr::new("--force"),
+                    std::ffi::OsStr::new("--"),
+                    canon_wt.as_os_str(),
+                ],
+            )
+            .tier(orca_git::Tier::Checkout)
+            .write(),
+        )
+        .await
+        .map_err(err)?
+        .into_ok()
+        .map_err(err)?;
+    Ok(())
+}
+
 async fn cleanup(root: &Path, dst: &Path, branch: &str, oid: &str) -> Result<(), String> {
     use orca_git::{GitCommand, GitRunner, worktrees::Worktrees};
     let runner = GitRunner::default();
@@ -239,4 +405,59 @@ async fn rollback_preserves_changed_worktrees_and_deletes_only_the_new_ref() {
     assert!(!dst.exists());
     assert_eq!(git(&["branch", "--list", "topic"]), "");
     assert_eq!(git(&["rev-parse", "HEAD"]), oid);
+}
+
+#[test]
+fn remove_refuses_dirty_worktree_and_preserves_folder_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+
+    // Folder workspace removal never deletes files on disk.
+    let folder = temp.path().join("notes");
+    std::fs::create_dir(&folder).unwrap();
+    let keep = folder.join("keep.txt");
+    std::fs::write(&keep, "hello").unwrap();
+    let folder_ws = create(&data, folder.to_str().unwrap(), None).unwrap();
+    assert!(matches!(
+        check_removal(&folder_ws).unwrap(),
+        WorktreeRemovalCheck::Folder
+    ));
+    remove(&data, &folder_ws, false).unwrap();
+    assert_eq!(std::fs::read_to_string(&keep).unwrap(), "hello");
+
+    // Dirty worktree removal is refused without force and keeps uncommitted work.
+    let repo = temp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.org",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "initial",
+    ]);
+    let wt_ws = create(&data, repo.to_str().unwrap(), Some(("main", "dirty-wt"))).unwrap();
+    let wt_path = PathBuf::from(wt_ws.path.as_deref().unwrap());
+    let uncommitted = wt_path.join("wip.txt");
+    std::fs::write(&uncommitted, "unsaved").unwrap();
+    assert!(matches!(
+        check_removal(&wt_ws).unwrap(),
+        WorktreeRemovalCheck::Dirty { count: 1 }
+    ));
+    assert!(remove(&data, &wt_ws, false).is_err());
+    assert_eq!(std::fs::read_to_string(&uncommitted).unwrap(), "unsaved");
+    remove(&data, &wt_ws, true).unwrap();
+    assert!(!wt_path.exists());
 }

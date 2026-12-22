@@ -1,0 +1,377 @@
+//! Confirmation dialogs for closing a busy terminal tab and removing a worktree/folder.
+
+use gpui::{
+    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+};
+use orca_ui::OrcaTheme;
+use orca_ui::primitives::{Button, ButtonVariant, Dialog as Surface};
+
+use crate::catalog::{self, WorktreeRemovalCheck};
+use crate::data_source::WorkspaceRecord;
+use crate::workbench::WorkbenchShell;
+use crate::workspace_tabs::PendingCloseTab;
+
+#[cfg(feature = "gate")]
+fn clear_confirm_probes() {
+    for id in ["confirm-accept", "confirm-force", "confirm-cancel"] {
+        crate::gate_bounds::remove(id);
+    }
+}
+
+pub enum ConfirmDialog {
+    CloseTab(PendingCloseTab),
+    RemoveWorkspace {
+        record: WorkspaceRecord,
+        check: Option<WorktreeRemovalCheck>,
+        busy: bool,
+        error: Option<String>,
+    },
+}
+
+impl WorkbenchShell {
+    pub fn prompt_close_tab(&mut self, pending: PendingCloseTab, cx: &mut Context<Self>) {
+        self.confirm = Some(ConfirmDialog::CloseTab(pending));
+        cx.notify();
+    }
+
+    pub fn prompt_remove_workspace(&mut self, ws_id: SharedString, cx: &mut Context<Self>) {
+        let Some(record) = self
+            .sidebar_model
+            .read(cx)
+            .row_entity(ws_id.as_ref())
+            .map(|e| e.read(cx).record.clone())
+        else {
+            return;
+        };
+        #[cfg(feature = "gate")]
+        clear_confirm_probes();
+        let ws_for_check = record.clone();
+        self.confirm = Some(ConfirmDialog::RemoveWorkspace {
+            record,
+            check: None,
+            busy: false,
+            error: None,
+        });
+        cx.notify();
+        let job = cx.background_spawn(async move { catalog::check_removal(&ws_for_check) });
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, |shell, cx| {
+                if let Some(ConfirmDialog::RemoveWorkspace {
+                    record,
+                    check,
+                    error,
+                    ..
+                }) = shell.confirm.as_mut()
+                    && record.id == ws_id
+                {
+                    match result {
+                        Ok(status) => *check = Some(status),
+                        Err(e) => *error = Some(e),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn confirm_remove_workspace(
+        &mut self,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ConfirmDialog::RemoveWorkspace {
+            record,
+            check,
+            busy,
+            ..
+        }) = self.confirm.as_mut()
+        else {
+            return;
+        };
+        if *busy {
+            return;
+        }
+        // Refuse to discard uncommitted work without explicit force confirmation.
+        if !force && matches!(check, Some(WorktreeRemovalCheck::Dirty { .. })) {
+            return;
+        }
+        if matches!(
+            check,
+            Some(WorktreeRemovalCheck::MainWorktree | WorktreeRemovalCheck::Locked)
+        ) {
+            return;
+        }
+        *busy = true;
+        let ws = record.clone();
+        let root = self.catalog_path.clone();
+        // Close terminals owned by this workspace before removing its directory.
+        self.tab_groups
+            .update(cx, |tabs, cx| tabs.remove_workspace_state(&ws.id, cx));
+        let job = cx.background_spawn(async move { catalog::remove(&root?, &ws, force) });
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = job.await;
+            let _ = cx.update(|w, cx| {
+                let _ = weak.update(cx, |shell, cx| {
+                    let ws_id = match shell.confirm.as_ref() {
+                        Some(ConfirmDialog::RemoveWorkspace { record, .. }) => record.id.clone(),
+                        _ => return,
+                    };
+                    match result {
+                        Ok(()) => {
+                            let next = shell
+                                .sidebar_model
+                                .update(cx, |m, cx| m.remove_workspace(&ws_id, cx));
+                            #[cfg(feature = "gate")]
+                            clear_confirm_probes();
+                            shell.confirm = None;
+                            if let Some(next_id) = next {
+                                (shell.select)(next_id, w, cx);
+                            }
+                        }
+                        Err(e) => {
+                            if let Some(ConfirmDialog::RemoveWorkspace { busy, error, .. }) =
+                                shell.confirm.as_mut()
+                            {
+                                *busy = false;
+                                *error = Some(e);
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_overlay(
+        &self,
+        t: &OrcaTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let dialog = self.confirm.as_ref()?;
+        let cancel = {
+            let el = div()
+                .id("confirm-cancel")
+                .relative()
+                .child(
+                    Button::new("confirm-cancel-btn", "Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .build(t),
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    let busy = matches!(
+                        s.confirm.as_ref(),
+                        Some(ConfirmDialog::RemoveWorkspace { busy: true, .. })
+                    );
+                    if !busy {
+                        #[cfg(feature = "gate")]
+                        clear_confirm_probes();
+                        s.confirm = None;
+                        cx.notify();
+                    }
+                }));
+            #[cfg(feature = "gate")]
+            let el = el.child(crate::gate_bounds::probe("confirm-cancel"));
+            el
+        };
+
+        let (title, body, primary_btn) = match dialog {
+            ConfirmDialog::CloseTab(pending) => {
+                let title = if let Some(agent) = &pending.agent_name {
+                    format!("Stop {agent}?")
+                } else {
+                    "Stop the running command?".to_owned()
+                };
+                let label = if pending.agent_name.is_some() {
+                    "Stop"
+                } else {
+                    "Stop and close"
+                };
+                let body = div()
+                    .text_size(px(t.styleguide.subtext_font_px))
+                    .text_color(t.muted_foreground())
+                    .child(format!(
+                        "Closing \"{}\" will end its running process.",
+                        pending.title
+                    ))
+                    .into_any_element();
+                let (gid, tid) = (pending.group_id, pending.tab_id);
+                let action = {
+                    let el = div()
+                        .id("confirm-accept")
+                        .relative()
+                        .child(
+                            Button::new("confirm-accept-btn", label)
+                                .variant(ButtonVariant::Destructive)
+                                .build(t),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.confirm = None;
+                            s.tab_groups
+                                .update(cx, |tabs, cx| tabs.force_close_tab(gid, tid, cx));
+                            cx.notify();
+                        }));
+                    #[cfg(feature = "gate")]
+                    let el = el.child(crate::gate_bounds::probe("confirm-accept"));
+                    el
+                };
+                (title, body, Some(action))
+            }
+            ConfirmDialog::RemoveWorkspace {
+                record,
+                check,
+                busy,
+                error,
+            } => {
+                let is_folder = record.kind.is_folder();
+                let title = if is_folder {
+                    format!("Remove folder \"{}\"?", record.name)
+                } else {
+                    format!("Remove worktree \"{}\"?", record.name)
+                };
+                let mut col = div().flex().flex_col().gap(px(6.0));
+                let (msg, is_warn, can_remove, can_force) = match check {
+                    None => (
+                        "Checking for uncommitted changes…".to_owned(),
+                        false,
+                        false,
+                        false,
+                    ),
+                    Some(WorktreeRemovalCheck::Folder) => (
+                        "Files on disk will not be deleted.".to_owned(),
+                        false,
+                        true,
+                        false,
+                    ),
+                    Some(WorktreeRemovalCheck::Remote) => (
+                        "Remote files will not be deleted.".to_owned(),
+                        false,
+                        true,
+                        false,
+                    ),
+                    Some(WorktreeRemovalCheck::Missing) => (
+                        "Directory is already missing. Remove from sidebar?".to_owned(),
+                        false,
+                        true,
+                        false,
+                    ),
+                    Some(WorktreeRemovalCheck::MainWorktree) => (
+                        "Cannot remove the main worktree of a repository.".to_owned(),
+                        true,
+                        false,
+                        false,
+                    ),
+                    Some(WorktreeRemovalCheck::Locked) => (
+                        "This worktree is locked. Unlock it before removing.".to_owned(),
+                        true,
+                        false,
+                        false,
+                    ),
+                    Some(WorktreeRemovalCheck::Clean) => {
+                        ("No uncommitted changes.".to_owned(), false, true, false)
+                    }
+                    Some(WorktreeRemovalCheck::Dirty { count }) => (
+                        if *count == 1 {
+                            "1 uncommitted change will be lost if you force remove.".to_owned()
+                        } else {
+                            format!("{count} uncommitted changes will be lost if you force remove.")
+                        },
+                        true,
+                        false,
+                        true,
+                    ),
+                };
+                col = col.child(
+                    div()
+                        .text_size(px(t.styleguide.subtext_font_px))
+                        .text_color(if is_warn {
+                            t.destructive()
+                        } else {
+                            t.muted_foreground()
+                        })
+                        .child(msg),
+                );
+                if let Some(err) = error {
+                    col = col.child(
+                        div()
+                            .text_size(px(t.fonts().xs2.px))
+                            .text_color(t.destructive())
+                            .child(err.clone()),
+                    );
+                }
+                let action = if can_force {
+                    let el = div()
+                        .id("confirm-force")
+                        .relative()
+                        .child(
+                            Button::new(
+                                "confirm-force-btn",
+                                if *busy { "Removing…" } else { "Force remove" },
+                            )
+                            .variant(ButtonVariant::Destructive)
+                            .disabled(*busy)
+                            .build(t),
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.confirm_remove_workspace(true, w, cx);
+                        }));
+                    #[cfg(feature = "gate")]
+                    let el = el.child(crate::gate_bounds::probe("confirm-force"));
+                    Some(el)
+                } else if can_remove {
+                    let el = div()
+                        .id("confirm-accept")
+                        .relative()
+                        .child(
+                            Button::new(
+                                "confirm-accept-btn",
+                                if *busy { "Removing…" } else { "Remove" },
+                            )
+                            .variant(ButtonVariant::Destructive)
+                            .disabled(*busy)
+                            .build(t),
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.confirm_remove_workspace(false, w, cx);
+                        }));
+                    #[cfg(feature = "gate")]
+                    let el = el.child(crate::gate_bounds::probe("confirm-accept"));
+                    Some(el)
+                } else {
+                    None
+                };
+                (title, col.into_any_element(), action)
+            }
+        };
+
+        let mut footer = div()
+            .flex()
+            .justify_end()
+            .items_center()
+            .gap_2()
+            .child(cancel);
+        if let Some(action) = primary_btn {
+            footer = footer.child(action);
+        }
+        let panel = Surface::new(title).width(460.).child(body).footer(footer);
+        Some(
+            div()
+                .absolute()
+                .size_full()
+                .occlude()
+                .bg(gpui::black().opacity(0.55))
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(120.))
+                .child(panel.build(t))
+                .into_any_element(),
+        )
+    }
+}

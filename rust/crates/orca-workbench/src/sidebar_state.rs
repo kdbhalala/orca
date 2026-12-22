@@ -324,6 +324,79 @@ impl SidebarModel {
         });
     }
 
+    /// Updates a single workspace's agent status and notifies `SidebarModel` so tray/badge update.
+    pub fn update_agent_status(
+        &mut self,
+        workspace_id: &str,
+        status: AgentStatus,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.set_agent_status(workspace_id, status, cx);
+        cx.notify();
+    }
+
+    /// Updates a single workspace's unread count and notifies `SidebarModel` so tray/badge update.
+    pub fn set_unread_count(
+        &mut self,
+        workspace_id: &str,
+        count: usize,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(entity) = self.row_states.get(workspace_id).cloned() else {
+            return;
+        };
+        entity.update(cx, |state, cx| {
+            state.record.unread_count = count;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Removes a workspace from the tree and row map, selecting a neighbor if it was active.
+    pub fn remove_workspace(
+        &mut self,
+        workspace_id: &str,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<SharedString> {
+        let prev_idx = self
+            .tree
+            .workspaces
+            .iter()
+            .position(|w| w.id.as_ref() == workspace_id);
+        self.tree
+            .workspaces
+            .retain(|w| w.id.as_ref() != workspace_id);
+        self.row_states.remove(workspace_id);
+        self.active_agent_ids
+            .retain(|id| id.as_ref() != workspace_id);
+        let rows = self.tree.flatten();
+        self.flat_rows.update(cx, |slot, cx| {
+            *slot = rows;
+            cx.notify();
+        });
+        let was_active = self.active_workspace_id.as_deref() == Some(workspace_id);
+        if was_active {
+            self.active_workspace_id = prev_idx
+                .and_then(|idx| {
+                    self.tree
+                        .workspaces
+                        .get(idx)
+                        .or_else(|| self.tree.workspaces.get(idx.saturating_sub(1)))
+                })
+                .map(|w| w.id.clone());
+            if let Some(next_id) = &self.active_workspace_id
+                && let Some(entity) = self.row_states.get(next_id)
+            {
+                entity.update(cx, |state, cx| {
+                    state.selected = true;
+                    cx.notify();
+                });
+            }
+        }
+        cx.notify();
+        self.active_workspace_id.clone()
+    }
+
     #[must_use]
     pub fn row_entity(&self, workspace_id: &str) -> Option<Entity<WorkspaceRowState>> {
         self.row_states.get(workspace_id).cloned()

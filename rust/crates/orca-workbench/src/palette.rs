@@ -132,6 +132,20 @@ impl WorkbenchShell {
             cx.stop_propagation();
             return;
         }
+        if self.dialog.is_none() {
+            if self.confirm.is_some() && k.key == "escape" {
+                let busy = matches!(
+                    self.confirm.as_ref(),
+                    Some(crate::confirm::ConfirmDialog::RemoveWorkspace { busy: true, .. })
+                );
+                if !busy {
+                    self.confirm = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }
+            return;
+        }
         let Some(d) = self.dialog.as_mut() else {
             return;
         };
@@ -231,10 +245,13 @@ impl WorkbenchShell {
                                 });
                             }
                             if !m.tree.projects.iter().any(|p| p.id == record.project_id) {
+                                let name =
+                                    crate::data_source::file_name_tail(record.project_id.as_ref())
+                                        .unwrap_or_else(|| record.project_id.to_string());
                                 m.tree.projects.push(ProjectRecord {
                                     id: record.project_id.clone(),
                                     host_id: host.to_owned().into(),
-                                    name: record.project_id.clone(),
+                                    name: name.into(),
                                     collapsed: false,
                                 });
                             }

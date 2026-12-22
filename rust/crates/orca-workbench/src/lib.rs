@@ -33,7 +33,9 @@ pub use tab_groups::{
 };
 pub use workbench::WorkbenchShell;
 
+pub mod agents;
 pub mod catalog;
+pub mod confirm;
 mod editor;
 #[cfg(feature = "gate")]
 pub mod gate_bounds;
@@ -43,3 +45,4 @@ pub mod review;
 pub mod right_sidebar;
 pub mod right_sidebar_state;
 mod spinner;
+pub mod workspace_tabs;

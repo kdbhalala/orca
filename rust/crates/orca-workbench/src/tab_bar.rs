@@ -7,6 +7,7 @@
 //! - Close button, dirty dot, and pinned tab indicator
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use gpui::{
     AnyElement, AnyView, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -17,20 +18,34 @@ use orca_terminal_view::{SplitAxis, SplitTerminalView};
 use orca_ui::primitives::{DropdownMenu, MenuItem, PaneCard, PaneSurfacePolarity};
 use orca_ui::{LucideIcon, OrcaTheme, icon};
 
+use crate::data_source::WorkspaceRecord;
 use crate::tab_groups::{
     ActiveTabDrag, GroupId, GroupSplitNode, TabDropZone, TabGroupLayout, TabGroupState, TabId,
     WorkbenchTab, WorkbenchTabKind,
 };
+use crate::workspace_tabs::{OnNewTerminal, OnRequestCloseTab, WorkspaceTabState};
 
 /// Tab-group host view managing pill tab strips, drag state, overflow menus, and split groups.
 pub struct TabGroupTreeView {
     pub layout: TabGroupLayout,
     pub drag: Option<ActiveTabDrag>,
-    overflow_open_group: Option<GroupId>,
-    terminal_views: HashMap<GroupId, Entity<SplitTerminalView>>,
-    pub(crate) remote: Option<(TabId, AnyView)>,
+    pub(crate) overflow_open_group: Option<GroupId>,
+    pub(crate) new_tab_menu_group: Option<GroupId>,
+    pub(crate) terminal_views: HashMap<TabId, Entity<SplitTerminalView>>,
     pub(crate) editors: HashMap<TabId, Entity<orca_editor::Editor>>,
     pub(crate) custom_views: HashMap<TabId, AnyView>,
+    pub(crate) agent_labels: HashMap<TabId, SharedString>,
+    pub(crate) active_workspace: Option<SharedString>,
+    pub(crate) active_workspace_record: Option<WorkspaceRecord>,
+    pub(crate) active_workspace_path: Option<PathBuf>,
+    pub(crate) active_workspace_is_folder: bool,
+    pub(crate) active_missing_error: Option<SharedString>,
+    pub(crate) active_remote_sender:
+        Option<tokio::sync::mpsc::UnboundedSender<crate::remote::Request>>,
+    pub(crate) active_remote_root_label: Option<SharedString>,
+    pub(crate) workspace_states: HashMap<SharedString, WorkspaceTabState>,
+    pub(crate) on_request_close_tab: Option<OnRequestCloseTab>,
+    pub(crate) on_new_terminal: Option<OnNewTerminal>,
 }
 
 impl TabGroupTreeView {
@@ -40,10 +55,21 @@ impl TabGroupTreeView {
             layout,
             drag: None,
             overflow_open_group: None,
+            new_tab_menu_group: None,
             terminal_views: HashMap::new(),
-            remote: None,
             editors: HashMap::new(),
             custom_views: HashMap::new(),
+            agent_labels: HashMap::new(),
+            active_workspace: None,
+            active_workspace_record: None,
+            active_workspace_path: None,
+            active_workspace_is_folder: false,
+            active_missing_error: None,
+            active_remote_sender: None,
+            active_remote_root_label: None,
+            workspace_states: HashMap::new(),
+            on_request_close_tab: None,
+            on_new_terminal: None,
         }
     }
 
@@ -52,7 +78,27 @@ impl TabGroupTreeView {
         group_id: GroupId,
         split_view: Entity<SplitTerminalView>,
     ) {
-        self.terminal_views.insert(group_id, split_view);
+        let tab_id = self
+            .layout
+            .groups
+            .get(&group_id)
+            .and_then(|g| g.active_tab_id)
+            .or_else(|| {
+                self.layout
+                    .groups
+                    .get(&group_id)
+                    .and_then(|g| g.tabs.first().map(|t| t.id))
+            })
+            .unwrap_or(group_id);
+        self.terminal_views.insert(tab_id, split_view);
+    }
+
+    pub fn attach_terminal_view_for_tab(
+        &mut self,
+        tab_id: TabId,
+        split_view: Entity<SplitTerminalView>,
+    ) {
+        self.terminal_views.insert(tab_id, split_view);
     }
 
     pub fn attach_tab_view(&mut self, tab_id: TabId, view: AnyView) {
@@ -92,7 +138,7 @@ impl TabGroupTreeView {
         self.drag = None;
         if source_group_id == target_group_id
             && let Some((axis, _)) = zone.split_axis()
-            && let Some(split_view) = self.terminal_views.get(&target_group_id).cloned()
+            && let Some(split_view) = self.terminal_views.get(&tab_id).cloned()
             && let Some(tab) = self
                 .layout
                 .groups
@@ -245,6 +291,11 @@ impl TabGroupTreeView {
 
         let hover_bg = theme.tab_hover();
         let overflow_open = self.overflow_open_group == Some(group_id);
+        let new_tab_open = self.new_tab_menu_group == Some(group_id);
+        let active_ws_id = self
+            .active_workspace
+            .clone()
+            .unwrap_or_else(|| "local".into());
         let strip = div()
             .flex()
             .w_full()
@@ -265,27 +316,38 @@ impl TabGroupTreeView {
                     .items_center()
                     .gap(px(2.0))
                     .opacity(strip_actions_opacity)
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("tab-new-{group_id}")))
+                    .child({
+                        let id_str = format!("tab-new-{group_id}");
+                        let el = div()
+                            .id(SharedString::from(id_str.clone()))
+                            .relative()
                             .flex()
                             .size(px(22.0))
                             .items_center()
                             .justify_center()
                             .rounded(px(theme.radii().sm))
+                            .bg(if new_tab_open {
+                                theme.tab_active()
+                            } else {
+                                gpui::transparent_black()
+                            })
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let _ = this.layout.add_tab(
-                                    group_id,
-                                    "ws-t74a".into(),
-                                    "Shell".into(),
-                                    WorkbenchTabKind::Terminal,
-                                );
+                                this.overflow_open_group = None;
+                                this.new_tab_menu_group =
+                                    if this.new_tab_menu_group == Some(group_id) {
+                                        None
+                                    } else {
+                                        Some(group_id)
+                                    };
                                 cx.notify();
                             }))
-                            .child(icon(LucideIcon::Plus, px(13.0), theme.muted_foreground())),
-                    )
+                            .child(icon(LucideIcon::Plus, px(13.0), theme.muted_foreground()));
+                        #[cfg(feature = "gate")]
+                        let el = el.child(crate::gate_bounds::probe(id_str));
+                        el
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("tab-split-r-{group_id}")))
@@ -297,7 +359,14 @@ impl TabGroupTreeView {
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(sv) = this.terminal_views.get(&group_id).cloned() {
+                                let active_id = this
+                                    .layout
+                                    .groups
+                                    .get(&group_id)
+                                    .and_then(|g| g.active_tab_id);
+                                if let Some(tid) = active_id
+                                    && let Some(sv) = this.terminal_views.get(&tid).cloned()
+                                {
                                     sv.update(cx, |s, cx| {
                                         let _ = s.split_focused(SplitAxis::Horizontal, window, cx);
                                     });
@@ -308,7 +377,7 @@ impl TabGroupTreeView {
                                         false,
                                         WorkbenchTab {
                                             id: 900 + group_id,
-                                            workspace_id: "ws-t74a".into(),
+                                            workspace_id: active_ws_id.clone(),
                                             title: "Split".into(),
                                             kind: WorkbenchTabKind::Terminal,
                                             dirty: false,
@@ -341,6 +410,7 @@ impl TabGroupTreeView {
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                this.new_tab_menu_group = None;
                                 this.overflow_open_group =
                                     if this.overflow_open_group == Some(group_id) {
                                         None
@@ -445,9 +515,12 @@ impl TabGroupTreeView {
             .filter(|d| d.hover_group_id == Some(group_id))
             .and_then(|d| d.hover_zone)
         {
-            panel = panel.child(render_drop_overlay(zone, theme));
+            panel = panel.child(crate::workspace_tabs::render_drop_overlay(zone, theme));
         }
 
+        if new_tab_open {
+            panel = panel.child(self.render_new_tab_menu(group_id, theme, cx));
+        }
         if overflow_open {
             let mut menu = DropdownMenu::new().width(210.0).label("Open tabs");
             for tab in &group.tabs {
@@ -520,11 +593,26 @@ impl TabGroupTreeView {
             .text_color(fg)
             .cursor_pointer()
             .hover(move |s| s.bg(if active { bg } else { hover_bg }))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.layout.focused_group_id = group_id;
+                let prev = this
+                    .layout
+                    .groups
+                    .get(&group_id)
+                    .and_then(|g| g.active_tab_id);
+                if let Some(prev_id) = prev
+                    && prev_id != tab_id
+                    && let Some(prev_split) = this.terminal_views.get(&prev_id).cloned()
+                {
+                    crate::workspace_tabs::set_split_visible(&prev_split, false, cx);
+                }
                 if let Some(group) = this.layout.groups.get_mut(&group_id) {
                     group.activate(tab_id);
                 }
+                if let Some(next_split) = this.terminal_views.get(&tab_id).cloned() {
+                    crate::workspace_tabs::set_split_visible(&next_split, true, cx);
+                }
+                this.focus_active_terminal(window, cx);
                 cx.notify();
             }))
             .on_mouse_down(
@@ -588,22 +676,7 @@ impl TabGroupTreeView {
                 .hover(move |s| s.bg(hover_bg))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    if let Some(editor) = this.editors.get(&tab_id)
-                        && editor.read(cx).dirty()
-                    {
-                        if let Some(group) = this.layout.groups.get_mut(&group_id) {
-                            group.activate(tab_id);
-                        }
-                        editor.update(cx, |e, cx| {
-                            e.closing = true;
-                            cx.notify()
-                        });
-                    } else {
-                        this.layout.close_tab(group_id, tab_id);
-                        this.editors.remove(&tab_id);
-                        this.custom_views.remove(&tab_id);
-                    }
-                    cx.notify();
+                    this.request_close_tab(group_id, tab_id, cx);
                 }))
                 .child(icon(LucideIcon::X, px(11.0), theme.muted_foreground()));
             #[cfg(feature = "gate")]
@@ -635,13 +708,7 @@ impl TabGroupTreeView {
                 .into_any_element();
         };
 
-        if let Some(custom) = self
-            .remote
-            .as_ref()
-            .filter(|(id, _)| active.id == *id)
-            .map(|(_, view)| view)
-            .or_else(|| self.custom_views.get(&active.id))
-        {
+        if let Some(custom) = self.custom_views.get(&active.id) {
             return div()
                 .flex()
                 .flex_1()
@@ -652,17 +719,25 @@ impl TabGroupTreeView {
                 .into_any_element();
         }
 
-        if active.kind == WorkbenchTabKind::Terminal
-            && let Some(term_split) = self.terminal_views.get(&group.id)
-        {
-            return div()
-                .flex()
-                .flex_1()
-                .size_full()
-                .min_w_0()
-                .min_h_0()
-                .child(term_split.clone())
-                .into_any_element();
+        if active.kind == WorkbenchTabKind::Terminal {
+            if let Some(term_split) = self.terminal_views.get(&active.id) {
+                return div()
+                    .flex()
+                    .flex_1()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(term_split.clone())
+                    .into_any_element();
+            }
+            if let Some(err) = &self.active_missing_error {
+                return self.render_missing_folder_card(
+                    active.title.clone(),
+                    err.clone(),
+                    is_focused,
+                    theme,
+                );
+            }
         }
 
         let polarity = match active.kind {
@@ -712,23 +787,4 @@ fn tab_icon(kind: WorkbenchTabKind) -> LucideIcon {
         WorkbenchTabKind::Chat => LucideIcon::Sparkles,
         WorkbenchTabKind::Browser => LucideIcon::Bell,
     }
-}
-
-fn render_drop_overlay(zone: TabDropZone, theme: &OrcaTheme) -> AnyElement {
-    let overlay_bg = theme.ring().opacity(0.14);
-    let overlay_border = theme.ring().opacity(0.55);
-    let mut overlay = div()
-        .absolute()
-        .bg(overlay_bg)
-        .border_1()
-        .border_color(overlay_border)
-        .rounded(px(theme.radii().sm));
-    overlay = match zone {
-        TabDropZone::Center => overlay.inset_2(),
-        TabDropZone::Left => overlay.left_0().top_0().bottom_0().w(gpui::relative(0.5)),
-        TabDropZone::Right => overlay.right_0().top_0().bottom_0().w(gpui::relative(0.5)),
-        TabDropZone::Up => overlay.left_0().right_0().top_0().h(gpui::relative(0.5)),
-        TabDropZone::Down => overlay.left_0().right_0().bottom_0().h(gpui::relative(0.5)),
-    };
-    overlay.into_any_element()
 }

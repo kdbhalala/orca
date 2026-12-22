@@ -17,6 +17,12 @@ pub fn clear() {
     BOUNDS.with(|map| map.borrow_mut().clear());
 }
 
+pub fn remove(id: &str) {
+    BOUNDS.with(|map| {
+        map.borrow_mut().remove(id);
+    });
+}
+
 pub fn probe(id: impl Into<String>) -> AnyElement {
     let id = id.into();
     canvas(

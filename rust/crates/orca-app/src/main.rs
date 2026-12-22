@@ -454,17 +454,20 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
             #[cfg(all(feature = "gate", target_os = "macos"))]
             let mut terminal = None;
             let _window = open_role_window(cx, role, |window, cx| {
-                let session = spawn_local_shell_session();
-                let term_view = cx.new(|cx| TerminalView::new(session, cx));
+                let shell = workbench_for_window(window, cx);
                 #[cfg(all(feature = "gate", target_os = "macos"))]
                 {
-                    terminal = Some(term_view.clone());
+                    terminal = shell.read(cx).tab_groups.read(cx).active_terminal_view(cx);
                 }
-                let handle = gpui::Focusable::focus_handle(term_view.read(cx), cx);
-                window.focus(&handle, cx);
-                workbench(term_view, cx)
+                shell
             });
             if let Ok(window) = &_window {
+                let quit_win = *window;
+                cx.on_app_quit(move |cx| {
+                    let _ = quit_win.update(cx, |shell, _, cx| shell.shutdown_all_terminals(cx));
+                    async {}
+                })
+                .detach();
                 route_notification_clicks(*window, cx);
                 route_launches(*window, launches, cx);
                 show_desktop_status(*window, cx);
@@ -603,7 +606,10 @@ fn spawn_local_shell_session() -> TerminalSession {
 }
 
 fn spawn_shell(scrollback: usize) -> TerminalSession {
-    let cwd = std::env::temp_dir();
+    let cwd = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir() && p.parent().is_some())
+        .unwrap_or_else(std::env::temp_dir);
     let req = ShellRequest {
         cwd: Some(cwd),
         ..Default::default()
@@ -719,6 +725,55 @@ fn encode_b64_simple(input: &[u8]) -> String {
     out
 }
 
+fn workbench_for_window(
+    window: &mut gpui::Window,
+    cx: &mut App,
+) -> gpui::Entity<orca_workbench::WorkbenchShell> {
+    use orca_workbench::*;
+    let source = catalog::load().unwrap_or_else(|e| {
+        eprintln!("Workspace catalog unavailable: {e}");
+        OrcaStateDataSource::from_catalog(&Default::default())
+    });
+    let shell = cx.new(|cx| {
+        WorkbenchShell::new(
+            &source,
+            TabGroupLayout::single(vec![WorkbenchTab {
+                id: 1,
+                workspace_id: "local".into(),
+                title: "Terminal".into(),
+                kind: WorkbenchTabKind::Terminal,
+                dirty: false,
+                pinned: false,
+                has_activity: false,
+            }]),
+            AppRailConfig::default(),
+            cx,
+        )
+    });
+    let has_ws = shell
+        .read(cx)
+        .sidebar_model
+        .read(cx)
+        .active_workspace_record(cx)
+        .is_some();
+    if has_ws {
+        shell.update(cx, |s, cx| s.bind_initial_workspace(window, cx));
+    } else {
+        let session = spawn_local_shell_session();
+        let term_view = cx.new(|cx| TerminalView::new(session, cx));
+        let handle = gpui::Focusable::focus_handle(term_view.read(cx), cx);
+        window.focus(&handle, cx);
+        shell.update(cx, |s, cx| {
+            let split = cx.new(|cx| orca_terminal_view::SplitTerminalView::new(term_view, cx));
+            s.tab_groups.update(cx, |tabs, _| {
+                tabs.attach_terminal_view_for_tab(1, split);
+            });
+        });
+    }
+    shell
+}
+
+#[cfg(feature = "headless-render")]
 fn workbench(
     term_view: gpui::Entity<TerminalView>,
     cx: &mut App,
