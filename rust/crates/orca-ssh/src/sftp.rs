@@ -14,6 +14,7 @@ use crate::error::SshError;
 const MAX_PARALLEL_DIR_UPLOADS: usize = 4;
 
 const MAX_WORKSPACE_FILE_BYTES: u64 = 10_000_000;
+const MAX_PASTE_FILE_BYTES: usize = 50 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct RemoteDirEntry {
@@ -436,6 +437,38 @@ impl SftpClient {
         Ok(buf)
     }
 
+    async fn create_private(&self, path: &str) -> Result<russh_sftp::client::fs::File, SshError> {
+        let mut attrs = FileAttributes::empty();
+        attrs.permissions = Some(0o600);
+        self.session
+            .open_with_flags_and_attributes(
+                path,
+                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE,
+                attrs,
+            )
+            .await
+            .map_err(|e| SshError::Sftp(format!("create {path}: {e}")))
+    }
+
+    /// Saves a pasted file as a new owner-only file in the host's `/tmp`, returning its path.
+    pub async fn write_temp_file(&self, name: &str, data: &[u8]) -> Result<String, SshError> {
+        if name.contains('/') || data.len() > MAX_PASTE_FILE_BYTES {
+            return Err(SshError::Sftp("Refused pasted file".into()));
+        }
+        let path = format!("/tmp/{name}");
+        let mut file = self.create_private(&path).await?;
+        let written = async {
+            file.write_all(data).await?;
+            file.shutdown().await
+        }
+        .await;
+        if let Err(error) = written {
+            let _ = self.remove_file(&path).await;
+            return Err(SshError::Sftp(format!("write {path}: {error}")));
+        }
+        Ok(path)
+    }
+
     pub async fn replace_if_unchanged(
         &self,
         path: &str,
@@ -454,17 +487,7 @@ impl SftpClient {
             .ok_or_else(|| SshError::Sftp("Missing permissions".into()))?;
         let tmp = format!("{dest}.orca-{:032x}", rand::random::<u128>());
         let err = |e: russh_sftp::client::error::Error| SshError::Sftp(e.to_string());
-        let mut attrs = FileAttributes::empty();
-        attrs.permissions = Some(0o600);
-        let mut file = self
-            .session
-            .open_with_flags_and_attributes(
-                tmp.as_str(),
-                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE,
-                attrs,
-            )
-            .await
-            .map_err(err)?;
+        let mut file = self.create_private(&tmp).await?;
         let result = async {
             file.write_all(data)
                 .await

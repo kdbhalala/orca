@@ -325,6 +325,22 @@ async fn serve(
         }
     }
 }
+fn upload_image(host: &str, png: &[u8]) -> Result<String, String> {
+    let alias = HostId::parse(host)
+        .map_err(err)?
+        .ssh_target_id()
+        .ok_or("Invalid SSH host")?;
+    catalog::runtime()?.block_on(async {
+        editor_client(&alias)
+            .await?
+            .sftp()
+            .await
+            .map_err(err)?
+            .write_temp_file(&orca_terminal_view::paste::pasted_image_name(), png)
+            .await
+            .map_err(err)
+    })
+}
 pub fn open(
     ws: &WorkspaceRecord,
     right: &Entity<RightSidebarView>,
@@ -335,6 +351,10 @@ pub fn open(
     let (resize, sizes) = mpsc::unbounded_channel();
     session.attach_transport(write, resize);
     let term = cx.new(|cx| TerminalView::new(session, cx));
+    let upload_host = ws.host_id.clone();
+    term.update(cx, |view, _| {
+        view.set_image_uploader(Arc::new(move |png| upload_image(&upload_host, &png)));
+    });
     let (tx, mut rx) = mpsc::channel(32);
     let (send, requests) = mpsc::unbounded_channel();
     let git = !ws.kind.is_folder();

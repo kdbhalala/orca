@@ -7,6 +7,7 @@ pub mod images;
 pub mod keys;
 mod layout;
 pub mod links;
+pub mod paste;
 pub mod search;
 mod search_bar;
 pub mod session;
@@ -30,6 +31,7 @@ pub use links::{
     HoveredLink, LinkSpan, detect_link_at, is_open_link_modifier, is_open_link_modifier_for,
     is_safe_url,
 };
+pub use paste::{PasteContent, paste_content};
 pub use search::{
     MAX_SEARCH_MATCHES, MatchHighlight, SearchHighlights, SearchMatch, SearchState, find_matches,
     scroll_to_match,
@@ -39,4 +41,4 @@ pub use session::{
     TerminalSessionError,
 };
 pub use split::{FocusDirection, PaneId, SplitAxis, SplitLayout, SplitNode, SplitTerminalView};
-pub use view::TerminalView;
+pub use view::{ImageUploader, TerminalView};

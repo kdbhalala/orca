@@ -16,7 +16,7 @@ alacritty_terminal = { version = "0.26.0", default-features = false }
 base64 = "0.22.1"
 flate2 = "=1.1.11"
 futures = "0.3"
-image = { version = "=0.25.10", default-features = false, features = ["png"] }
+image = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 orca-keymap = { path = "../orca-keymap" }
 orca-pty = { path = "../orca-pty" }
 orca-terminal = { path = "../orca-terminal" }
@@ -27,6 +27,7 @@ smallvec = "1.16.7"
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+uuid.workspace = true
 
 [[example]]
 name = "bench_terminal"
