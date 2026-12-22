@@ -13,6 +13,7 @@ pub(super) struct View {
     /// First visible line and how far it is scrolled above the top edge.
     pub top: usize,
     scrolling: bool,
+    has_thumb: bool,
     pub top_px: Pixels,
     pub scroll_x: Pixels,
     max_width: Pixels,
@@ -27,6 +28,7 @@ impl Default for View {
         Self {
             top: 0,
             scrolling: false,
+            has_thumb: false,
             top_px: px(0.),
             scroll_x: px(0.),
             max_width: px(0.),
@@ -352,7 +354,8 @@ impl Editor {
             y += lh * (line.wrap_boundaries.len() + 1) as f32;
         }
         let total = rope.len_lines();
-        if total > lines.len() {
+        self.view.has_thumb = total > lines.len();
+        if self.view.has_thumb {
             let thumb = height * (lines.len() as f32 / total as f32).max(0.08);
             let offset =
                 (height - thumb) * (self.view.top as f32 / (total - lines.len()) as f32).min(1.);
@@ -415,9 +418,19 @@ impl Editor {
             cx.notify();
         }
     }
+    pub fn viewport(&self) -> (Bounds<Pixels>, usize) {
+        (self.view.area, self.view.top)
+    }
+    fn end_drag(&mut self) {
+        self.view.scrolling = false;
+        self.drag = None;
+    }
+
     fn mouse_down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         w.focus(&self.focus, cx);
-        self.view.scrolling = e.position.x >= self.view.area.right() - px(10.);
+        self.end_drag();
+        self.view.scrolling =
+            self.view.has_thumb && e.position.x >= self.view.area.right() - px(10.);
         if self.view.scrolling {
             self.scroll_track(e.position.y, cx);
             return;
@@ -481,7 +494,7 @@ impl Editor {
 
     fn drag_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         if e.pressed_button != Some(MouseButton::Left) {
-            self.drag = None;
+            self.end_drag();
             return;
         }
         if self.view.scrolling {
@@ -558,7 +571,7 @@ impl Editor {
             // A click can end before the frame that starts watching the drag.
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.drag = None),
+                cx.listener(|this, _, _, _| this.end_drag()),
             )
             .on_scroll(cx.listener(Self::wheel))
             .child(Surface(cx.entity()))
@@ -642,7 +655,7 @@ impl Element for Surface {
             let this = self.0.clone();
             window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
-                    this.update(cx, |this, _| this.drag = None);
+                    this.update(cx, |this, _| this.end_drag());
                 }
             });
         }

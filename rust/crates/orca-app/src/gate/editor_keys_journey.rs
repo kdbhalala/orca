@@ -3,7 +3,7 @@
 use super::{Gate, WAIT_TIMEOUT};
 use gpui::{
     AnyWindowHandle, AppContext as _, AsyncApp, Bounds, Entity, EntityInputHandler as _, Modifiers,
-    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, point,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, point, px,
 };
 use orca_editor::Editor;
 
@@ -46,6 +46,80 @@ fn expect_end(
         text.ends_with(end),
         "{what}: expected …{end:?}, got {text:?}"
     );
+    Ok(())
+}
+
+fn mouse(gate: &Gate, event: PlatformInput, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    AnyWindowHandle::from(gate.window).update(cx, |_, w, cx| {
+        let _ = w.dispatch_event(event, cx);
+    })?;
+    Ok(())
+}
+
+async fn scrollbar(gate: &Gate, editor: &Entity<Editor>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let select_all = key("cmd-a", "ctrl-a");
+    gate.press_spec(select_all, cx)?;
+    gate.type_text("x", cx).await?;
+    gate.press_spec("home", cx)?;
+    let at = caret(gate, editor, cx)?;
+    let (area, _) = cx.read_entity(editor, |e, _| e.viewport());
+    let right = area.right() - px(4.);
+    let down = |position| {
+        PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            click_count: 1,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+            first_mouse: false,
+        })
+    };
+    let up = |position| {
+        PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            click_count: 1,
+            modifiers: Modifiers::default(),
+            button: MouseButton::Left,
+        })
+    };
+    let edge = point(right, at.top() + at.size.height / 2.);
+    mouse(gate, down(edge), cx)?;
+    mouse(gate, up(edge), cx)?;
+    gate.type_text("y", cx).await?;
+    anyhow::ensure!(
+        text(editor, cx) == "xy",
+        "Right edge should place caret at end of short line"
+    );
+    gate.press_spec(select_all, cx)?;
+    AnyWindowHandle::from(gate.window).update(cx, |_, w, cx| {
+        editor.update(cx, |e, cx| {
+            e.replace_text_in_range(None, &"line\n".repeat(200), w, cx)
+        });
+    })?;
+    gate.press_spec(key("cmd-up", "ctrl-home"), cx)?;
+    gate.frame(cx)?;
+    let track = point(right, area.top() + area.size.height / 2.);
+    mouse(gate, down(track), cx)?;
+    gate.frame(cx)?;
+    let top = cx.read_entity(editor, |e, _| e.viewport().1);
+    anyhow::ensure!(top > 0, "Scrollbar click did not scroll");
+    let outside = point(area.left() - px(60.), area.top());
+    mouse(gate, up(outside), cx)?;
+    gate.frame(cx)?;
+    mouse(
+        gate,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: outside,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }),
+        cx,
+    )?;
+    gate.frame(cx)?;
+    anyhow::ensure!(
+        cx.read_entity(editor, |e, _| e.viewport().1) == top,
+        "Unrelated drag scrolled editor"
+    );
+    mouse(gate, up(outside), cx)?;
     Ok(())
 }
 
@@ -156,6 +230,7 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
             && !doc[3..doc.len() - 1].is_empty()
             && doc[3..doc.len() - 1].trim().is_empty()
     );
+    scrollbar(gate, &editor, cx).await?;
     // Leave the file as the rest of the journey expects it.
     gate.press_spec(key("cmd-a", "ctrl-a"), cx)?;
     let undo = key("cmd-z", "ctrl-z");
