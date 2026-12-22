@@ -1,7 +1,7 @@
 use super::*;
 use gpui::AppContext as _;
 impl RightSidebarView {
-    pub(super) fn run(&mut self, action: ScAction, cx: &mut Context<Self>) {
+    pub fn run(&mut self, action: ScAction, cx: &mut Context<Self>) {
         let Some(root) = self.explorer.root.clone() else {
             return;
         };
@@ -25,7 +25,24 @@ impl RightSidebarView {
                 Ok(rt) => rt.block_on(async {
                     let runner = orca_git::GitRunner::default();
                     match &action {
-                        ScAction::Ports => ports.refresh_for_pids(&[std::process::id()]),
+                        ScAction::Ports => {
+                            let mut system = sysinfo::System::new();
+                            system.refresh_processes_specifics(
+                                sysinfo::ProcessesToUpdate::All,
+                                sysinfo::ProcessRefreshKind::new()
+                                    .with_cwd(sysinfo::UpdateKind::Always),
+                            );
+                            let root = root.canonicalize().map_err(|e| e.to_string())?;
+                            let pids = system
+                                .processes()
+                                .values()
+                                .filter(|p| p.cwd().is_some_and(|cwd| cwd.starts_with(&root)))
+                                .map(|p| p.pid().as_u32())
+                                .collect::<Vec<_>>();
+                            if !pids.is_empty() {
+                                ports.refresh_for_pids(&pids)
+                            }
+                        }
                         ScAction::Search => search.run_search_async(&root).await,
                         ScAction::Refresh => sc.refresh_async(&runner, &root).await,
                         ScAction::Commit => sc.commit_async(&runner).await?,

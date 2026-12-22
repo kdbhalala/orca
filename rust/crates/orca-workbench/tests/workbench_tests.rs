@@ -282,3 +282,68 @@ fn agent_status_tick_notifies_only_target_row_entity() {
     assert_eq!(other_stats.notify_count(), 0);
     assert_eq!(sidebar_stats.notify_count(), 0);
 }
+
+#[test]
+fn jump_selects_typed_workspace() {
+    let mut cx = TestAppContext::single();
+    cx.update(|cx| {
+        AppStore::init(cx, ThemeScheme::Dark);
+        WindowRegistry::init(cx, None);
+    });
+    let window = cx.add_window(|w, cx| {
+        let shell = orca_workbench::WorkbenchShell::new(
+            &FixtureDataSource::demo(),
+            TabGroupLayout::demo(),
+            Default::default(),
+            cx,
+        );
+        shell.keyboard.focus(w, cx);
+        shell
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(
+        window.into(),
+        if cfg!(target_os = "macos") {
+            "cmd-j s c r a t c h enter"
+        } else {
+            "ctrl-shift-j s c r a t c h enter"
+        },
+    );
+    cx.read_window(&window, |view, cx| {
+        assert_eq!(
+            view.read(cx)
+                .sidebar_model
+                .read(cx)
+                .active_workspace_record(cx)
+                .unwrap()
+                .name
+                .as_ref(),
+            "scratchpad"
+        )
+    })
+    .unwrap();
+}
+
+#[test]
+fn palette_matches_paths_branches_projects_and_unicode() {
+    use orca_workbench::palette::rank;
+    let mut items = FixtureDataSource::demo().load_snapshot().workspaces;
+    items.truncate(2);
+    items[0].name = "𠮷-田.txt".into();
+    items[0].branch = Some("demo/notification-revamp".into());
+    items[0].project_id = "acme/orca".into();
+    let full = "/work/centralized-notification/src/app.ts";
+    items[0].path = Some(full.into());
+    items[1].name = "centralized".into();
+    assert_eq!(rank("centralized", &items), [1, 0]);
+    for q in [
+        full,
+        "src/app.ts",
+        "notification-revamp",
+        "acme/orca",
+        "𠮷田",
+    ] {
+        assert_eq!(rank(q, &items), [0]);
+    }
+    assert!(rank("𠮷𠮷", &items).is_empty());
+}

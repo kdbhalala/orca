@@ -179,7 +179,7 @@ fn invalid_entries_and_malformed_jsonc_report_clear_diagnostics_without_panickin
     let conflict = r#"{
         "version": 1,
         "keybindings": {
-            "worktree.quickOpen": "Mod+K"
+            "worktree.quickOpen": "Mod+J"
         }
     }"#;
     let snap = parse_keybinding_str(

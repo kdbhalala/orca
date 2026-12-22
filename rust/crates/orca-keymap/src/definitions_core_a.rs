@@ -62,7 +62,11 @@ pub(crate) const CORE_A: &[KeybindingDefinition] = &[
         "Search everything",
         "Global",
         KeybindingScope::Global,
-        PlatformBindings::same(&["Mod+K"]),
+        PlatformBindings {
+            darwin: &["Mod+J"],
+            linux: &["Mod+Shift+J"],
+            win32: &["Mod+Shift+J"],
+        },
     ),
     KeybindingDefinition {
         allow_in_text_field_non_default: true,

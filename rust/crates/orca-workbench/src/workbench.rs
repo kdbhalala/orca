@@ -24,14 +24,15 @@ use crate::tab_groups::TabGroupLayout;
 
 /// Top-level workbench shell composing slice 1 components.
 pub struct WorkbenchShell {
+    pub catalog_path: Result<std::path::PathBuf, String>,
+    pub keyboard: gpui::FocusHandle,
     pub sidebar_model: Entity<SidebarModel>,
     pub rail: Entity<AppRailView>,
     pub sidebar: Entity<LeftSidebarView>,
     pub tab_groups: Entity<TabGroupTreeView>,
     pub status_bar: Entity<StatusBarView>,
     pub right: Entity<RightSidebarView>,
-    pub(crate) dialog: Option<crate::palette::Dialog>,
-    pub(crate) registry: orca_state::workspace::WorkspaceRegistry,
+    pub dialog: Option<crate::palette::Dialog>,
     pub(crate) select: crate::sidebar::OnSelectWorkspace,
     sidebar_open: bool,
     zoom_factor: f32,
@@ -82,6 +83,8 @@ impl WorkbenchShell {
         let tab_groups = cx.new(|_| TabGroupTreeView::new(tab_layout));
 
         Self {
+            catalog_path: crate::catalog::catalog_root(),
+            keyboard: cx.focus_handle(),
             sidebar_model,
             rail,
             sidebar,
@@ -89,7 +92,6 @@ impl WorkbenchShell {
             status_bar,
             right,
             dialog: None,
-            registry: Default::default(),
             select: on_select,
             sidebar_open: true,
             zoom_factor: 1.0,
@@ -172,7 +174,11 @@ impl WorkbenchShell {
                 div()
                     .id("add-workspace")
                     .cursor_pointer()
-                    .child("+ Workspace")
+                    .child(
+                        Button::new("workspace-button", "+ Workspace")
+                            .variant(orca_ui::primitives::ButtonVariant::Outline)
+                            .build(theme),
+                    )
                     .on_click(cx.listener(|s, _, _, cx| s.open_dialog(true, cx))),
             )
             .child(
@@ -266,6 +272,7 @@ impl Render for WorkbenchShell {
                         .flex_shrink_0(),
                 ),
             )
+            .track_focus(&self.keyboard)
             .capture_key_down(cx.listener(Self::key))
             .children(self.overlay(&theme, cx))
     }
