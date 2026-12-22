@@ -74,12 +74,6 @@ impl Gate {
                     self.shot(&format!("diff-select-{mode}-{theme}"), cx)?;
                     println!("copied {mode} {}", self.copied(&view, cx)?);
                 }
-                view.update(cx, |v, cx| v.fixture_mode("unified", cx));
-                self.frame(cx)?;
-                self.pointer((500., 171.), None, cx)?;
-                self.frame(cx)?;
-                self.shot(&format!("diff-hover-{theme}"), cx)?;
-                self.pointer((5., 5.), None, cx)?;
             }
         } else {
             let mut samples = Frames::default();
@@ -99,8 +93,23 @@ impl Gate {
             let rss = std::process::Command::new("/bin/ps")
                 .args(["-o", "rss=", "-p", &std::process::id().to_string()])
                 .output()?;
+            // Live refresh: one file rewritten every 50 ms, each result drawn.
+            let cpu = cpu_seconds()?;
+            let live = Instant::now();
+            for i in 0..60 {
+                let text = std::fs::read_to_string("file0.rs")?;
+                let (from, to) = if i % 2 == 0 {
+                    ("25;", "26;")
+                } else {
+                    ("26;", "25;")
+                };
+                std::fs::write("file0.rs", text.replace(from, to))?;
+                self.pause(Duration::from_millis(50), cx).await;
+                self.frame(cx)?;
+            }
+            let live = (cpu_seconds()? - cpu) * 100. / live.elapsed().as_secs_f64();
             println!(
-                "diff {} {loaded} {} {} {idle} {} {} {} {} {} {}",
+                "diff {} {loaded} {} {} {idle} {} {} {} {} {} {} {} {live}",
                 first.unwrap_or_default(),
                 stats[0],
                 stats[1],
@@ -109,7 +118,8 @@ impl Gate {
                 stats[3],
                 stats[4],
                 stats[5],
-                stats[6]
+                stats[6],
+                footprint_mib()?
             );
         }
         Ok(())
@@ -171,9 +181,23 @@ impl Gate {
             window.dispatch_keystroke(key, cx);
         })?;
         let text = cx.read_entity(view, |v, cx| v.doc_text(cx));
-        let copied = text.split_once("[copied:").and_then(|(_, t)| t.split_once(']'));
+        let copied = text
+            .split_once("[copied:")
+            .and_then(|(_, t)| t.split_once(']'));
         Ok(copied.map_or_else(String::new, |(t, _)| t.replace('\n', "\\n")))
     }
+}
+
+/// Physical footprint, the figure macOS memory tools report.
+fn footprint_mib() -> anyhow::Result<f64> {
+    // SAFETY: the struct is plain data, written only by the call below.
+    let mut info: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
+    let pid = i32::try_from(std::process::id())?;
+    // SAFETY: info is writable and matches the requested flavor.
+    let status =
+        unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, (&raw mut info).cast()) };
+    anyhow::ensure!(status == 0, "proc_pid_rusage failed");
+    Ok(info.ri_phys_footprint as f64 / f64::from(1 << 20))
 }
 
 #[derive(Default)]
