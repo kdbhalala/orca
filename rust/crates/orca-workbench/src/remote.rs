@@ -22,6 +22,21 @@ fn options() -> SshClientOptions {
         ..Default::default()
     }
 }
+static SESSIONS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Weak<SshClient>>>,
+> = std::sync::LazyLock::new(Default::default);
+pub(crate) async fn editor_client(alias: &str) -> Result<Arc<SshClient>, String> {
+    if let Some(client) = SESSIONS
+        .lock()
+        .map_err(err)?
+        .get(alias)
+        .and_then(std::sync::Weak::upgrade)
+        .filter(|c| !c.is_closed())
+    {
+        return Ok(client);
+    }
+    connect(alias).await.map(Arc::new)
+}
 pub(crate) async fn connect(alias: &str) -> Result<SshClient, String> {
     if !aliases().iter().any(|h| h == alias) {
         return Err("Unknown SSH alias".into());
@@ -260,7 +275,7 @@ async fn files(client: &SshClient, path: &str) -> Result<Vec<ExplorerRow>, Strin
         .collect())
 }
 async fn serve(
-    client: SshClient,
+    client: Arc<SshClient>,
     path: String,
     git: bool,
     mut input: mpsc::UnboundedReceiver<Vec<u8>>,
@@ -346,16 +361,12 @@ pub fn open(
                     .map_err(err)?
                     .ssh_target_id()
                     .ok_or("Invalid SSH host")?;
-                serve(
-                    connect(&alias).await?,
-                    path,
-                    git,
-                    input,
-                    sizes,
-                    requests,
-                    tx.clone(),
-                )
-                .await
+                let client = Arc::new(connect(&alias).await?);
+                SESSIONS
+                    .lock()
+                    .map_err(err)?
+                    .insert(alias.to_string(), Arc::downgrade(&client));
+                serve(client, path, git, input, sizes, requests, tx.clone()).await
             })
         });
         let _ = tx.blocking_send(Event::Error(result.err().unwrap_or("Disconnected".into())));

@@ -30,7 +30,16 @@ pub fn parse(ext: &str, source: String, mut old: Option<Syntax>) -> Option<Synta
     };
     let mut parser = Parser::new();
     parser.set_language(&lang.into()).ok()?;
-    if let Some(prev) = old.as_mut() {
+    if let Some(prev) = old.as_mut()
+        && prev.source != source
+    {
+        prev.shift(source.clone());
+    }
+    finish(parser, source, old)
+}
+impl Syntax {
+    pub fn shift(&mut self, source: String) {
+        let prev = self;
         let a = &prev.source;
         let start = a
             .bytes()
@@ -53,7 +62,10 @@ pub fn parse(ext: &str, source: String, mut old: Option<Syntax>) -> Option<Synta
             old_end_position: point(a, end),
             new_end_position: point(&source, new),
         });
+        prev.source = source;
     }
+}
+fn finish(mut parser: Parser, source: String, old: Option<Syntax>) -> Option<Syntax> {
     let now = Instant::now();
     let mut stop = |_: &tree_sitter::ParseState| now.elapsed() > Duration::from_millis(60);
     let tree = parser.parse_with_options(

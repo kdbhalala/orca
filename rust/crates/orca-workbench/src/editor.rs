@@ -12,12 +12,12 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 impl File {
-    async fn ssh(&self, host: &str) -> Result<orca_ssh::SshClient, String> {
+    async fn ssh(&self, host: &str) -> Result<Arc<orca_ssh::SshClient>, String> {
         let alias = HostId::parse(host)
             .map_err(err)?
             .ssh_target_id()
             .ok_or("Invalid SSH host")?;
-        remote::connect(&alias).await
+        remote::editor_client(&alias).await
     }
 }
 impl Storage for File {

@@ -89,6 +89,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
     })?;
     let model = cx.read_window(&window, |v, cx| v.read(cx).sidebar_model.clone())?;
+    let workspaces = cx.update(|cx| model.read(cx).row_states.len());
+    assert_eq!(workspaces, 500);
     // Warm-up draw.
     cx.update_window(window.into(), |_, window, cx| {
         window.draw(cx).clear(cx);
@@ -232,7 +234,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     println!(
         "{{\
-\"workspaces\":500,\
+\"workspaces\":{workspaces},\
 \"active_agents\":20,\
 \"flattened_rows\":{row_count},\
 \"single_tick_sidebar_notifies\":{single_tick_sidebar_notifies},\
