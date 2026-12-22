@@ -407,6 +407,8 @@ pub fn open(
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_default();
+    // Weak, so this handle does not keep the request loop of a closed tab alive.
+    let mine = send.downgrade();
     let _ = send.send(Request::Files(path.clone()));
     if git {
         let _ = send.send(Request::Git(ScAction::Refresh, String::new(), false));
@@ -455,51 +457,106 @@ pub fn open(
                 break;
             }
             let _ = panel.update(cx, |r, cx| {
-                match event {
-                    Event::Files(dir, mut rows) => {
-                        if dir != root
-                            && let Some((parent, _)) = dir.rsplit_once('/')
-                        {
-                            rows.insert(
-                                0,
-                                ExplorerRow {
-                                    path: parent.into(),
-                                    rel_path: "..".into(),
-                                    name: "..".into(),
-                                    depth: 0,
-                                    is_directory: true,
-                                    is_symlink: false,
-                                    expanded: false,
-                                },
-                            );
-                        }
-                        r.explorer.root_label = dir.into();
-                        r.explorer.error = None;
-                        r.explorer.flat_rows = rows;
-                    }
-                    Event::Git(status, committed) => {
-                        r.source_control.busy = false;
-                        r.source_control.error = None;
-                        if committed {
-                            r.source_control.commit_message.clear();
-                            r.source_control.amend = false;
-                        }
-                        r.source_control.entries = status.entries;
-                        r.source_control.branch = status.branch;
-                    }
-                    Event::Error(msg) => {
-                        r.explorer.error = Some(msg.clone().into());
-                        r.source_control.error = Some(msg.into());
-                        r.source_control.busy = false;
-                    }
-                    _ => return,
+                if apply_to_panel(r, &mine, &root, event) {
+                    cx.notify();
                 }
-                cx.notify()
             });
         }
     })
     .detach();
     term
+}
+
+/// The right panel is shared by all workspaces, so a reply lands only while the session that
+/// asked still owns it. Returns whether the panel changed.
+fn apply_to_panel(
+    r: &mut RightSidebarView,
+    from: &mpsc::WeakUnboundedSender<Request>,
+    root: &str,
+    event: Event,
+) -> bool {
+    let owns_panel = from
+        .upgrade()
+        .zip(r.remote.as_ref())
+        .is_some_and(|(mine, shown)| mine.same_channel(shown));
+    if !owns_panel {
+        return false;
+    }
+    match event {
+        Event::Files(dir, mut rows) => {
+            if dir != root
+                && let Some((parent, _)) = dir.rsplit_once('/')
+            {
+                rows.insert(
+                    0,
+                    ExplorerRow {
+                        path: parent.into(),
+                        rel_path: "..".into(),
+                        name: "..".into(),
+                        depth: 0,
+                        is_directory: true,
+                        is_symlink: false,
+                        expanded: false,
+                    },
+                );
+            }
+            r.explorer.root_label = dir.into();
+            r.explorer.error = None;
+            r.explorer.flat_rows = rows;
+        }
+        Event::Git(status, committed) => {
+            r.source_control.busy = false;
+            r.source_control.error = None;
+            if committed {
+                r.source_control.commit_message.clear();
+                r.source_control.amend = false;
+            }
+            r.source_control.entries = status.entries;
+            r.source_control.branch = status.branch;
+        }
+        Event::Error(msg) => {
+            r.explorer.error = Some(msg.clone().into());
+            r.source_control.error = Some(msg.into());
+            r.source_control.busy = false;
+        }
+        Event::Output(_) => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_sessions_reply_does_not_change_the_panel() {
+        let (shown, _a) = mpsc::unbounded_channel();
+        let (hidden, _b) = mpsc::unbounded_channel();
+        let mut panel = RightSidebarView::new(false);
+        panel.remote = Some(shown.clone());
+        let reply = || Event::Error("from host".into());
+        assert!(!apply_to_panel(
+            &mut panel,
+            &hidden.downgrade(),
+            "/r",
+            reply()
+        ));
+        assert!(panel.explorer.error.is_none() && panel.source_control.error.is_none());
+        panel.remote = None;
+        assert!(!apply_to_panel(
+            &mut panel,
+            &shown.downgrade(),
+            "/r",
+            reply()
+        ));
+        panel.remote = Some(shown.clone());
+        assert!(apply_to_panel(
+            &mut panel,
+            &shown.downgrade(),
+            "/r",
+            reply()
+        ));
+    }
 }
 
 #[cfg(test)]
