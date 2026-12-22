@@ -13,13 +13,15 @@ use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use gpui::{
-    App, BorderStyle, Bounds, Corners, Edges, Element, ElementId, Font, FontFeatures, FontStyle,
-    FontWeight, GlobalElementId, Hitbox, Hsla, InspectorElementId, LayoutId, Pixels,
+    App, BorderStyle, Bounds, Corners, CursorStyle, Edges, Element, ElementId, Font, FontFeatures,
+    FontStyle, FontWeight, GlobalElementId, Hitbox, Hsla, InspectorElementId, LayoutId, Pixels,
     Point as GpuiPoint, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, font,
     point, px, quad, relative, size,
 };
 
 use crate::colors::{TerminalPalette, dim_color};
+use crate::links::HoveredLink;
+use crate::search::{MatchHighlight, SearchHighlights};
 use crate::session::{TermEventProxy, TerminalSession};
 
 const DEFAULT_LINE_HEIGHT_MULTIPLIER: f32 = 1.25;
@@ -187,13 +189,21 @@ pub struct TerminalLayoutState {
     hitbox: Hitbox,
     bounds: TerminalBounds,
     background: Hsla,
+    foreground: Hsla,
+    link_color: Hsla,
+    font_family: String,
+    font_size: Pixels,
     rects: Vec<LayoutRect>,
+    link_underlines: Vec<LayoutRect>,
     runs: Vec<BatchedTextRun>,
     cursor: Option<CursorLayout>,
     focused: bool,
+    has_hovered_link: bool,
+    preedit: Option<String>,
 }
 
 type BoundsCallback = Box<dyn FnOnce(TerminalBounds, &mut Window, &mut App)>;
+type InputCallback = Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App)>;
 
 pub struct TerminalElement {
     id: ElementId,
@@ -201,7 +211,11 @@ pub struct TerminalElement {
     style: TerminalElementStyle,
     focused: bool,
     show_cursor: bool,
+    search_highlights: Option<SearchHighlights>,
+    hovered_link: Option<HoveredLink>,
+    preedit: Option<String>,
     on_bounds: Option<BoundsCallback>,
+    on_paint_input: Option<InputCallback>,
     on_painted: Option<Box<dyn FnOnce(Instant)>>,
 }
 
@@ -219,7 +233,11 @@ impl TerminalElement {
             style,
             focused,
             show_cursor: true,
+            search_highlights: None,
+            hovered_link: None,
+            preedit: None,
             on_bounds: None,
+            on_paint_input: None,
             on_painted: None,
         }
     }
@@ -231,11 +249,38 @@ impl TerminalElement {
     }
 
     #[must_use]
+    pub fn search_highlights(mut self, highlights: Option<SearchHighlights>) -> Self {
+        self.search_highlights = highlights;
+        self
+    }
+
+    #[must_use]
+    pub fn hovered_link(mut self, link: Option<HoveredLink>) -> Self {
+        self.hovered_link = link;
+        self
+    }
+
+    #[must_use]
+    pub fn preedit(mut self, text: Option<String>) -> Self {
+        self.preedit = text;
+        self
+    }
+
+    #[must_use]
     pub fn on_bounds(
         mut self,
         f: impl FnOnce(TerminalBounds, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_bounds = Some(Box::new(f));
+        self
+    }
+
+    #[must_use]
+    pub fn on_paint_input(
+        mut self,
+        f: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_paint_input = Some(Box::new(f));
         self
     }
 
@@ -286,17 +331,30 @@ impl Element for TerminalElement {
             cb(measured, window, cx);
         }
 
-        let (rects, runs, cursor) =
-            layout_term(&self.term, &self.style, self.focused, self.show_cursor);
+        let (rects, link_underlines, runs, cursor) = layout_term(
+            &self.term,
+            &self.style,
+            self.focused,
+            self.show_cursor,
+            self.search_highlights.as_ref(),
+            self.hovered_link.as_ref(),
+        );
 
         TerminalLayoutState {
             hitbox,
             bounds: measured,
             background: self.style.palette.background,
+            foreground: self.style.palette.foreground,
+            link_color: self.style.palette.link,
+            font_family: self.style.font_family.clone(),
+            font_size: self.style.font_size,
             rects,
+            link_underlines,
             runs,
             cursor,
             focused: self.focused,
+            has_hovered_link: self.hovered_link.is_some(),
+            preedit: self.preedit.take(),
         }
     }
 
@@ -310,7 +368,12 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let _ = state.hitbox.id;
+        if let Some(cb) = self.on_paint_input.take() {
+            cb(bounds, window, cx);
+        }
+        if state.has_hovered_link {
+            window.set_cursor_style(CursorStyle::PointingHand, &state.hitbox);
+        }
         let origin = state.bounds.origin;
         let cw = state.bounds.cell_width;
         let lh = state.bounds.line_height;
@@ -318,7 +381,7 @@ impl Element for TerminalElement {
         // 1. Solid terminal background.
         window.paint_quad(fill(bounds, state.background));
 
-        // 2. Merged background & selection rects.
+        // 2. Merged background, search highlight & selection rects.
         for rect in &state.rects {
             let x = (origin.x + cw * rect.col as f32).floor();
             let y = origin.y + lh * rect.line as f32;
@@ -350,11 +413,61 @@ impl Element for TerminalElement {
             let _ = shaped.paint(pos, lh, TextAlign::Left, None, window, cx);
         }
 
+        // 4b. Full-cell hovered link underlines (avoids GPUI force_width clipping the last cell).
+        for ul in &state.link_underlines {
+            let x = origin.x + cw * ul.col as f32;
+            let y = origin.y + lh * (ul.line + 1) as f32 - px(2.0);
+            let width = cw * ul.cell_count as f32;
+            window.paint_quad(fill(
+                Bounds::new(point(x, y), size(width, px(1.0))),
+                state.link_color,
+            ));
+        }
+
         // 5. Beam, underline, or unfocused hollow cursor renders above text.
         if let Some(cursor) = state.cursor
             && !(state.focused && cursor.shape == CursorShape::Block)
         {
             paint_cursor(cursor, state.focused, origin, cw, lh, window);
+        }
+
+        // 6. Active IME preedit / dead-key composition overlay at cursor.
+        if let (Some(text), Some(cursor)) = (state.preedit.as_deref(), state.cursor)
+            && !text.is_empty()
+        {
+            let pos = point(
+                origin.x + cw * cursor.col as f32,
+                origin.y + lh * cursor.line as f32,
+            );
+            let run = TextRun {
+                len: text.len(),
+                font: Font {
+                    family: state.font_family.clone().into(),
+                    features: FontFeatures::default(),
+                    fallbacks: None,
+                    weight: FontWeight::NORMAL,
+                    style: FontStyle::Normal,
+                },
+                color: state.foreground,
+                background_color: None,
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.5),
+                    color: Some(state.foreground),
+                    wavy: false,
+                }),
+                strikethrough: None,
+            };
+            let shaped = window.text_system().shape_line(
+                text.into(),
+                state.font_size,
+                std::slice::from_ref(&run),
+                None,
+            );
+            window.paint_quad(fill(
+                Bounds::new(pos, size(shaped.width.max(cw), lh)),
+                state.background,
+            ));
+            let _ = shaped.paint(pos, lh, TextAlign::Left, None, window, cx);
         }
 
         if let Some(cb) = self.on_painted.take() {
@@ -419,7 +532,14 @@ fn layout_term(
     style: &TerminalElementStyle,
     focused: bool,
     show_cursor: bool,
-) -> (Vec<LayoutRect>, Vec<BatchedTextRun>, Option<CursorLayout>) {
+    search_highlights: Option<&SearchHighlights>,
+    hovered_link: Option<&HoveredLink>,
+) -> (
+    Vec<LayoutRect>,
+    Vec<LayoutRect>,
+    Vec<BatchedTextRun>,
+    Option<CursorLayout>,
+) {
     let guard = term.lock();
     let content = guard.renderable_content();
     let display_offset = content.display_offset as i32;
@@ -435,9 +555,12 @@ fn layout_term(
         && display_cursor_line < screen_lines;
 
     let mut rects: Vec<LayoutRect> = Vec::with_capacity(64);
+    let mut link_underlines: Vec<LayoutRect> = Vec::new();
     let mut runs: Vec<BatchedTextRun> = Vec::with_capacity(128);
     let mut current_run: Option<BatchedTextRun> = None;
     let mut cursor_is_wide = false;
+    let mut search_cursor = search_highlights.map(SearchHighlights::cursor);
+    let mut search_seeked = false;
 
     for indexed in content.display_iter {
         let pt = indexed.point;
@@ -455,6 +578,32 @@ fn layout_term(
         let is_selected = selection.is_some_and(|range| {
             range.contains_cell(&indexed, cursor_state.point, cursor_state.shape)
         });
+        let match_hl = match search_cursor.as_mut() {
+            Some(cur) => {
+                if !search_seeked {
+                    cur.seek_to(pt);
+                    search_seeked = true;
+                }
+                cur.highlight_at(pt)
+            }
+            None => MatchHighlight::None,
+        };
+        let is_hovered_link = hovered_link.is_some_and(|l| l.contains(pt));
+        if is_hovered_link {
+            if let Some(last) = link_underlines.last_mut()
+                && last.line == display_line
+                && last.col + last.cell_count as i32 == col
+            {
+                last.cell_count += 1;
+            } else {
+                link_underlines.push(LayoutRect {
+                    line: display_line,
+                    col,
+                    cell_count: 1,
+                    color: palette.link,
+                });
+            }
+        }
 
         let mut fg_color = cell.fg;
         let mut bg_color = cell.bg;
@@ -462,9 +611,13 @@ fn layout_term(
             mem::swap(&mut fg_color, &mut bg_color);
         }
 
-        // Background rect (selection overrides cell bg).
+        // Background rect (selection > active search match > search match > cell bg).
         let bg_hsla = if is_selected {
             Some(palette.selection_bg)
+        } else if match_hl == MatchHighlight::Active {
+            Some(palette.search_match_active_bg)
+        } else if match_hl == MatchHighlight::Match {
+            Some(palette.search_match_bg)
         } else if !palette.is_default_bg(bg_color) {
             Some(palette.resolve(bg_color))
         } else {
@@ -515,6 +668,10 @@ fn layout_term(
             && cursor_state.shape == CursorShape::Block
         {
             palette.cursor_text
+        } else if !is_selected && match_hl == MatchHighlight::Active {
+            palette.search_match_active_fg
+        } else if is_hovered_link && matches!(fg_color, Color::Named(NamedColor::Foreground)) {
+            palette.link
         } else if is_selected && matches!(fg_color, Color::Named(NamedColor::Foreground)) {
             palette.foreground
         } else {
@@ -608,7 +765,7 @@ fn layout_term(
         color: palette.cursor,
     });
 
-    (rects, runs, cursor)
+    (rects, link_underlines, runs, cursor)
 }
 
 fn underline_style(flags: Flags, color: Hsla) -> Option<UnderlineStyle> {
@@ -634,15 +791,6 @@ fn underline_style(flags: Flags, color: Hsla) -> Option<UnderlineStyle> {
     }
 }
 
-/// Helper used by tests to inspect viewport points without a window.
-#[cfg(test)]
-pub fn test_point(line: i32, col: usize) -> alacritty_terminal::index::Point {
-    alacritty_terminal::index::Point::new(
-        alacritty_terminal::index::Line(line),
-        alacritty_terminal::index::Column(col),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -655,7 +803,8 @@ mod tests {
             b"hello \x1b[1;31mbold\x1b[0m \x1b[3;4mital\x1b[0m \x1b[44m   \x1b[0m \xe4\xb8\xad\xf0\x9f\x9a\x80",
         );
         let style = TerminalElementStyle::new(TerminalPalette::from_theme(&OrcaTheme::dark()));
-        let (rects, runs, cursor) = layout_term(&session.term(), &style, true, true);
+        let (rects, _links, runs, cursor) =
+            layout_term(&session.term(), &style, true, true, None, None);
 
         // Background rect for `\x1b[44m   ` merged into a single rect of 3 cells.
         assert!(rects.iter().any(|r| r.cell_count == 3));

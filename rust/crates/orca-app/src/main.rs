@@ -29,6 +29,9 @@ struct LaunchConfig {
     height: f32,
     idle_ms: u64,
     print_metrics: bool,
+    search_query: Option<String>,
+    search_regex: bool,
+    hover_link: Option<(usize, usize)>,
 }
 
 impl Default for LaunchConfig {
@@ -44,6 +47,9 @@ impl Default for LaunchConfig {
             height: 800.0,
             idle_ms: 0,
             print_metrics: false,
+            search_query: None,
+            search_regex: false,
+            hover_link: None,
         }
     }
 }
@@ -98,6 +104,16 @@ fn parse_args() -> LaunchConfig {
                 }
             }
             "--print-metrics" => cfg.print_metrics = true,
+            "--search" => cfg.search_query = args.next(),
+            "--search-regex" => cfg.search_regex = true,
+            "--hover-link" => {
+                if let Some(val) = args.next()
+                    && let Some((r, c)) = val.split_once(':')
+                    && let (Ok(row), Ok(col)) = (r.parse::<usize>(), c.parse::<usize>())
+                {
+                    cfg.hover_link = Some((row, col));
+                }
+            }
             _ => {}
         }
     }
@@ -126,6 +142,9 @@ fn run_headless(cfg: LaunchConfig) -> anyhow::Result<()> {
         screenshot_path: cfg.headless_screenshot.as_deref(),
     };
     let seeded = cfg.seeded;
+    let search_query = cfg.search_query.clone();
+    let search_regex = cfg.search_regex;
+    let hover_link = cfg.hover_link;
     let metrics = if cfg.primitives {
         orca_ui::headless::render_view_offscreen(
             text_system,
@@ -148,8 +167,21 @@ fn run_headless(cfg: LaunchConfig) -> anyhow::Result<()> {
                     seed_demo_state(cx);
                 }
             },
-            |window, cx| {
-                let view = cx.new(|cx| TerminalView::new(seeded_terminal_session(), cx));
+            move |window, cx| {
+                let view = cx.new(|cx| {
+                    let mut v = TerminalView::new(seeded_terminal_session(), cx);
+                    if let Some(q) = search_query {
+                        v.open_search(cx);
+                        if search_regex {
+                            v.set_search_regex(true, cx);
+                        }
+                        v.set_search_query(q, cx);
+                    }
+                    if let Some((row, col)) = hover_link {
+                        v.set_hovered_link_at_cell(row, col, cx);
+                    }
+                    v
+                });
                 let handle = gpui::Focusable::focus_handle(view.read(cx), cx);
                 window.focus(&handle, cx);
                 view
@@ -165,8 +197,21 @@ fn run_headless(cfg: LaunchConfig) -> anyhow::Result<()> {
                     seed_demo_state(cx);
                 }
             },
-            |window, cx| {
-                let term_view = cx.new(|cx| TerminalView::new(seeded_terminal_session(), cx));
+            move |window, cx| {
+                let term_view = cx.new(|cx| {
+                    let mut v = TerminalView::new(seeded_terminal_session(), cx);
+                    if let Some(q) = search_query {
+                        v.open_search(cx);
+                        if search_regex {
+                            v.set_search_regex(true, cx);
+                        }
+                        v.set_search_query(q, cx);
+                    }
+                    if let Some((row, col)) = hover_link {
+                        v.set_hovered_link_at_cell(row, col, cx);
+                    }
+                    v
+                });
                 let handle = gpui::Focusable::focus_handle(term_view.read(cx), cx);
                 window.focus(&handle, cx);
                 cx.new(|cx| AppShell::observed(cx).with_pane_view("pane-shell", term_view.into()))
@@ -262,6 +307,8 @@ fn seeded_terminal_session() -> TerminalSession {
         "\x1b[48;2;255;120;60m  \x1b[48;2;120;200;255m  \x1b[48;2;160;120;255m  \x1b[0m\r\n",
         "\x1b[1mWide:\x1b[0m 日本語 中文 한국어 🚀 ⚡ ✓\r\n",
         "\x1b[1;33mNote:\x1b[0m \x1b[4;36mBatched glyph runs (GPUI)\x1b[0m\r\n",
+        "\x1b[1mDocs:\x1b[0m \x1b]8;id=docs;https://orca.example/terminal\x07Orca Terminal Guide\x1b]8;;\x07\r\n",
+        "\x1b[1mLink:\x1b[0m https://example.com/demo/search-and-links\r\n",
         "\r\n",
         "\x1b[1;32m$\x1b[0m echo \"GPU terminal ready\"",
     );

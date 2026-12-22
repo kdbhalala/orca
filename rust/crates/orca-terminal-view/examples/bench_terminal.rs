@@ -73,33 +73,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     drop(sessions);
 
-    // 2. `seq 1 2000000` throughput through orca-pty -> alacritty_terminal::Term
+    // 2. `seq 1 2000000` direct (line-buffered on macOS tty) and buffered (`seq 1 2000000 | cat`)
     let mut env = BTreeMap::new();
     env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
     env.insert("TERM".to_owned(), "xterm-256color".to_owned());
-    let seq_opts = PtyOptions {
-        shell_path: "/bin/sh".to_owned(),
-        shell_args: vec!["-c".to_owned(), "seq 1 2000000".to_owned()],
-        cwd: std::env::temp_dir(),
-        env: env.clone(),
-        cols: 120,
-        rows: 36,
-    };
-    let seq_session = TerminalSession::spawn_pty(seq_opts, DEFAULT_SCROLLBACK)?;
-    let seq_start = Instant::now();
-    while !seq_session.is_exited() {
-        std::thread::sleep(Duration::from_millis(1));
+    for (label, cmd) in [
+        ("seq_1_2000000", "seq 1 2000000"),
+        ("seq_1_2000000_piped_cat", "seq 1 2000000 | cat"),
+    ] {
+        let seq_opts = PtyOptions {
+            shell_path: "/bin/sh".to_owned(),
+            shell_args: vec!["-c".to_owned(), cmd.to_owned()],
+            cwd: std::env::temp_dir(),
+            env: env.clone(),
+            cols: 120,
+            rows: 36,
+        };
+        let seq_session = TerminalSession::spawn_pty(seq_opts, DEFAULT_SCROLLBACK)?;
+        let seq_start = Instant::now();
+        while !seq_session.is_exited() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let seq_elapsed = seq_start.elapsed();
+        let seq_bytes = seq_session.bytes_received();
+        let mb_per_sec = (seq_bytes as f64 / (1024.0 * 1024.0)) / seq_elapsed.as_secs_f64();
+        println!(
+            "throughput {label}: {:.1} ms ({seq_bytes} bytes, {mb_per_sec:.1} MiB/s)",
+            seq_elapsed.as_secs_f64() * 1000.0,
+        );
+        drop(seq_session);
     }
-    let seq_elapsed = seq_start.elapsed();
-    let seq_bytes = seq_session.bytes_received();
-    let mb_per_sec = (seq_bytes as f64 / (1024.0 * 1024.0)) / seq_elapsed.as_secs_f64();
-    println!(
-        "throughput seq_1_2000000: {:.1} ms ({} bytes, {:.1} MiB/s)",
-        seq_elapsed.as_secs_f64() * 1000.0,
-        seq_bytes,
-        mb_per_sec
-    );
-    drop(seq_session);
 
     // 3. Key-to-glyph latency through real raw-echo PTY + headless GPUI window draw
     let echo_opts = PtyOptions {

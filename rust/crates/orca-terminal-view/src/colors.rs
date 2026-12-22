@@ -13,6 +13,10 @@ pub struct TerminalPalette {
     pub cursor: Hsla,
     pub cursor_text: Hsla,
     pub selection_bg: Hsla,
+    pub search_match_bg: Hsla,
+    pub search_match_active_bg: Hsla,
+    pub search_match_active_fg: Hsla,
+    pub link: Hsla,
     pub ansi: [Hsla; 16],
 }
 
@@ -21,9 +25,30 @@ impl TerminalPalette {
     pub fn from_theme(theme: &OrcaTheme) -> Self {
         let fg = theme.foreground();
         let bg = theme.background();
-        let (ansi_hex, selection_bg) = match theme.scheme() {
-            ThemeScheme::Dark => (DARK_ANSI, hsla_rgba(0x3a, 0x46, 0x5c, 0.72)),
-            ThemeScheme::Light => (LIGHT_ANSI, hsla_rgba(0xbf, 0xd4, 0xf2, 0.80)),
+        let (
+            ansi_hex,
+            selection_bg,
+            search_match_bg,
+            search_match_active_bg,
+            search_match_active_fg,
+            link,
+        ) = match theme.scheme() {
+            ThemeScheme::Dark => (
+                DARK_ANSI,
+                hsla_rgba(0x3a, 0x46, 0x5c, 0.72),
+                hsla_rgba(0xe5, 0xc0, 0x7b, 0.34),
+                hsla_rgba(0xf5, 0x9e, 0x0b, 0.92),
+                hsla_rgb(0x11, 0x13, 0x18),
+                hsla_rgb(0x61, 0xaf, 0xef),
+            ),
+            ThemeScheme::Light => (
+                LIGHT_ANSI,
+                hsla_rgba(0xbf, 0xd4, 0xf2, 0.80),
+                hsla_rgba(0xf5, 0x9e, 0x0b, 0.28),
+                hsla_rgba(0xd9, 0x77, 0x06, 0.92),
+                hsla_rgb(0xff, 0xff, 0xff),
+                hsla_rgb(0x09, 0x69, 0xda),
+            ),
         };
         let mut ansi = [fg; 16];
         for (slot, &[r, g, b]) in ansi.iter_mut().zip(ansi_hex.iter()) {
@@ -35,6 +60,10 @@ impl TerminalPalette {
             cursor: fg,
             cursor_text: bg,
             selection_bg,
+            search_match_bg,
+            search_match_active_bg,
+            search_match_active_fg,
+            link,
             ansi,
         }
     }

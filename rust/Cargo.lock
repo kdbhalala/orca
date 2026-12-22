@@ -5920,6 +5920,7 @@ dependencies = [
  "orca-terminal",
  "orca-theme",
  "orca-ui",
+ "regex",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

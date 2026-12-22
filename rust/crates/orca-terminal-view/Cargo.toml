@@ -18,6 +18,7 @@ orca-pty = { path = "../orca-pty" }
 orca-terminal = { path = "../orca-terminal" }
 orca-theme = { path = "../orca-theme" }
 orca-ui = { path = "../orca-ui" }
+regex = "1.13.2"
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

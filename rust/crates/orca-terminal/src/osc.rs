@@ -62,7 +62,21 @@ impl OscScanner {
     }
 
     pub fn scan(&mut self, data: &[u8], out: &mut Vec<OscEvent>) {
-        for &b in data {
+        let mut i = 0;
+        let len = data.len();
+        while i < len {
+            if self.state == State::Ground && self.marks == [0; 2] {
+                match data[i..].iter().position(|&b| b == 0x1b) {
+                    Some(rel) => {
+                        self.state = State::Esc;
+                        i += rel + 1;
+                    }
+                    None => break,
+                }
+                continue;
+            }
+            let b = data[i];
+            i += 1;
             match self.state {
                 State::Ground => {
                     if b == 0x1b {

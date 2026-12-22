@@ -15,9 +15,12 @@ pub enum TerminalShortcut {
     Copy,
     Paste,
     SelectAll,
+    Search,
+    SearchNext,
+    SearchPrev,
 }
 
-/// Detect copy/paste/select-all using Cmd on macOS and Ctrl+Shift on Linux/Windows.
+/// Detect terminal shortcuts using Cmd on macOS and Ctrl+Shift / F3 on Linux/Windows.
 #[must_use]
 pub fn match_shortcut(ks: &Keystroke) -> Option<TerminalShortcut> {
     match_shortcut_for(ks, cfg!(target_os = "macos"))
@@ -27,41 +30,67 @@ pub fn match_shortcut(ks: &Keystroke) -> Option<TerminalShortcut> {
 #[must_use]
 pub fn match_shortcut_for(ks: &Keystroke, is_mac: bool) -> Option<TerminalShortcut> {
     let m = &ks.modifiers;
-    let is_mod = if is_mac {
-        m.platform && !m.control && !m.alt && !m.shift
-    } else {
-        m.control && m.shift && !m.platform && !m.alt
-    };
-    if !is_mod {
+    let key = ks.key.to_ascii_lowercase();
+    if is_mac {
+        if m.platform && !m.control && !m.alt && !m.shift {
+            return match key.as_str() {
+                "c" => Some(TerminalShortcut::Copy),
+                "v" => Some(TerminalShortcut::Paste),
+                "a" => Some(TerminalShortcut::SelectAll),
+                "f" => Some(TerminalShortcut::Search),
+                "g" => Some(TerminalShortcut::SearchNext),
+                _ => None,
+            };
+        }
+        if m.platform && m.shift && !m.control && !m.alt && key == "g" {
+            return Some(TerminalShortcut::SearchPrev);
+        }
         return None;
     }
-    match ks.key.to_ascii_lowercase().as_str() {
-        "c" => Some(TerminalShortcut::Copy),
-        "v" => Some(TerminalShortcut::Paste),
-        "a" => Some(TerminalShortcut::SelectAll),
-        _ => None,
+
+    if m.control && m.shift && !m.platform && !m.alt {
+        return match key.as_str() {
+            "c" => Some(TerminalShortcut::Copy),
+            "v" => Some(TerminalShortcut::Paste),
+            "a" => Some(TerminalShortcut::SelectAll),
+            "f" => Some(TerminalShortcut::Search),
+            _ => None,
+        };
     }
+    if !m.control && !m.platform && !m.alt && key == "f3" {
+        return Some(if m.shift {
+            TerminalShortcut::SearchPrev
+        } else {
+            TerminalShortcut::SearchNext
+        });
+    }
+    None
 }
 
 /// Encode clipboard text for PTY write, honoring DECSET 2004 bracketed paste.
-/// Strips embedded paste-end/start markers so untrusted clipboard text cannot escape bracketed mode.
+/// Strips every raw ESC (`0x1b`) so nested or malformed sequences cannot escape bracketed mode
+/// or inject terminal control sequences.
 #[must_use]
 pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        let sanitized = text
-            .replace(BRACKETED_PASTE_END, "")
-            .replace(BRACKETED_PASTE_START, "");
         let mut out = Vec::with_capacity(
-            BRACKETED_PASTE_START.len() + sanitized.len() + BRACKETED_PASTE_END.len(),
+            BRACKETED_PASTE_START.len() + text.len() + BRACKETED_PASTE_END.len(),
         );
         out.extend_from_slice(BRACKETED_PASTE_START.as_bytes());
-        out.extend_from_slice(sanitized.as_bytes());
+        for &b in text.as_bytes() {
+            if b != 0x1b {
+                out.push(b);
+            }
+        }
         out.extend_from_slice(BRACKETED_PASTE_END.as_bytes());
         out
     } else {
         let mut out = Vec::with_capacity(text.len());
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                continue;
+            }
             if c == '\n' {
                 out.push(b'\r');
             } else if c == '\r' && chars.peek() == Some(&'\n') {
@@ -352,9 +381,24 @@ mod tests {
     fn bracketed_paste_wraps_and_strips_escape_injection() {
         let payload = "hello\x1b[201~;rm -rf /";
         let wrapped = encode_paste(payload, TermMode::BRACKETED_PASTE);
-        assert_eq!(wrapped, b"\x1b[200~hello;rm -rf /\x1b[201~");
+        assert_eq!(wrapped, b"\x1b[200~hello[201~;rm -rf /\x1b[201~");
         let plain = encode_paste("a\r\nb\nc", TermMode::empty());
         assert_eq!(plain, b"a\rb\rc");
+    }
+
+    #[test]
+    fn paste_strips_nested_escape_sequences_in_bracketed_and_plain_modes() {
+        let nested = "x\x1b[20\x1b[201~1~y\x1b[200~z";
+        let bracketed = encode_paste(nested, TermMode::BRACKETED_PASTE);
+        assert!(
+            !bracketed[BRACKETED_PASTE_START.len()..bracketed.len() - BRACKETED_PASTE_END.len()]
+                .contains(&0x1b)
+        );
+        assert_eq!(bracketed, b"\x1b[200~x[20[201~1~y[200~z\x1b[201~");
+
+        let plain = encode_paste(nested, TermMode::empty());
+        assert!(!plain.contains(&0x1b));
+        assert_eq!(plain, b"x[20[201~1~y[200~z");
     }
 
     #[test]
