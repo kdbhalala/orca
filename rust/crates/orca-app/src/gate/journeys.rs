@@ -276,6 +276,66 @@ impl Gate {
 
 pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
     match name {
+        "golden-restart-terminals" => {
+            let first = std::env::var_os("GATE_FIRST").is_some();
+            let path = std::env::current_dir()?.join("shell-pids");
+            if first {
+                gate.run_shell_command("echo restored-$$", cx).await?;
+                let pid = cx
+                    .read_entity(&gate.term, |t, _| t.session().pid())
+                    .ok_or_else(|| anyhow::anyhow!("Missing shell PID"))?;
+                gate.wait_term_contains(&format!("restored-{pid}"), WAIT_TIMEOUT, cx)
+                    .await?;
+                gate.press_spec("cmd-d", cx)?;
+                gate.frame(cx)?;
+                let other = gate.active_term(cx);
+                gate.wait(&other, super::prompt_visible, cx).await?;
+                gate.run_shell_command("echo restored-$$", cx).await?;
+            }
+            let mut ids = gate.window.update(cx, |shell, _, cx| {
+                shell
+                    .tab_groups
+                    .read(cx)
+                    .all_terminal_views(cx)
+                    .iter()
+                    .filter_map(|v| v.read(cx).session().pid())
+                    .collect::<Vec<_>>()
+            })?;
+            ids.sort_unstable();
+            anyhow::ensure!(ids.len() == 2, "Expected two shells");
+            if first {
+                std::fs::write(&path, format!("{ids:?}"))?;
+            } else {
+                anyhow::ensure!(
+                    std::fs::read_to_string(path)? == format!("{ids:?}"),
+                    "Shell PIDs changed"
+                );
+            }
+            gate.wait_for(
+                "restored screens",
+                |cx| {
+                    gate.window
+                        .update(cx, |shell, _, cx| {
+                            shell
+                                .tab_groups
+                                .read(cx)
+                                .all_terminal_views(cx)
+                                .iter()
+                                .all(|v| {
+                                    let s = v.read(cx).session();
+                                    s.pid().is_some_and(|pid| {
+                                        s.visible_text().contains(&format!("restored-{pid}"))
+                                    })
+                                })
+                        })
+                        .unwrap_or(false)
+                },
+                WAIT_TIMEOUT,
+                cx,
+            )
+            .await?;
+            Ok(())
+        }
         "golden-fresh-profile-terminal" => fresh_profile_terminal(gate, cx).await,
         "golden-shell-command" => shell_command(gate, cx).await,
         "golden-agent-tui-launch" => agent_tui_launch(gate, cx).await,

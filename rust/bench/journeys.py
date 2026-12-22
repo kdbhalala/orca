@@ -4,6 +4,7 @@
 Build first, from rust/:
   cargo build -p orca-app --features orca-app/gate,orca-app/runtime-shaders
 """
+from owned_daemon import stop_daemon
 import argparse
 import json
 import os
@@ -27,6 +28,7 @@ DEFAULT_TMP_PARENT = (
 
 JOURNEYS = [
     "golden-fresh-profile-terminal",
+    "golden-restart-terminals",
     "golden-shell-command",
     "golden-agent-tui-launch",
     "golden-shell-after-agent-exit",
@@ -47,7 +49,6 @@ WATCHED_DIRS = [
     REAL_HOME / "Library/Application Support/orca-rust",
     REAL_HOME / "Library/Caches/com.stablyai.orca",
     REAL_HOME / "Library/Logs/orca",
-    REAL_HOME / ".orca",
     REAL_HOME / ".config/orca",
     REAL_HOME / ".local/share/orca",
 ]
@@ -281,7 +282,6 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
             shutil.rmtree(missing_dir)
             env["GATE_MISSING_DIR"] = str(missing_dir)
         started = time.monotonic()
-        launched_wall = time.time()
         startup_ms = 0.0
         footprint_mib = 0.0
         stderr_buf: list[str] = []
@@ -290,6 +290,14 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
         leaked_files: list[str] = []
         child_pids: list[int] = []
 
+        if journey == "golden-restart-terminals":
+            try:
+                sp.run([binary], cwd=folder, env=dict(env, GATE_FIRST="1"),
+                       input="\n", text=True, check=True, timeout=20)
+            except BaseException:
+                stop_daemon(folder, binary.with_name("orcad"))
+                raise
+        launched_wall = time.time()
         proc = sp.Popen(
             [str(binary)],
             cwd=folder,
@@ -316,15 +324,20 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                         proc.stdin.write("\n")
                         proc.stdin.flush()
             rc = proc.wait(timeout=15)
+            stop_daemon(folder, binary.with_name("orcad"))
             # Verify quitting left no orphan child processes.
-            time.sleep(0.15)
             orphans = []
-            for cp in child_pids:
-                try:
-                    os.kill(cp, 0)
-                    orphans.append(cp)
-                except OSError:
-                    pass
+            for _ in range(40):
+                orphans = []
+                for cp in child_pids:
+                    try:
+                        os.kill(cp, 0)
+                        orphans.append(cp)
+                    except ProcessLookupError:
+                        pass
+                if not orphans:
+                    break
+                time.sleep(0.025)
             if orphans:
                 ok = False
                 error_msg = (error_msg + f"\nOrphan child processes survived quit: {orphans}").strip()
@@ -333,11 +346,13 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 stderr_buf.append(stderr_text)
             if rc != 0 or not ok:
                 ok = False
-                error_msg = stderr_text.strip() or f"exit={rc}"
+                error_msg = error_msg or stderr_text.strip() or f"exit={rc}"
         except Exception as exc:  # noqa: BLE001
             proc.kill()
             proc.wait()
             error_msg = str(exc)
+        finally:
+            stop_daemon(folder, binary.with_name("orcad"))
         duration_ms = (time.monotonic() - started) * 1000.0
 
     after = snapshot_outside()

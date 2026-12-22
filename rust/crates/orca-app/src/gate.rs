@@ -270,7 +270,11 @@ impl Gate {
     async fn cat(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         let mut frames = vec![];
         let start = Instant::now();
-        self.write(&self.term, "cat payload; printf 'END%s\\n' MARK\r", cx);
+        self.write(
+            &self.term,
+            "cat \"$HOME/payload\" && printf 'END%s\\n' MARK\r",
+            cx,
+        );
         while !cx.read_entity(&self.term, |t, _| {
             t.session().visible_text().contains("ENDMARK")
         }) {
