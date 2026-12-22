@@ -1,6 +1,9 @@
 //! Local WSL cutovers are separate from the profile database. The host owns
 //! project transfer and acknowledges each step only after its effects are durable.
-use crate::{Error, Result, schema::sha256_hex};
+use crate::{
+    Error, Result,
+    schema::{canonical_json, sha256_hex},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -73,7 +76,7 @@ impl Cutover {
         if record["version"] != version
             || source["kind"] != "local-wsl"
             || record["journalKey"] != format!("local-wsl:{}", distro.to_lowercase())
-            || record["manifestSha256"] != sha256_hex(&serde_json::to_string(&unsigned)?)
+            || record["manifestSha256"] != sha256_hex(&canonical_json(&Value::Object(unsigned))?)
             || ["migrationId", "destinationEnvironmentId", "manifestSha256"]
                 .iter()
                 .any(|k| {

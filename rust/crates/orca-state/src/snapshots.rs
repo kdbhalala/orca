@@ -2,6 +2,7 @@
 //! Saves only on change and exposes a content ETag so syncs can skip unchanged payloads.
 use crate::{
     error::Result,
+    schema::canonical_json,
     store::{ProfileStateStore, WriteResult},
     types::{DomainMutation, domains},
 };
@@ -11,9 +12,10 @@ use std::collections::BTreeMap;
 
 pub type SnapshotMap = BTreeMap<String, Value>;
 
-/// Stable content hash; `serde_json` orders object keys, so equal content gives equal ETags.
+/// Stable content hash independent of `serde_json/preserve_order` key ordering.
 pub fn etag(snapshot: &Value) -> String {
-    let digest = Sha256::digest(snapshot.to_string().as_bytes());
+    let bytes = canonical_json(snapshot).unwrap_or_else(|_| snapshot.to_string());
+    let digest = Sha256::digest(bytes.as_bytes());
     digest[..12].iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -108,4 +110,21 @@ async fn write(
             vec![DomainMutation::set_typed(domain, map)?],
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Map;
+
+    #[test]
+    fn etag_is_independent_of_object_key_insertion_order() {
+        let mut a = Map::new();
+        a.insert("z".to_owned(), Value::from(1));
+        a.insert("a".to_owned(), Value::from(2));
+        let mut b = Map::new();
+        b.insert("a".to_owned(), Value::from(2));
+        b.insert("z".to_owned(), Value::from(1));
+        assert_eq!(etag(&Value::Object(a)), etag(&Value::Object(b)));
+    }
 }
