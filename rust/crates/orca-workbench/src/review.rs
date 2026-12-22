@@ -1,6 +1,7 @@
 mod backend;
 mod code_row;
 mod comments;
+mod images;
 mod navigation;
 mod refresh;
 mod selection;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 const LINE: f32 = 18.;
 
 pub struct Review {
+    images: images::Images,
     target: Target,
     tabs: Option<WeakEntity<TabGroupTreeView>>,
     wrap: bool,
@@ -135,7 +137,9 @@ impl Review {
         out
     }
     fn new(target: Target, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|v, cx| v.images.clear(cx)).detach();
         Self {
+            images: Default::default(),
             target,
             tabs: None,
             wrap: false,
@@ -275,6 +279,19 @@ impl Review {
                         .child(doc.path.clone()),
                 )
                 .child(format!("+{} −{}", doc.counts.0, doc.counts.1))
+                .when(images::supported(&doc.path), |bar| {
+                    bar.child(
+                        button(if self.images.index == Some(i) {
+                            "Hide image"
+                        } else {
+                            "Show image"
+                        })
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            cx.stop_propagation();
+                            v.show_image((v.images.index != Some(i)).then_some(i), cx)
+                        })),
+                    )
+                })
                 .when(doc.bytes.is_some() && !doc.staged, |b| {
                     b.child(
                         button("Open in editor").on_click(cx.listener(move |v, _, _, cx| {
@@ -621,6 +638,9 @@ impl Render for Review {
             })
             .when(self.draft.is_some() && insert.is_none(), |el| {
                 el.child(self.composer(true, cx))
+            })
+            .when(self.images.index.is_some(), |el| {
+                el.child(self.images.render(self.side))
             })
             .when(self.show_files, |el| el.child(self.files(cx)))
             .child(

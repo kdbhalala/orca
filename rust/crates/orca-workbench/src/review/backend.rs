@@ -29,7 +29,7 @@ impl Target {
             host: self.host.clone(),
         }
     }
-    async fn ssh(&self, cmd: &str) -> Result<Vec<u8>, String> {
+    pub(super) async fn ssh(&self, cmd: &str) -> Result<Vec<u8>, String> {
         let id = HostId::parse(self.host.as_deref().ok_or("Missing host")?)
             .map_err(err)?
             .ssh_target_id()
@@ -37,7 +37,7 @@ impl Target {
         let c = remote::editor_client(&id).await?;
         remote::run(&c, &format!("cd {} && {cmd}", quote(&self.root))).await
     }
-    fn snapshot(&self, path: &str) -> Result<Vec<u8>, String> {
+    pub(super) fn snapshot(&self, path: &str) -> Result<Vec<u8>, String> {
         let file = self.file(path);
         if self.host.is_some() {
             catalog::runtime()?.block_on(self.ssh(&format!(
