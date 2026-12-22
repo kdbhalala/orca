@@ -99,10 +99,8 @@ fn thread_ms() -> f64 {
         tv_nsec: 0,
     };
     // SAFETY: ts is a writable timespec for the duration of the call.
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) },
-        0
-    );
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    assert_eq!(status, 0);
     ts.tv_sec as f64 * 1000. + ts.tv_nsec as f64 / 1e6
 }
 

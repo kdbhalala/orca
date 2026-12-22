@@ -295,6 +295,7 @@ impl Gate {
 
 pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
     match name {
+        "golden-markdown-preview" => markdown_journey::run(gate, cx).await,
         "golden-restart-terminals" => restart::run(gate, cx).await,
         "golden-settings-persist" => settings::run(gate, cx).await,
         "golden-review-checks" => checks::run(gate, cx).await,
@@ -684,8 +685,17 @@ async fn file_open_edit_save(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<(
         cx,
     )
     .await?;
-    // Focus editor via mouse click inside the tab body.
+    // Focus editor via mouse click inside the tab body; Markdown opens in preview.
     gate.click("tab-body-1", cx).await?;
+    gate.press_spec(
+        if cfg!(target_os = "macos") {
+            "cmd-shift-v"
+        } else {
+            "ctrl-shift-v"
+        },
+        cx,
+    )?;
+    gate.frame(cx)?;
     gate.press_spec("end", cx)?;
     gate.press_spec("enter", cx)?;
     gate.type_text(sentinel, cx).await?;
@@ -1126,6 +1136,8 @@ use workspace_journeys::{
 mod checks;
 #[path = "editor_keys_journey.rs"]
 mod editor_keys;
+#[path = "markdown_journey.rs"]
+mod markdown_journey;
 #[path = "restart.rs"]
 mod restart;
 #[path = "settings_journey.rs"]
