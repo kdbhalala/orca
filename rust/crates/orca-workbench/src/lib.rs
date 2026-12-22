@@ -35,6 +35,8 @@ pub use workbench::WorkbenchShell;
 
 pub mod catalog;
 mod editor;
+#[cfg(feature = "gate")]
+pub mod gate_bounds;
 pub mod palette;
 mod remote;
 pub mod review;

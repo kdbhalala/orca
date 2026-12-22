@@ -56,6 +56,30 @@ impl TabGroupTreeView {
     }
 }
 impl Review {
+    #[cfg(feature = "gate")]
+    pub fn doc_text(&self) -> String {
+        let mut out = String::new();
+        for (_, row) in &self.rows {
+            match row {
+                Row::Code(old, new) => {
+                    for line in [old.as_ref(), new.as_ref()].into_iter().flatten() {
+                        out.push(line.sign);
+                        out.push(' ');
+                        out.push_str(&line.text);
+                        out.push('\n');
+                    }
+                }
+                Row::File => {
+                    if let Some(doc) = self.docs.first() {
+                        out.push_str(&doc.path);
+                        out.push('\n');
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
     fn new(target: Target, cx: &mut Context<Self>) -> Self {
         Self {
             target,

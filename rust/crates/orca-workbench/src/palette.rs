@@ -304,9 +304,10 @@ impl WorkbenchShell {
         if d.create {
             let mut modes = div().flex().gap_2();
             for (git, label) in [(false, "Folder"), (true, "Git worktree")] {
-                modes = modes.child(
-                    div()
+                modes = modes.child({
+                    let el = div()
                         .id(("mode", git as usize))
+                        .relative()
                         .child(
                             Button::new(
                                 label,
@@ -333,8 +334,11 @@ impl WorkbenchShell {
                                 d.error.clear();
                                 cx.notify()
                             }
-                        })),
-                );
+                        }));
+                    #[cfg(feature = "gate")]
+                    let el = el.child(crate::gate_bounds::probe(format!("mode-{}", git as usize)));
+                    el
+                });
             }
             let current = d
                 .hosts
@@ -387,9 +391,10 @@ impl WorkbenchShell {
             .enumerate()
             .take(if d.git { 3 } else { 1 })
             {
-                panel = panel.child(
-                    div()
+                panel = panel.child({
+                    let el = div()
                         .id(("field", i))
+                        .relative()
                         .border_1()
                         .rounded_md()
                         .border_color(if i == d.field {
@@ -403,15 +408,19 @@ impl WorkbenchShell {
                                 d.field = i;
                                 cx.notify()
                             }
-                        })),
-                );
+                        }));
+                    #[cfg(feature = "gate")]
+                    let el = el.child(crate::gate_bounds::probe(format!("field-{i}")));
+                    el
+                });
             }
             if !d.error.is_empty() {
                 panel = panel.child(d.error.clone());
             }
-            footer = footer.child(
-                div()
+            footer = footer.child({
+                let el = div()
                     .id("create")
+                    .relative()
                     .child(
                         Button::new(
                             "submit",
@@ -427,8 +436,11 @@ impl WorkbenchShell {
                         .trailing(ShortcutKeyCombo::new(["Enter"]).build(t))
                         .build(t),
                     )
-                    .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx))),
-            );
+                    .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx)));
+                #[cfg(feature = "gate")]
+                let el = el.child(crate::gate_bounds::probe("create"));
+                el
+            });
         } else {
             panel = panel.child(
                 Input::new("Search workspaces")

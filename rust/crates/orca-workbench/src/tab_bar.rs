@@ -59,6 +59,25 @@ impl TabGroupTreeView {
         self.custom_views.insert(tab_id, view);
     }
 
+    #[cfg(feature = "gate")]
+    pub fn active_editor_text(&self, cx: &gpui::App) -> Option<String> {
+        let group = self.layout.groups.get(&self.layout.focused_group_id)?;
+        let active_id = group.active_tab_id?;
+        self.editors.get(&active_id)?.read(cx).text()
+    }
+
+    #[cfg(feature = "gate")]
+    pub fn active_review_text(&self, cx: &gpui::App) -> Option<String> {
+        let group = self.layout.groups.get(&self.layout.focused_group_id)?;
+        let active_id = group.active_tab_id?;
+        self.custom_views
+            .get(&active_id)?
+            .clone()
+            .downcast::<crate::review::Review>()
+            .ok()
+            .map(|r| r.read(cx).doc_text())
+    }
+
     /// Triggers a split on the attached T15 `SplitTerminalView` when dragging a terminal tab
     /// to an edge zone inside the same group, or splits the tab-group tree otherwise.
     pub fn commit_drop(
@@ -366,7 +385,10 @@ impl TabGroupTreeView {
                 .absolute()
                 .size_full(),
             )
-            .child(self.render_group_body(group, is_focused, theme))
+            .child(self.render_group_body(group, is_focused, theme));
+        #[cfg(feature = "gate")]
+        let body = body.child(crate::gate_bounds::probe(format!("tab-body-{group_id}")));
+        let body = body
             .on_mouse_move(
                 cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                     if let Some(d) = this.drag.as_mut() {
@@ -553,11 +575,11 @@ impl TabGroupTreeView {
             );
         }
 
-        pill = pill.child(
-            div()
-                .id(SharedString::from(format!(
-                    "pill-close-{group_id}-{tab_id}"
-                )))
+        pill = pill.child({
+            let close_id = format!("pill-close-{group_id}-{tab_id}");
+            let el = div()
+                .id(SharedString::from(close_id.clone()))
+                .relative()
                 .flex()
                 .size(px(16.0))
                 .items_center()
@@ -583,8 +605,14 @@ impl TabGroupTreeView {
                     }
                     cx.notify();
                 }))
-                .child(icon(LucideIcon::X, px(11.0), theme.muted_foreground())),
-        );
+                .child(icon(LucideIcon::X, px(11.0), theme.muted_foreground()));
+            #[cfg(feature = "gate")]
+            let el = el.child(crate::gate_bounds::probe(format!(
+                "pill-close-{}",
+                tab.title
+            )));
+            el
+        });
 
         pill.into_any_element()
     }

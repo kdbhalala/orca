@@ -176,6 +176,7 @@ impl RightSidebarView {
             };
             let btn = div()
                 .id(SharedString::from(format!("rsb-tab-{}", tab.label())))
+                .relative()
                 .flex()
                 .h(px(theme.spacing().pill_height))
                 .items_center()
@@ -197,6 +198,11 @@ impl RightSidebarView {
                 }))
                 .child(icon(tab_icon(tab), px(13.0), fg))
                 .child(tab.label());
+            #[cfg(feature = "gate")]
+            let btn = btn.child(crate::gate_bounds::probe(format!(
+                "rsb-tab-{}",
+                tab.label()
+            )));
             strip = strip.child(btn);
         }
 
@@ -310,6 +316,7 @@ impl RightSidebarView {
                         };
                         let mut el = div()
                             .id(SharedString::from(format!("exp-{}", row.rel_path)))
+                            .relative()
                             .flex()
                             .w_full()
                             .h(px(EXPLORER_ROW_HEIGHT_PX))
@@ -340,6 +347,11 @@ impl RightSidebarView {
                                     cb(path_for_click.clone(), window, cx);
                                 }
                             });
+                        #[cfg(feature = "gate")]
+                        {
+                            el = el
+                                .child(crate::gate_bounds::probe(format!("exp-{}", row.rel_path)));
+                        }
                         if row.is_directory {
                             el = el
                                 .child(icon(leading, px(11.0), list_theme.muted_foreground()))

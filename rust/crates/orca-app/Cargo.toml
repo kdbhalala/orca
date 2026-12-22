@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-gate = ["headless-render", "orca-workbench/headless-render", "dep:orca-editor", "dep:alacritty_terminal", "dep:futures", "dep:objc2"]
+gate = ["headless-render", "orca-workbench/headless-render", "orca-workbench/gate", "dep:orca-editor", "dep:alacritty_terminal", "dep:futures", "dep:objc2"]
 runtime-shaders = ["gpui_platform/runtime_shaders"]
 headless-render = [
     "orca-ui/headless-render",

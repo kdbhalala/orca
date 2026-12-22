@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod journeys;
+
 const FRAME: Duration = Duration::from_micros(8_333);
 const HISTORY: usize = 50_000;
 
@@ -166,6 +168,24 @@ impl Gate {
         self.frame(cx)?;
         mark("ready");
         match mode {
+            "journey" => {
+                let name = std::env::var("GATE_JOURNEY")
+                    .map_err(|_| anyhow::anyhow!("Missing GATE_JOURNEY"))?;
+                let res = journeys::run(self, &name, cx).await;
+                let _ = self.frame(cx);
+                if let Err(err) = res {
+                    let _ = self.shot(&format!("fail-{name}"), cx);
+                    let screen = self.screen_text(cx);
+                    eprintln!("LAST_SCREEN_TEXT_BEGIN\n{screen}\nLAST_SCREEN_TEXT_END");
+                    return Err(err);
+                }
+                self.shot(&format!("journey-{name}"), cx)?;
+                println!("journey_ok {name}");
+                // Pause on stdin so the runner can snapshot physical footprint before exit.
+                journeys::wait_footprint_ack();
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
             "startup" => {
                 cx.update(|cx| cx.quit());
                 return Ok(());

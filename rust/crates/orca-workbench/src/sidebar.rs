@@ -77,6 +77,7 @@ impl Render for WorkspaceRowView {
 
         let mut row = div()
             .id(SharedString::from(format!("ws-row-{ws_id}")))
+            .relative()
             .flex()
             .w_full()
             .h(px(SIDEBAR_ROW_HEIGHT_PX))
@@ -87,6 +88,10 @@ impl Render for WorkspaceRowView {
             .pl(px(26.0))
             .pr(px(8.0))
             .cursor_pointer();
+        #[cfg(feature = "gate")]
+        {
+            row = row.child(crate::gate_bounds::probe(format!("ws-row-{ws_id}")));
+        }
 
         if selected {
             row = row.bg(theme.worktree_sidebar_accent());

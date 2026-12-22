@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Run T83 golden journeys against the real orca-app binary with a hidden window.
+
+Build first, from rust/:
+  cargo build -p orca-app --features orca-app/gate,orca-app/runtime-shaders
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+STUB_AGENT_DIR = REPO_ROOT / "tests/e2e/fixtures/golden-stub-agent"
+DEFAULT_SHOTS = (
+    Path("/Volumes/KD/Dev/orca-journeys-shots")
+    if Path("/Volumes/KD/Dev").is_dir()
+    else REPO_ROOT / "rust/bench/screenshots"
+)
+DEFAULT_TMP_PARENT = (
+    Path("/Volumes/KD/Dev") if Path("/Volumes/KD/Dev").is_dir() else Path(tempfile.gettempdir())
+)
+
+JOURNEYS = [
+    "golden-fresh-profile-terminal",
+    "golden-shell-command",
+    "golden-agent-tui-launch",
+    "golden-shell-after-agent-exit",
+    "golden-worktree-create-switch",
+    "golden-file-open-edit-save",
+    "golden-source-control-commit",
+    "golden-source-control-open-diff",
+]
+
+REAL_HOME = Path.home()
+# Exclude ~/Library/Application Support/orca because the owner's live Electron Orca writes to it.
+# Isolation of orca-app itself is verified via lsof open-file inspection on its process tree.
+WATCHED_DIRS = [
+    REAL_HOME / "Library/Application Support/orca-rust",
+    REAL_HOME / "Library/Caches/com.stablyai.orca",
+    REAL_HOME / "Library/Logs/orca",
+    REAL_HOME / ".orca",
+    REAL_HOME / ".config/orca",
+    REAL_HOME / ".local/share/orca",
+]
+WATCHED_FILES = []
+
+
+def check_open_files(pid: int, folder: Path, shots: Path) -> list[str]:
+    """Verify no process in the orca-app tree holds writable files outside temp/shots."""
+    pids = [pid]
+    todo = [pid]
+    while todo:
+        cur = todo.pop()
+        found = sp.run(["pgrep", "-P", str(cur)], capture_output=True, text=True)
+        for x in found.stdout.split():
+            child = int(x)
+            if child not in pids:
+                pids.append(child)
+                todo.append(child)
+    res = sp.run(
+        ["lsof", "-n", "-P", "-w", "-F", "fan", "-p", ",".join(map(str, pids))],
+        capture_output=True,
+        text=True,
+    )
+    leaked: list[str] = []
+    allowed_prefixes = (
+        str(folder.resolve()),
+        str(shots.resolve()),
+        "/dev/",
+        "/private/var/db/",
+        "/private/var/folders/",
+    )
+    access = ""
+    for line in res.stdout.splitlines():
+        if line.startswith("a"):
+            access = line[1:]
+        elif line.startswith("n"):
+            path = line[1:]
+            if not path.startswith("/"):
+                continue
+            if ("w" in access or "u" in access) and not path.startswith(allowed_prefixes):
+                leaked.append(f"{access}:{path}")
+    return leaked
+
+
+def find_binary(explicit: str | None) -> Path:
+    if explicit:
+        return Path(explicit).resolve()
+    target = Path(os.environ.get("CARGO_TARGET_DIR", REPO_ROOT / "rust/target"))
+    for profile in ("release", "debug"):
+        cand = target / profile / "orca-app"
+        if cand.is_file() and b"GATE_MODE" in cand.read_bytes():
+            return cand
+    for profile in ("debug", "release"):
+        cand = target / profile / "orca-app"
+        if cand.is_file():
+            return cand
+    raise SystemExit("orca-app binary not found. Build with --features orca-app/gate,orca-app/runtime-shaders")
+
+
+def snapshot_outside() -> dict[str, tuple[int, int]]:
+    snap: dict[str, tuple[int, int]] = {}
+    for base in WATCHED_DIRS:
+        if not base.exists():
+            continue
+        for root, _, files in os.walk(base):
+            for name in files:
+                p = Path(root) / name
+                try:
+                    st = p.lstat()
+                    snap[str(p)] = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    pass
+    for p in WATCHED_FILES:
+        if p.exists():
+            try:
+                st = p.lstat()
+                snap[str(p)] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                pass
+    return snap
+
+
+def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> dict[str, str]:
+    path_parts = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    if journey in ("golden-agent-tui-launch", "golden-shell-after-agent-exit"):
+        node = shutil.which("node")
+        if not node:
+            raise RuntimeError("node is required to run golden-stub-agent.js")
+        path_parts = [str(STUB_AGENT_DIR), str(Path(node).parent), *path_parts]
+    env = {
+        "HOME": str(folder / "home"),
+        "CFFIXED_USER_HOME": str(folder / "home"),
+        "ZDOTDIR": str(folder / "home"),
+        "HISTFILE": str(folder / "home" / ".zsh_history"),
+        "TMPDIR": str(folder / "tmp"),
+        "XDG_CONFIG_HOME": str(folder / "xdg-config"),
+        "XDG_DATA_HOME": str(folder / "xdg-data"),
+        "XDG_CACHE_HOME": str(folder / "xdg-cache"),
+        "ORCA_WORKBENCH_DATA_DIR": str(folder / "data"),
+        "ORCA_APP_INSTANCE_DIR": str(folder / "instance"),
+        "ORCA_UI_GEOMETRY_PATH": str(folder / "geometry.json"),
+        "PATH": os.pathsep.join(path_parts),
+        "SHELL": "/bin/zsh",
+        "LANG": "en_US.UTF-8",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "ORCA_BACKGROUND_LAUNCH": "1",
+        "GATE_MODE": "journey",
+        "GATE_JOURNEY": journey,
+        "GATE_SHOTS": str(shots),
+    }
+    if repo is not None:
+        env["GATE_REPO"] = str(repo)
+    if journey == "golden-source-control-commit":
+        env["GATE_HOOK_MARKER"] = str(folder / "hooks" / ".e2e-pre-commit-ran")
+    return env
+
+
+def seed_repo(folder: Path, journey: str) -> Path:
+    repo = folder / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "README.md").write_text("# Orca E2E Test Repo\n\nSynthetic fixture.\n")
+    (repo / "src/index.ts").write_text('export const hello = "world"\n')
+    git_env = {
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "HOME": str(folder / "home"),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_AUTHOR_NAME": "Orca E2E",
+        "GIT_AUTHOR_EMAIL": "orca-e2e@example.invalid",
+        "GIT_COMMITTER_NAME": "Orca E2E",
+        "GIT_COMMITTER_EMAIL": "orca-e2e@example.invalid",
+    }
+    for args in (
+        ["init", "-q", "-b", "main"],
+        ["config", "user.name", "Orca E2E"],
+        ["config", "user.email", "orca-e2e@example.invalid"],
+        ["add", "."],
+        ["commit", "-q", "-m", "initial"],
+    ):
+        sp.run(["git", *args], cwd=repo, env=git_env, check=True)
+    if journey == "golden-source-control-commit":
+        hooks = folder / "hooks"
+        hooks.mkdir()
+        hook = hooks / "pre-commit"
+        hook.write_text('#!/bin/sh\nprintf ran > "$(dirname "$0")/.e2e-pre-commit-ran"\n')
+        hook.chmod(0o755)
+        sp.run(["git", "config", "core.hooksPath", str(hooks)], cwd=repo, env=git_env, check=True)
+    return repo
+
+
+def measure_footprint(pid: int, folder: Path) -> float:
+    if sys.platform != "darwin":
+        return 0.0
+    report = folder / "footprint.json"
+    pids = [pid]
+    found = sp.run(["pgrep", "-P", str(pid)], capture_output=True, text=True)
+    pids.extend(int(x) for x in found.stdout.split())
+    res = sp.run(["footprint", "-j", report, *map(str, pids)], capture_output=True)
+    if res.returncode != 0 or not report.exists():
+        return 0.0
+    data = json.loads(report.read_text())
+    return sum(p["footprint"] for p in data.get("processes", [])) / (2**20)
+
+
+def run_journey(binary: Path, journey: str, shots: Path) -> dict:
+    before = snapshot_outside()
+    with tempfile.TemporaryDirectory(prefix=f"orca-j-{journey}-", dir=DEFAULT_TMP_PARENT) as td:
+        folder = Path(td).resolve()
+        for sub in ("home", "tmp", "xdg-config", "xdg-data", "xdg-cache", "data", "instance"):
+            (folder / sub).mkdir(parents=True)
+        repo = (
+            seed_repo(folder, journey)
+            if journey
+            in (
+                "golden-worktree-create-switch",
+                "golden-file-open-edit-save",
+                "golden-source-control-commit",
+                "golden-source-control-open-diff",
+            )
+            else None
+        )
+        env = minimal_env(folder, journey, shots, repo)
+        started = time.monotonic()
+        launched_wall = time.time()
+        startup_ms = 0.0
+        footprint_mib = 0.0
+        stderr_buf: list[str] = []
+        ok = False
+        error_msg = ""
+        leaked_files: list[str] = []
+
+        proc = sp.Popen(
+            [str(binary)],
+            cwd=folder,
+            env=env,
+            stdin=sp.PIPE,
+            stdout=sp.PIPE,
+            stderr=sp.PIPE,
+            text=True,
+        )
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                line = line.strip()
+                if line.startswith("mark ready "):
+                    at = float(line.split()[2])
+                    startup_ms = (at - launched_wall) * 1000.0
+                elif line == f"journey_ok {journey}":
+                    ok = True
+                elif line == "footprint_ready":
+                    leaked_files = check_open_files(proc.pid, folder, shots)
+                    footprint_mib = measure_footprint(proc.pid, folder)
+                    if proc.stdin:
+                        proc.stdin.write("\n")
+                        proc.stdin.flush()
+            rc = proc.wait(timeout=15)
+            stderr_text = proc.stderr.read() if proc.stderr else ""
+            if stderr_text:
+                stderr_buf.append(stderr_text)
+            if rc != 0 or not ok:
+                ok = False
+                error_msg = stderr_text.strip() or f"exit={rc}"
+        except Exception as exc:  # noqa: BLE001
+            proc.kill()
+            proc.wait()
+            error_msg = str(exc)
+        duration_ms = (time.monotonic() - started) * 1000.0
+
+    after = snapshot_outside()
+    changed = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+    if changed:
+        ok = False
+        error_msg = (error_msg + f"\nWrote outside temp dir: {changed[:10]}").strip()
+    if leaked_files:
+        ok = False
+        error_msg = (error_msg + f"\nOpen writable files outside temp dir: {leaked_files[:10]}").strip()
+
+    shot_name = f"gate-journey-{journey}.png" if ok else f"gate-fail-{journey}.png"
+    shot_path = shots / shot_name
+    return {
+        "journey": journey,
+        "ok": ok,
+        "duration_ms": duration_ms,
+        "startup_ms": startup_ms,
+        "footprint_mib": footprint_mib,
+        "shot": str(shot_path) if shot_path.exists() else "(missing)",
+        "error": error_msg,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--bin", help="Path to orca-app binary built with --features gate")
+    parser.add_argument("--journey", action="append", help="Run only named journey (repeatable)")
+    parser.add_argument("--shots", default=str(DEFAULT_SHOTS), help="Screenshot output directory")
+    args = parser.parse_args()
+
+    binary = find_binary(args.bin)
+    if b"GATE_MODE" not in binary.read_bytes():
+        raise SystemExit(f"{binary} was not built with the gate feature")
+
+    shots = Path(args.shots).resolve()
+    shots.mkdir(parents=True, exist_ok=True)
+    selected = args.journey or JOURNEYS
+
+    results = []
+    suite_start = time.monotonic()
+    for name in selected:
+        results.append(run_journey(binary, name, shots))
+    total_s = time.monotonic() - suite_start
+
+    print(f"{'JOURNEY':<34} {'STATUS':<6} {'DURATION':>9} {'STARTUP':>9} {'FOOTPRINT':>10}  SCREENSHOT")
+    for r in results:
+        status = "PASS" if r["ok"] else "FAIL"
+        print(
+            f"{r['journey']:<34} {status:<6} "
+            f"{r['duration_ms']:>6.0f} ms {r['startup_ms']:>6.0f} ms "
+            f"{r['footprint_mib']:>6.1f} MiB  {r['shot']}"
+        )
+        if not r["ok"]:
+            print(f"  ERROR ({r['journey']}):\n{r['error']}\n", file=sys.stderr)
+    print(f"Total: {sum(r['ok'] for r in results)}/{len(results)} passed in {total_s:.2f} s")
+    return 0 if all(r["ok"] for r in results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
