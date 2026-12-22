@@ -6,7 +6,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 pub(super) async fn serve(
     host: &Orcad,
     mut p: Value,
-    r: impl AsyncRead + Unpin,
+    mut r: impl AsyncRead + Unpin,
     mut w: impl AsyncWrite + Unpin,
     reply: impl FnOnce(Value) -> String,
 ) -> Result<(), RpcError> {
@@ -17,6 +17,28 @@ pub(super) async fn serve(
         ));
     }
     let sessions = &host.sessions;
+    if let Some(keep) = p["keepDesktop"].as_array() {
+        let keep = keep
+            .iter()
+            .map(Value::as_u64)
+            .collect::<Option<std::collections::HashSet<_>>>()
+            .ok_or_else(|| RpcError::new("invalid_argument", "Invalid session list"))?;
+        let mut jobs = tokio::task::JoinSet::new();
+        for id in sessions.desktop_ids().await {
+            if !keep.contains(&id) {
+                let registry = sessions.clone();
+                jobs.spawn(async move {
+                    let _ = registry.retire(id, false).await;
+                });
+            }
+        }
+        while jobs.join_next().await.is_some() {}
+        let _ = w
+            .write_all(reply(json!({"protocol":wire::VERSION})).as_bytes())
+            .await;
+        return Ok(());
+    }
+    let creating = p["session"].is_null();
     let id = if let Some(id) = p["session"].as_u64() {
         id
     } else if p["probe"] == true {
@@ -33,23 +55,38 @@ pub(super) async fn serve(
             .clamp(1000, 50000) as usize;
         sessions.create(opts, history).await.map_err(failure)?
     };
-    if let Some(agent) = p["retireAgent"].as_bool() {
+    if !creating && let Some(agent) = p["retireAgent"].as_bool() {
         sessions.retire(id, !agent).await.map_err(failure)?;
         let _ = w
             .write_all(reply(json!({"protocol":wire::VERSION})).as_bytes())
             .await;
         return Ok(());
     }
-    let Ok(attachment) = sessions.attach(id, None).await else {
+    let opened = tokio::time::timeout(Duration::from_secs(3), async {
+        let a = sessions.attach(id, None).await.ok()?;
+        let pid = sessions.pid(id).await.ok()?;
+        w.write_all(reply(json!({"session":id,"pid":pid,"protocol":wire::VERSION})).as_bytes())
+            .await
+            .ok()?;
+        if creating {
+            let mut buf = vec![];
+            wire::read(&mut r, &mut buf).await.ok()?;
+            if terminal_stream::decode(&buf)?.opcode != Opcode::Ack {
+                return None;
+            }
+            sessions.claim_desktop(id).await.ok()?;
+        }
+        Some(a)
+    })
+    .await;
+    let Ok(Some(attachment)) = opened else {
+        if creating {
+            let _ = sessions.retire(id, false).await;
+            return Ok(());
+        }
         return Err(RpcError::new("gone", "Terminal closed"));
     };
-    let pid = sessions.pid(id).await.map_err(failure)?;
-    if w.write_all(reply(json!({"session":id,"pid":pid,"protocol":wire::VERSION})).as_bytes())
-        .await
-        .is_ok()
-    {
-        tokio::select! {_ = input(sessions,id,r)=>{},_ = output(sessions,id,attachment,w)=>{}}
-    }
+    tokio::select! {_ = input(sessions,id,r)=>{},_ = output(sessions,id,attachment,w)=>{}}
     Ok(())
 }
 
@@ -84,7 +121,7 @@ async fn output(
     loop {
         let snap = &mut a.snapshot;
         let size =
-            json!({"cols":snap.cols,"rows":snap.rows,"cwd":snap.cwd,"title":snap.last_title})
+            json!({"cols":snap.cols,"rows":snap.rows,"cwd":snap.cwd,"title":snap.last_title,"workingSince":a.working_since})
                 .to_string();
         wire::send(&mut w, Opcode::SnapshotStart, seq, size.as_bytes()).await?;
         seq += 1;

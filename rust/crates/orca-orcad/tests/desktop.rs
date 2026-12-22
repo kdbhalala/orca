@@ -81,3 +81,112 @@ async fn desktop_lifecycle() {
     .await
     .unwrap();
 }
+
+async fn request(meta: &Value, method: &str, params: Value) -> Value {
+    let mut stream = BufReader::new(
+        UnixStream::connect(meta["transports"][0]["endpoint"].as_str().unwrap())
+            .await
+            .unwrap(),
+    );
+    let line = json!({"id":"test","authToken":meta["authToken"],"method":method,"params":params});
+    stream
+        .write_all(format!("{line}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    stream.read_line(&mut reply).await.unwrap();
+    let v: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(v["ok"], true);
+    v["result"].clone()
+}
+fn fixture_signal(root: &Path, c: &Client, signal: nix::sys::signal::Signal) {
+    let pid = c.pid;
+    let args = std::process::Command::new("ps")
+        .args(["-ww", "-p", &pid.to_string(), "-o", "command="])
+        .output()
+        .unwrap();
+    let cmd = String::from_utf8_lossy(&args.stdout);
+    assert_eq!(
+        cmd.trim(),
+        format!(
+            "{} serve --desktop --no-pairing --json --data-dir {}",
+            env!("CARGO_BIN_EXE_orcad"),
+            root.display()
+        )
+    );
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), signal).unwrap();
+}
+#[tokio::test]
+async fn abandoned_create_and_desktop_reconciliation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let _guard = Guard(root.to_owned());
+    let c = Client::ensure(root, Path::new(env!("CARGO_BIN_EXE_orcad")))
+        .await
+        .unwrap();
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(root.join("orca-runtime.json")).unwrap()).unwrap();
+    let env = json!({"HOME":root,"ZDOTDIR":root,"HISTFILE":root.join("history")});
+    let opts = json!({"shell_path":"/bin/sh","shell_args":["-i"],"cwd":root,"env":env,"cols":40,"rows":24});
+    // Disconnect after receiving the JSON reply without accepting ownership.
+    request(
+        &meta,
+        desktop::METHOD,
+        json!({"runtimeId":c.instance,"protocol":desktop::VERSION,"options":opts}),
+    )
+    .await;
+    timeout(Duration::from_secs(5), async {
+        while request(&meta, "terminal.list", json!({})).await["totalCount"] != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let cli = request(&meta, "terminal.create", json!({"cwd":root,"env":env})).await;
+    let (keep, _stream) = c.open(json!({"options":opts})).await.unwrap();
+    let (lost, mut stream) = c.open(json!({"options":opts})).await.unwrap();
+    desktop::read(&mut stream, &mut vec![]).await.unwrap();
+    drop(stream);
+    c.open(json!({"keepDesktop":[keep["session"]]}))
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let list = request(&meta, "terminal.list", json!({})).await;
+            if list["totalCount"] == 2 {
+                assert_eq!(list["terminals"][0]["handle"], cli["terminal"]["handle"]);
+                assert_eq!(
+                    list["terminals"][1]["handle"],
+                    format!("terminal-{}", keep["session"])
+                );
+                assert!(c.open(json!({"session":lost["session"]})).await.is_err());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+#[tokio::test]
+async fn stopped_daemon_has_one_shared_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let _guard = Guard(root.to_owned());
+    let c = Client::ensure(root, Path::new(env!("CARGO_BIN_EXE_orcad")))
+        .await
+        .unwrap();
+    fixture_signal(root, &c, nix::sys::signal::Signal::SIGSTOP);
+    let result = timeout(Duration::from_secs(3), async {
+        for id in 1..=20 {
+            assert_eq!(
+                c.open(json!({"session":id})).await.err().unwrap().kind(),
+                std::io::ErrorKind::TimedOut
+            );
+        }
+    })
+    .await;
+    fixture_signal(root, &c, nix::sys::signal::Signal::SIGCONT);
+    result.unwrap();
+    assert!(c.timed_out());
+}

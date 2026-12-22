@@ -21,6 +21,7 @@ pub struct Client {
     pub pid: u32,
     endpoint: String,
     token: String,
+    timed_out: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl Client {
     pub fn discover(root: &Path) -> io::Result<Self> {
@@ -56,6 +57,7 @@ impl Client {
                 .and_then(|n| n.try_into().ok())
                 .ok_or(io::ErrorKind::InvalidData)?,
             endpoint: string(&t["endpoint"])?,
+            timed_out: Default::default(),
             token: string(&v["authToken"])?,
         })
     }
@@ -93,8 +95,15 @@ impl Client {
             Ok(pipe)
         }
     }
+    pub fn timed_out(&self) -> bool {
+        self.timed_out.load(std::sync::atomic::Ordering::Acquire)
+    }
     pub async fn open(&self, mut params: Value) -> io::Result<(Value, BufReader<Socket>)> {
-        timeout(Duration::from_secs(3), async {
+        if self.timed_out() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let create = params.get("options").is_some();
+        let result: io::Result<_> = timeout(Duration::from_millis(2900), async {
             if !params.is_object() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
@@ -119,9 +128,21 @@ impl Client {
             {
                 return Err(io::ErrorKind::Unsupported.into());
             }
+            if create {
+                crate::desktop::send(&mut r, crate::desktop::Opcode::Ack, 0, &[]).await?;
+            }
             Ok((reply["result"].clone(), r))
         })
-        .await?
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+        if result
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut)
+        {
+            self.timed_out
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        result
     }
     pub async fn ensure(root: &Path, binary: &Path) -> io::Result<Self> {
         let mut started = false;

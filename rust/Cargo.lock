@@ -5769,6 +5769,7 @@ dependencies = [
 name = "orca-daemon"
 version = "0.1.0"
 dependencies = [
+ "orca-agents",
  "orca-os",
  "orca-pty",
  "orca-terminal",

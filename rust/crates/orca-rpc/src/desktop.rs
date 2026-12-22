@@ -2,7 +2,7 @@ pub use orca_mobile::terminal_stream::{self, Opcode};
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub const METHOD: &str = "terminal.localStream";
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const LIMIT: usize = terminal_stream::MAX_SNAPSHOT_CHUNK_BYTES + terminal_stream::HEADER_BYTES;
 
 pub async fn read(r: &mut (impl AsyncRead + Unpin), buf: &mut Vec<u8>) -> io::Result<()> {

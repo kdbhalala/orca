@@ -13,6 +13,7 @@ static WARNED: AtomicBool = AtomicBool::new(false);
 type Message = (Opcode, Vec<u8>);
 #[derive(Clone, Default)]
 pub(crate) struct Outbox {
+    bounds: Arc<Mutex<Option<(u16, u16)>>>,
     queue: Arc<Mutex<std::collections::VecDeque<Message>>>,
     wake: Arc<tokio::sync::Notify>,
 }
@@ -72,10 +73,18 @@ impl Resize {
                 let _ = s.send((cols, rows));
             }
             Self::Remote(s) => {
-                s.push(
+                let Ok(mut bounds) = s.bounds.lock() else {
+                    return;
+                };
+                if *bounds == Some((cols, rows)) {
+                    return;
+                }
+                if s.push(
                     Opcode::Resize,
                     json!({"cols":cols,"rows":rows}).to_string().into_bytes(),
-                );
+                ) {
+                    *bounds = Some((cols, rows))
+                }
             }
         }
     }
@@ -93,6 +102,9 @@ impl Desktop {
         self.tx.push(Opcode::Input, bytes)
     }
     pub(super) fn retire(&self, agent: bool) {
+        if let Some(Ok(c)) = CLIENT.get() {
+            TerminalSession::retire_saved(&c.instance, self.id, agent);
+        }
         let _ = self.stop.try_send(agent);
     }
 }
@@ -112,7 +124,9 @@ fn client(
 }
 impl TerminalSession {
     pub fn daemon_unavailable() -> bool {
-        CLIENT.get().is_some_and(Result::is_err)
+        CLIENT
+            .get()
+            .is_some_and(|v| v.as_ref().map_or(true, Client::timed_out))
     }
     pub fn daemon_root() -> Option<&'static std::path::Path> {
         ROOT.get().map(PathBuf::as_path)
@@ -214,12 +228,7 @@ pub(super) fn open(
     rt.spawn(async move {
         let (mut r, mut w) = tokio::io::split(socket);
         let code = tokio::select! {
-            agent=stopping.recv()=>{
-                if let Some(agent)=agent{
-                    TerminalSession::retire_saved(&client.instance,id,agent);
-                }
-                return
-            }
+            _=stopping.recv()=>return,
             _=transmit(&mut w,tx)=>None,
             code=receive(&mut r,&sink)=>code,
         };
@@ -246,6 +255,28 @@ async fn transmit(w: &mut (impl tokio::io::AsyncWrite + Unpin), tx: Outbox) -> i
         }
     }
 }
+fn apply_size(sink: &TerminalSession, v: &serde_json::Value) -> Option<()> {
+    let size = GridSize::clamped(v["cols"].as_u64()? as usize, v["rows"].as_u64()? as usize);
+    sink.term.lock().resize(size);
+    Some(())
+}
+fn restore_status(sink: &TerminalSession, working: Option<i64>) {
+    if let Ok(mut cell) = sink.status.lock() {
+        let mut update = cell.machine.clear();
+        if let Some(at) = working {
+            update = cell.machine.handle_osc_event(
+                &OscEvent::ProgramStatus(b"state=working:app=agent".to_vec()),
+                at,
+            );
+            update.transition = None;
+        }
+        if let Some(cb) = &cell.sink {
+            cb(update)
+        } else {
+            cell.restored = Some(update)
+        }
+    }
+}
 async fn receive(r: &mut (impl AsyncRead + Unpin), sink: &TerminalSession) -> Option<u32> {
     let mut b = vec![];
     loop {
@@ -261,9 +292,21 @@ async fn receive(r: &mut (impl AsyncRead + Unpin), sink: &TerminalSession) -> Op
                 *sink.parser.lock().ok()? = Processor::new();
                 *sink.osc.lock().ok()? = OscScanner::new();
                 *sink.image_scanner.lock().ok()? = InlineImageScanner::default();
-                sink.feed_bytes(b"\x1bc\x1b[3J");
+                apply_size(sink, &v)?;
+                restore_status(sink, v["workingSince"].as_i64());
+                sink.parser
+                    .lock()
+                    .ok()?
+                    .advance(&mut *sink.term.lock(), b"\x1bc\x1b[3J");
             }
-            Opcode::Output | Opcode::SnapshotChunk => {
+            Opcode::SnapshotChunk => {
+                sink.parser
+                    .lock()
+                    .ok()?
+                    .advance(&mut *sink.term.lock(), f.payload);
+                drop(sink.event_proxy.take_replies());
+            }
+            Opcode::Output => {
                 sink.feed_bytes(f.payload);
                 // The daemon already answers VT queries, including while detached.
                 drop(sink.event_proxy.take_replies());
@@ -274,23 +317,54 @@ async fn receive(r: &mut (impl AsyncRead + Unpin), sink: &TerminalSession) -> Op
                     .try_into()
                     .ok();
             }
-            Opcode::SnapshotEnd | Opcode::Resized => {}
+            Opcode::SnapshotEnd | Opcode::Resized => {
+                if f.opcode == Opcode::Resized {
+                    apply_size(sink, &serde_json::from_slice(f.payload).ok()?)?;
+                }
+                let _ = sink.notify_tx.clone().try_send(());
+            }
             _ => return None,
         }
     }
 }
+static RETIRING: Mutex<usize> = Mutex::new(0);
+static DRAINED: std::sync::Condvar = std::sync::Condvar::new();
 impl TerminalSession {
+    pub fn finish_retirements() {
+        if let Ok(n) = RETIRING.lock() {
+            drop(DRAINED.wait_timeout_while(n, std::time::Duration::from_secs(2), |n| *n != 0));
+        }
+    }
+    pub fn reconcile_desktop(saved: Vec<(&str, u64)>) {
+        if let Some(root) = ROOT.get()
+            && let Ok(rt) = shared_runtime()
+            && let Ok(c) = client(root, rt)
+        {
+            let keep: Vec<_> = saved
+                .into_iter()
+                .filter_map(|(instance, id)| (instance == c.instance).then_some(id))
+                .collect();
+            let _ = rt.block_on(c.open(json!({"keepDesktop":keep})));
+        }
+    }
     pub fn retire_saved(instance: &str, id: u64, agent: bool) {
         if let Some(Ok(c)) = CLIENT.get()
             && c.instance == instance
             && let Ok(rt) = shared_runtime()
         {
+            if let Ok(mut n) = RETIRING.lock() {
+                *n += 1;
+            }
             rt.spawn(async move {
                 if c.open(json!({"session":id,"retireAgent":agent}))
                     .await
                     .is_err()
                 {
                     tracing::warn!("Could not confirm terminal retirement");
+                }
+                if let Ok(mut n) = RETIRING.lock() {
+                    *n -= 1;
+                    DRAINED.notify_all();
                 }
             });
         }

@@ -36,6 +36,7 @@ pub enum Frame {
 /// Send the snapshot before reading frames. Drop or detach to unsubscribe.
 pub struct Attachment {
     pub snapshot: TerminalSnapshot,
+    pub working_since: Option<i64>,
     frames: mpsc::Receiver<Frame>,
     ended: bool,
 }
@@ -62,6 +63,7 @@ enum Request {
 
 #[derive(Clone)]
 struct Handle {
+    desktop: bool,
     pty: Arc<PtySession>,
     requests: mpsc::Sender<Request>,
 }
@@ -121,6 +123,7 @@ impl Registry {
                 sessions.live.insert(
                     id,
                     Handle {
+                        desktop: false,
                         pty: pty.clone(),
                         requests,
                     },
@@ -137,6 +140,25 @@ impl Registry {
         recv.await.map_err(|_| Error::Closed)?
     }
 
+    pub async fn claim_desktop(&self, id: SessionId) -> Result<()> {
+        self.0
+            .lock()
+            .await
+            .live
+            .get_mut(&id)
+            .ok_or(Error::Closed)?
+            .desktop = true;
+        Ok(())
+    }
+    pub async fn desktop_ids(&self) -> Vec<SessionId> {
+        self.0
+            .lock()
+            .await
+            .live
+            .iter()
+            .filter_map(|(&id, h)| h.desktop.then_some(id))
+            .collect()
+    }
     pub async fn list(&self) -> Vec<SessionId> {
         self.0.lock().await.live.keys().copied().collect()
     }
@@ -218,6 +240,7 @@ impl Clients {
         let (tx, frames) = mpsc::channel(32);
         self.0.push(tx);
         Attachment {
+            working_since: None,
             snapshot,
             frames,
             ended: false,
@@ -252,6 +275,7 @@ async fn run(
     mut requests: mpsc::Receiver<Request>,
     config: EngineConfig,
 ) {
+    let mut status = orca_agents::status::TerminalStatusMachine::new();
     let mut screen = Screen::Active(Box::new(Engine::new(config)));
     let mut clients = Clients::default();
     let mut bytes = Vec::new();
@@ -281,7 +305,9 @@ async fn run(
                 Some(Request::Attach(limit, tx)) => {
                     let engine = screen.active();
                     engine.flush_sync();
-                    let _ = tx.send(clients.subscribe(engine.snapshot(limit)));
+                    let mut a=clients.subscribe(engine.snapshot(limit));
+                    if status.display_status().is_working(){a.working_since=Some(status.snapshot().updated_at_ms);}
+                    let _ = tx.send(a);
                 }
                 Some(Request::Resize(cols, rows, tx)) => {
                     let result = pty.resize_async(cols, rows).await;
@@ -298,6 +324,10 @@ async fn run(
                     break;
                 };
                 let outcome = screen.active().write(&bytes);
+                for event in &outcome.events {
+                    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                    let _=status.handle_osc_event(event,now.as_millis() as i64);
+                }
                 clients.publish(Frame::Output {
                     bytes: Arc::from(bytes.as_slice()),
                     events: outcome.events.into(),

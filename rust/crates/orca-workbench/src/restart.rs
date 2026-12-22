@@ -34,8 +34,8 @@ struct Tab {
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 struct Pane {
     cwd: PathBuf,
-    instance: String,
-    session: u64,
+    instance: Option<String>,
+    session: Option<u64>,
 }
 #[derive(Serialize, Deserialize)]
 struct Layout {
@@ -103,21 +103,27 @@ fn valid(l: &Layout) -> bool {
                     && t.panes.contains_key(&t.focus)
                     && leaves.into_iter().eq(t.panes.keys().copied())
                     && t.panes.iter().all(|(id, p)| {
-                        *id < u64::MAX - 1 && p.cwd.is_absolute() && !p.instance.is_empty()
+                        *id < u64::MAX - 1
+                            && p.cwd.is_absolute()
+                            && match (&p.instance, p.session) {
+                                (None, None) => true,
+                                (Some(name), Some(id)) => !name.is_empty() && id > 0,
+                                _ => false,
+                            }
                     })
             })
         })
 }
-fn load(path: &Path) -> io::Result<Saved> {
+fn load(path: &Path) -> io::Result<Option<Saved>> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Saved::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
     if let Ok(l) = serde_json::from_slice::<Layout>(&bytes)
         && valid(&l)
     {
-        return Ok(l.workspaces);
+        return Ok(Some(l.workspaces));
     }
     let backup = tempfile::Builder::new()
         .prefix("terminal-layout-invalid-")
@@ -125,7 +131,7 @@ fn load(path: &Path) -> io::Result<Saved> {
         .into_temp_path();
     fs::rename(path, &backup)?;
     backup.keep().map_err(io::Error::other)?;
-    Ok(Saved::new())
+    Ok(None)
 }
 fn save(path: &Path, saved: Saved) -> io::Result<()> {
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -155,6 +161,16 @@ impl TabGroupTreeView {
     pub fn enable_restart(&mut self, root: &Path, cx: &mut Context<Self>) {
         let path = root.join("terminal-layout.json");
         let Ok(pending) = load(&path) else { return };
+        if let Some(saved) = &pending {
+            let keep = saved
+                .values()
+                .flat_map(|ws| &ws.tabs)
+                .flat_map(|t| t.panes.values())
+                .filter_map(|p| p.instance.as_deref().zip(p.session))
+                .collect();
+            TerminalSession::reconcile_desktop(keep);
+        }
+        let pending = pending.unwrap_or_default();
         let latest = Arc::new(Mutex::new(None));
         let slot = latest.clone();
         let (wake, rx) = mpsc::sync_channel(1);
@@ -227,26 +243,30 @@ impl TabGroupTreeView {
                 let split = view.read(cx);
                 let l = split.layout();
                 let mut panes = BTreeMap::new();
+                let mut local = false;
                 for id in l.pane_ids() {
                     if let Some(v) = split.pane_view(id) {
                         let s = v.read(cx).session();
-                        if let Some((instance, session, cwd)) = s.daemon_identity() {
-                            panes.insert(
-                                id,
-                                Pane {
-                                    cwd: s
-                                        .cwd()
-                                        .map(PathBuf::from)
-                                        .filter(|p| p.is_absolute())
-                                        .unwrap_or_else(|| cwd.into()),
-                                    instance: instance.into(),
-                                    session,
-                                },
-                            );
-                        }
+                        let live = s.daemon_identity();
+                        local |= live.is_some() || s.initial_cwd.is_some();
+                        let cwd = s
+                            .cwd()
+                            .map(PathBuf::from)
+                            .filter(|p| p.is_absolute())
+                            .or_else(|| live.map(|(_, _, cwd)| cwd.into()))
+                            .or_else(|| s.initial_cwd.clone())
+                            .unwrap_or_else(default_shell_dir);
+                        panes.insert(
+                            id,
+                            Pane {
+                                cwd,
+                                instance: live.map(|(name, _, _)| name.into()),
+                                session: live.map(|(_, id, _)| id),
+                            },
+                        );
                     }
                 }
-                if panes.len() == l.pane_count() {
+                if local && panes.len() == l.pane_count() {
                     tabs.push(Tab {
                         id: tab.id,
                         tree: encode(&l.root),
@@ -304,7 +324,9 @@ impl TabGroupTreeView {
         if let Some(ws) = self.restart.as_mut().and_then(|r| r.pending.remove(key)) {
             for t in ws.tabs {
                 for p in t.panes.values() {
-                    TerminalSession::retire_saved(&p.instance, p.session, t.agent);
+                    if let Some((instance, id)) = p.instance.as_deref().zip(p.session) {
+                        TerminalSession::retire_saved(instance, id, t.agent);
+                    }
                 }
             }
         }
@@ -337,7 +359,7 @@ impl TabGroupTreeView {
                     120,
                     36,
                     DEFAULT_SCROLLBACK,
-                    Some((&p.instance, p.session)),
+                    p.instance.as_deref().zip(p.session),
                 )
                 .unwrap_or_else(|_| spawn_shell_or_error(&default_shell_dir()));
                 if let Some(cb) = &self.on_terminal_session {
@@ -401,6 +423,7 @@ mod tests {
     fn preserves_identity_and_quarantines_invalid_layout() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("layout");
+        assert!(load(&path)?.is_none());
         let mut s = Saved::new();
         s.insert(
             "folder".into(),
@@ -409,23 +432,38 @@ mod tests {
                 tabs: vec![Tab {
                     id: 1,
                     focus: 4,
-                    tree: encode(&SplitNode::Leaf(4)),
+                    tree: encode(&SplitNode::Split {
+                        axis: SplitAxis::Horizontal,
+                        ratio: 0.5,
+                        first: Box::new(SplitNode::Leaf(4)),
+                        second: Box::new(SplitNode::Leaf(5)),
+                    }),
                     agent: false,
-                    panes: BTreeMap::from([(
-                        4,
-                        Pane {
-                            cwd: dir.path().into(),
-                            instance: "original".into(),
-                            session: 12,
-                        },
-                    )]),
+                    panes: BTreeMap::from([
+                        (
+                            4,
+                            Pane {
+                                cwd: dir.path().into(),
+                                instance: Some("original".into()),
+                                session: Some(12),
+                            },
+                        ),
+                        (
+                            5,
+                            Pane {
+                                cwd: dir.path().into(),
+                                instance: None,
+                                session: None,
+                            },
+                        ),
+                    ]),
                 }],
             },
         );
         save(&path, s.clone())?;
-        assert_eq!(load(&path)?, s);
+        assert_eq!(load(&path)?, Some(s));
         fs::write(&path, b"{broken")?;
-        assert!(load(&path)?.is_empty());
+        assert!(load(&path)?.is_none());
         assert!(!path.exists());
         assert_eq!(
             fs::read(fs::read_dir(dir.path())?.next().unwrap()?.path())?,

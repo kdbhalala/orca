@@ -552,6 +552,12 @@ impl AgentStatusHub {
     }
 
     #[must_use]
+    #[cfg(feature = "gate")]
+    pub fn unread_count(&self, id: &str) -> usize {
+        self.ledger.workspace_unread_count(id)
+    }
+
+    #[must_use]
     pub fn aggregate_workspace_status(&self, workspace_id: &str) -> AgentStatus {
         let mut acc = TerminalDisplayStatus::Idle;
         for t in self.terminals.values() {
