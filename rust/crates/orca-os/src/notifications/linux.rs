@@ -66,9 +66,10 @@ fn serve(inbox: &Receiver<Command>, clicks: UnboundedSender<Target>) -> zbus::Re
     let proxy = server(&connection)?;
     let shown = Shown::default();
     listen(&proxy, clicks, Arc::clone(&shown))?;
-    let markup = proxy
+    // Escape unless the server says it has no markup: a failed query must not pass markup through.
+    let markup = !proxy
         .call::<_, _, Vec<String>>("GetCapabilities", &())
-        .is_ok_and(|all| all.iter().any(|one| one == "body-markup"));
+        .is_ok_and(|all| all.iter().all(|one| one != "body-markup"));
     for command in inbox {
         let lock = || shown.lock().unwrap_or_else(PoisonError::into_inner);
         let id_of = |target: &Target| {
