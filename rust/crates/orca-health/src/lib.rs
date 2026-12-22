@@ -23,15 +23,31 @@ pub struct Tool {
 pub struct Host {
     path: OsString,
     cwd: tempfile::TempDir,
+    allow_login: bool,
 }
 impl Host {
     pub fn local() -> std::io::Result<Self> {
-        Self::with_path(orca_os::process::effective_path().unwrap_or_default())
+        let mut host = Self::with_path(orca_os::process::effective_path().unwrap_or_default())?;
+        host.allow_login = true;
+        Ok(host)
+    }
+    pub fn refresh(&mut self) -> bool {
+        if !self.allow_login || std::env::var_os("ORCA_SKIP_LOGIN_SHELL_PATH").is_some() {
+            return false;
+        }
+        let Some(shell) = agents::login_shell_path(Duration::from_secs(5)) else {
+            return false;
+        };
+        self.path =
+            orca_os::process::merge_paths(Some(&shell), std::env::var_os("PATH").as_deref())
+                .unwrap_or_default();
+        true
     }
     pub fn with_path(path: OsString) -> std::io::Result<Self> {
         Ok(Self {
             path,
             cwd: tempfile::tempdir()?,
+            allow_login: false,
         })
     }
     pub fn find(&self, name: &str) -> Option<PathBuf> {
@@ -99,7 +115,14 @@ impl Host {
         tool
     }
     pub fn snapshot(&self) -> serde_json::Value {
-        let mut result = self.check();
+        let mut result = std::thread::scope(|s| {
+            let claude = s.spawn(|| self.tool("claude"));
+            let codex = s.spawn(|| self.tool("codex"));
+            let mut data = self.check();
+            data["claude"] = serde_json::json!(claude.join().unwrap_or_default());
+            data["codex"] = serde_json::json!(codex.join().unwrap_or_default());
+            data
+        });
         result["agents"] =
             serde_json::json!(self.agents().iter().map(|a| a.spec.id).collect::<Vec<_>>());
         result

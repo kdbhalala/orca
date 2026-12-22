@@ -96,9 +96,12 @@ fn register_using(router: &mut MethodRouter, deps: &Deps, create: fn() -> std::i
                     data.ok_or_else(|| runtime_error("Remote preflight unavailable."))?
                 } else {
                     tokio::task::spawn_blocking(move || {
-                        let host = create().map_err(|_| {
+                        let mut host = create().map_err(|_| {
                             runtime_error("Cannot create a temporary check directory.")
                         })?;
+                        let hydrated =
+                            matches!(method, "environment.doctor" | "preflight.refreshAgents")
+                                && host.refresh();
                         if let Some(path) = path {
                             return Ok(json!(host.doctor(Path::new(&path))));
                         }
@@ -106,7 +109,7 @@ fn register_using(router: &mut MethodRouter, deps: &Deps, create: fn() -> std::i
                             return Ok(host.check());
                         }
                         let agents: Vec<_> = host.agents().iter().map(|a| a.spec.id).collect();
-                        Ok::<_, orca_rpc::RpcError>(json!({"agents":agents}))
+                        Ok::<_, orca_rpc::RpcError>(json!({"agents":agents,"hydrated":hydrated}))
                     })
                     .await
                     .map_err(|_| runtime_error("Health check stopped."))??
@@ -115,7 +118,7 @@ fn register_using(router: &mut MethodRouter, deps: &Deps, create: fn() -> std::i
                 Ok(match method {
                     "preflight.installedAgents" => json!({"agents":agents,"settings":settings}),
                     "preflight.refreshAgents" => {
-                        json!({"agents":agents,"addedPathSegments":[],"shellHydrationOk":false,"pathSource":"sync_seed_only","pathFailureReason":null})
+                        json!({"agents":agents,"addedPathSegments":[],"shellHydrationOk":result["hydrated"]==true,"pathSource":if result["hydrated"]==true{"shell_hydrate"}else{"sync_seed_only"},"pathFailureReason":null})
                     }
                     "preflight.detectAgents" | "preflight.detectRemoteAgents" => agents.clone(),
                     _ => result,

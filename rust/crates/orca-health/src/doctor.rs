@@ -119,7 +119,7 @@ fn free(root: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     let path: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
     let mut available = 0;
-    // The path is terminated and available is writable for the duration of the call.
+    // SAFETY: The path is terminated and available is writable for the duration of the call.
     let ok = unsafe {
         windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
             path.as_ptr(),
@@ -176,7 +176,8 @@ impl Host {
                 if let (Some("true"), Some(top), Some(dir)) =
                     (lines.next(), lines.next(), lines.next())
                     && Path::new(top).is_absolute()
-                    && path.starts_with(top)
+                    && (path.starts_with(top)
+                        || path.canonicalize().is_ok_and(|p| p.starts_with(top)))
                 {
                     r.worktree_path = top.into();
                     common = Some(path.join(dir));

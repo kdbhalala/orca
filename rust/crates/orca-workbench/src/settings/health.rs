@@ -22,7 +22,7 @@ fn terminal_access() -> Option<String> {
         .ok()?;
     status.as_str().map(String::from)
 }
-fn snapshot(target: Option<crate::data_source::WorkspaceRecord>) -> Option<Value> {
+fn snapshot(refresh: bool, target: Option<crate::data_source::WorkspaceRecord>) -> Option<Value> {
     use crate::data_source::HostKind;
     if let Some(ws) = target {
         match ws.host_kind {
@@ -45,12 +45,28 @@ fn snapshot(target: Option<crate::data_source::WorkspaceRecord>) -> Option<Value
             HostKind::Local => {}
         }
     }
-    Some(orca_health::Host::local().ok()?.snapshot())
+    let mut host = orca_health::Host::local().ok()?;
+    if refresh {
+        host.refresh();
+    }
+    Some(host.snapshot())
 }
-fn inspect(target: Option<crate::data_source::WorkspaceRecord>) -> Vec<(String, String)> {
+fn inspect(
+    refresh: bool,
+    target: Option<crate::data_source::WorkspaceRecord>,
+) -> Vec<(String, String)> {
     let mut rows = vec![];
-    if let Some(check) = snapshot(target) {
-        for (label, key) in [("Git", "git"), ("GitHub CLI", "gh"), ("GitLab CLI", "glab")] {
+    if let Some(check) = snapshot(refresh, target) {
+        for (label, key) in [
+            ("Git", "git"),
+            ("GitHub CLI", "gh"),
+            ("GitLab CLI", "glab"),
+            ("Claude", "claude"),
+            ("Codex", "codex"),
+        ] {
+            if matches!(key, "claude" | "codex") && check[key]["installed"] != true {
+                continue;
+            }
             let v = &check[key];
             let state = if v["installed"] != true {
                 "Not installed"
@@ -128,7 +144,7 @@ impl WorkbenchShell {
         page.health.task = Some(cx.spawn(async move |this, cx| {
             let rows = cx
                 .background_executor()
-                .spawn(async move { inspect(target) })
+                .spawn(async move { inspect(refresh, target) })
                 .await;
             let _ = this.update(cx, |shell, cx| {
                 if let Some(page) = shell.settings.page.as_mut() {

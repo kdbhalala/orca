@@ -7,7 +7,10 @@ const LIMIT: usize = 32768;
 fn decode(bytes: &[u8]) -> Option<Value> {
     let raw: Value = serde_json::from_slice(bytes).ok()?;
     let mut result = json!({});
-    for key in ["git", "gh", "glab"] {
+    for key in ["git", "gh", "glab", "claude", "codex"] {
+        if matches!(key, "claude" | "codex") && raw.get(key).is_none() {
+            continue;
+        }
         let item = &raw[key];
         let mut tool = super::Tool {
             installed: item["installed"].as_bool()?,

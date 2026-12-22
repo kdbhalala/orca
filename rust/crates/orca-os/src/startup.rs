@@ -61,7 +61,7 @@ fn platform() -> Option<(String, Option<&'static str>)> {
     let name: Vec<u16> = "CurrentBuildNumber".encode_utf16().chain([0]).collect();
     let mut buf = [0u16; 32];
     let mut size = std::mem::size_of_val(&buf) as u32;
-    // Both names are terminated and size is the writable byte count.
+    // SAFETY: Both names are terminated and size is the writable byte count.
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,
@@ -95,7 +95,7 @@ fn platform() -> Option<(String, Option<&'static str>)> {
         unsafe extern "C" {
             fn gnu_get_libc_version() -> *const std::ffi::c_char;
         }
-        // glibc returns a static, terminated version string.
+        // SAFETY: glibc returns a static, terminated version string.
         let v = unsafe { std::ffi::CStr::from_ptr(gnu_get_libc_version()) }.to_string_lossy();
         format!(" glibc {v} (baseline 2.31)")
     };
