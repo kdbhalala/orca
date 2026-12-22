@@ -14,11 +14,12 @@ const CONVERSATION_SOURCES: [&str; 7] = [
 ];
 const RESERVED_PUBLISHERS: [&str; 5] = ["stablyai", "official", "anthropic", "openai", "github"];
 
-/// The only URLs handed to the OS: lowercase `https`, `http` and `mailto`, with no whitespace
-/// or control characters.
+/// The only URLs handed to the OS: lowercase `https`, `http` and `mailto`, with no whitespace,
+/// control characters, `"<>` or backtick. Windows handlers splice the URL into a command line.
 #[must_use]
 pub fn is_external_url(url: &str) -> bool {
-    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    let forbidden = |c: char| c.is_control() || c.is_whitespace() || "\"<>`".contains(c);
+    if url.chars().any(forbidden) {
         return false;
     }
     if let Some(rest) = url
@@ -341,6 +342,9 @@ mod tests {
             "https://a b",
             "https://",
             "mailto:",
+            "mailto:a@b.test\"--x",
+            "https://a.test/\"",
+            "https://a.test/<x>",
             "javascript:alert(1)",
             "file:///etc/passwd",
             "cmd:calc",
