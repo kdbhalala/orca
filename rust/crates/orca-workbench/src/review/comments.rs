@@ -222,3 +222,62 @@ impl Review {
         }
     }
 }
+impl Review {
+    pub(super) fn draft_at(&self) -> Option<usize> {
+        let (file, line, _, _) = self.draft.as_ref()?;
+        self.rows
+            .iter()
+            .rposition(|(f, r)| f == file && matches!(r,Row::Code(_,Some(l)) if l.n==*line))
+            .map(|i| i + 1)
+    }
+    pub(super) fn composer(&self, pinned: bool, cx: &Context<Self>) -> AnyElement {
+        let Some((i, n, field, _)) = &self.draft else {
+            return div().into_any_element();
+        };
+        let t = OrcaTheme::from_app(cx);
+        let button = |label: &'static str| {
+            div()
+                .id(label)
+                .relative()
+                .cursor_pointer()
+                .child(control(label, &t))
+                .children(probe(&format!("review-{label}")))
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .h(px(36.))
+            .w_full()
+            .flex_shrink_0()
+            .bg(t.muted())
+            .when(pinned, |bar| {
+                bar.child(
+                    div()
+                        .truncate()
+                        .max_w(relative(0.35))
+                        .child(format!("{}:{n}", self.docs[*i].path)),
+                )
+                .children(probe("review-pinned"))
+            })
+            .child(div().flex_1().min_w_0().child(field.clone()))
+            .child(button("Save").on_click(cx.listener(|v, _, _, cx| v.save_comment(false, cx))))
+            .child(button("Cancel").on_click(cx.listener(|v, _, w, cx| {
+                v.draft = None;
+                v.draft_window = None;
+                let ret = v
+                    .draft_return_focus
+                    .take()
+                    .unwrap_or_else(|| v.focus.clone());
+                w.focus(&ret, cx);
+                cx.notify()
+            })))
+            .when(self.note(*i, *n).is_some(), |bar| {
+                bar.child(
+                    button("Delete").on_click(cx.listener(|v, _, _, cx| v.save_comment(true, cx))),
+                )
+            })
+            .into_any_element()
+    }
+}

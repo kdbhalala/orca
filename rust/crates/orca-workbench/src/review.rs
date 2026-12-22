@@ -185,9 +185,9 @@ impl Review {
         }
         self.wrap_rows();
     }
-    fn row(&self, index: usize, comment: bool, cx: &Context<Self>) -> AnyElement {
+    fn row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let t = OrcaTheme::from_app(cx);
-        let (i, row) = &self.rows[index - usize::from(comment)];
+        let (i, row) = &self.rows[index];
         let i = *i;
         let doc = &self.docs[i];
         let bar = div()
@@ -421,48 +421,13 @@ impl Review {
                         ),
                     )
                 };
-                let mut bar = bar;
-                if !comment
-                    && (self.busy
-                        || self.draft.is_some()
-                        || new.as_ref().is_none_or(|l| l.offset != 0))
-                {
+                let mut bar = bar.group("review-code");
+                if self.busy || self.draft.is_some() || new.as_ref().is_none_or(|l| l.offset != 0) {
                     bar = bar.child(div().w(px(20.)).flex_shrink_0());
                 }
                 if let Some(l) = new {
                     let n = l.n;
-                    let text = self
-                        .note(i, n)
-                        .and_then(|k| self.comments[k]["body"].as_str())
-                        .unwrap_or("")
-                        .to_owned();
-                    if comment
-                        && let Some((file, line, field, _)) = &self.draft
-                        && (*file, *line) == (i, n)
-                    {
-                        bar = bar
-                            .child(div().flex_1().min_w_0().child(field.clone()))
-                            .child(
-                                button("Save")
-                                    .on_click(cx.listener(|v, _, _, cx| v.save_comment(false, cx))),
-                            )
-                            .child(button("Cancel").on_click(cx.listener(|v, _, w, cx| {
-                                v.draft = None;
-                                let ret = v
-                                    .draft_return_focus
-                                    .take()
-                                    .unwrap_or_else(|| v.focus.clone());
-                                w.focus(&ret, cx);
-                                cx.notify()
-                            })));
-                        if !text.is_empty() {
-                            bar = bar.child(
-                                button("Delete")
-                                    .text_color(t.destructive())
-                                    .on_click(cx.listener(|v, _, _, cx| v.save_comment(true, cx))),
-                            )
-                        }
-                    } else if l.offset == 0 && !self.busy && self.draft.is_none() {
+                    if l.offset == 0 && !self.busy && self.draft.is_none() {
                         let note = div()
                             .id("note")
                             .relative()
@@ -470,6 +435,8 @@ impl Review {
                             .flex_shrink_0()
                             .cursor_pointer()
                             .text_color(t.muted_foreground())
+                            .opacity(0.)
+                            .group_hover("review-code", |s| s.opacity(1.))
                             .child("+")
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -500,9 +467,7 @@ impl Review {
                         bar = bar.child(note);
                     }
                 }
-                if comment {
-                    bar
-                } else if self.side {
+                if self.side {
                     bar.child(cell(
                         old.as_ref()
                             .or_else(|| new.as_ref().filter(|l| l.sign == ' ')),
@@ -538,15 +503,7 @@ impl Render for Review {
         let t = OrcaTheme::from_app(cx);
         let width = self.width.clone();
         let view = cx.weak_entity();
-        let insert = self
-            .draft
-            .as_ref()
-            .and_then(|(file, line, _, _)| {
-                self.rows
-                    .iter()
-                    .position(|(f, r)| f == file && matches!(r,Row::Code(_,Some(l)) if l.n==*line))
-            })
-            .map(|i| i + 1);
+        let insert = self.draft_at();
         div()
             .size_full()
             .flex()
@@ -579,25 +536,18 @@ impl Render for Review {
             .child(
                 div()
                     .flex()
-                    .gap(px(12.))
-                    .p(px(8.))
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .p(px(6.))
                     .child(
                         div()
                             .id("mode")
                             .cursor_pointer()
-                            .child(
-                                orca_ui::primitives::Button::new(
-                                    "layout",
-                                    if self.side {
-                                        "Show unified"
-                                    } else {
-                                        "Show side by side"
-                                    },
-                                )
-                                .variant(orca_ui::primitives::ButtonVariant::Outline)
-                                .size(orca_ui::primitives::ButtonSize::Sm)
-                                .build(&t),
-                            )
+                            .child(control(
+                                if self.side { "Unified" } else { "Side by side" },
+                                &t,
+                            ))
                             .on_click(cx.listener(|v, _, window, cx| {
                                 v.side = !v.side;
                                 if let Some(shell) =
@@ -618,11 +568,14 @@ impl Render for Review {
                             .relative()
                             .children(probe("review-collapse"))
                             .cursor_pointer()
-                            .child(if self.collapsed.is_empty() {
-                                "Collapse all"
-                            } else {
-                                "Expand all"
-                            })
+                            .child(control(
+                                if self.collapsed.is_empty() {
+                                    "Collapse all"
+                                } else {
+                                    "Expand all"
+                                },
+                                &t,
+                            ))
                             .on_click(cx.listener(|v, _, _, cx| {
                                 if v.collapsed.is_empty() {
                                     v.collapsed.extend(0..v.docs.len())
@@ -646,14 +599,14 @@ impl Render for Review {
                                 .relative()
                                 .children(probe(label))
                                 .cursor_pointer()
-                                .child(label)
+                                .child(control(label, &t))
                                 .on_click(cx.listener(move |v, _, _, cx| v.jump(file, next, cx)))
                         }),
                     )
                     .child(
                         div()
                             .id("files")
-                            .child("Files")
+                            .child(control("Files", &t))
                             .cursor_pointer()
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.show_files = !v.show_files;
@@ -664,7 +617,7 @@ impl Render for Review {
                         div()
                             .id("wrap")
                             .cursor_pointer()
-                            .child(if self.wrap { "Wrap on" } else { "Wrap off" })
+                            .child(control(if self.wrap { "Wrap on" } else { "Wrap off" }, &t))
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.wrap = !v.wrap;
                                 v.horizontal = 0.;
@@ -676,31 +629,50 @@ impl Render for Review {
                         bar.child(
                             div()
                                 .id("copy-notes")
-                                .child("Copy notes")
+                                .child(control("Copy notes", &t))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|v, _, _, cx| v.copy_notes(cx))),
                         )
                     })
                     .child(self.message.clone()),
             )
+            .when(self.draft.is_some() && insert.is_none(), |el| {
+                el.child(self.composer(true, cx))
+            })
             .when(self.show_files, |el| el.child(self.files(cx)))
             .child(
-                uniform_list("review", self.rows.len() + usize::from(insert.is_some()), {
-                    let view = cx.entity();
-                    move |range, _, cx| {
-                        view.update(cx, |v, cx| {
-                            range
-                                .map(|i| {
-                                    v.row(
-                                        i - usize::from(insert.is_some_and(|at| i > at)),
-                                        insert == Some(i),
-                                        cx,
-                                    )
-                                })
-                                .collect()
-                        })
-                    }
-                })
+                uniform_list(
+                    "review",
+                    self.rows.len() + 2 * usize::from(insert.is_some()),
+                    {
+                        let view = cx.entity();
+                        move |range, _, cx| {
+                            view.update(cx, |v, cx| {
+                                range
+                                    .map(|i| match insert {
+                                        Some(at) if i == at => div()
+                                            .relative()
+                                            .w_full()
+                                            .h(px(18.))
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .top_0()
+                                                    .w_full()
+                                                    .child(v.composer(false, cx)),
+                                            )
+                                            .into_any_element(),
+                                        Some(at) if i == at + 1 => {
+                                            div().h(px(18.)).into_any_element()
+                                        }
+                                        Some(at) if i > at => v.row(i - 2, cx),
+                                        _ => v.row(i, cx),
+                                    })
+                                    .collect()
+                            })
+                        }
+                    },
+                )
                 .with_decoration(navigation::Sticky(cx.entity(), insert))
                 .track_scroll(&self.scroll)
                 .flex_1(),
@@ -748,4 +720,12 @@ fn probe(_name: &str) -> Option<AnyElement> {
         return Some(crate::gate_bounds::probe(_name));
     }
     None
+}
+
+fn control(label: &'static str, t: &OrcaTheme) -> AnyElement {
+    use orca_ui::primitives::{Button, ButtonSize, ButtonVariant};
+    Button::new(label, label)
+        .size(ButtonSize::Xs)
+        .variant(ButtonVariant::Outline)
+        .build(t)
 }

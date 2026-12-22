@@ -13,7 +13,7 @@ impl UniformListDecoration for Sticky {
         cx: &mut App,
     ) -> AnyElement {
         self.0.update(cx, |v, cx| {
-            let at = range.start - usize::from(self.1.is_some_and(|i| i <= range.start));
+            let at = data_index(range.start, self.1);
             if let Some(index) = v
                 .rows
                 .iter()
@@ -24,7 +24,7 @@ impl UniformListDecoration for Sticky {
                 return div()
                     .id("sticky")
                     .w_full()
-                    .child(v.row(index, false, cx))
+                    .child(v.row(index, cx))
                     .into_any_element();
             }
             div().into_any_element()
@@ -33,7 +33,7 @@ impl UniformListDecoration for Sticky {
 }
 impl Review {
     pub(super) fn jump(&mut self, file: bool, next: bool, cx: &mut Context<Self>) {
-        let at = self.scroll.logical_scroll_top_index() + usize::from(!file);
+        let at = data_index(self.top_row(), self.draft_at()) + usize::from(!file);
         let indices = self.rows.iter().enumerate().filter_map(|(index, (_, r))| {
             matches!((file, r), (true, Row::File) | (false, Row::Hunk(_))).then_some(index)
         });
@@ -122,5 +122,16 @@ impl Review {
                 );
             }
         });
+    }
+}
+fn data_index(index: usize, insert: Option<usize>) -> usize {
+    match insert {
+        Some(at) if index >= at => index.saturating_sub(2).max(at - 1),
+        _ => index,
+    }
+}
+impl Review {
+    pub(super) fn top_row(&self) -> usize {
+        (-f32::from(self.scroll.0.borrow().base_handle.offset().y) / 18.) as usize
     }
 }
