@@ -199,6 +199,8 @@ impl SftpClient {
         }
         let dir = format!("{}/.orca/drops", root.trim_end_matches('/'));
         self.create_dir_all(&dir).await?;
+        // A repo can ship `.orca` as a symlink to another folder.
+        let dir = self.workspace_file(root, &dir).await?;
         // Keeps drops out of `git status`; an existing ignore file is left alone.
         let exclusive = WriteOptions {
             exclusive: true,
