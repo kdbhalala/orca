@@ -160,15 +160,24 @@ impl Document {
         }
     }
     pub fn append(&self, id: usize, side: bool, out: &mut Vec<(usize, Row)>) {
+        let mut additions = vec![];
         for r in &self.rows {
-            match r {
-                Row::Code(Some(a), Some(b)) if !side => {
-                    out.push((id, Row::Code(Some(a.clone()), None)));
-                    out.push((id, Row::Code(None, Some(b.clone()))))
+            if !side
+                && let Row::Code(a, b) = r
+                && !b.as_ref().is_some_and(|l| l.sign == ' ')
+            {
+                if let Some(l) = a {
+                    out.push((id, Row::Code(Some(l.clone()), None)))
                 }
-                _ => out.push((id, r.clone())),
+                if let Some(l) = b {
+                    additions.push((id, Row::Code(None, Some(l.clone()))))
+                }
+            } else {
+                out.append(&mut additions);
+                out.push((id, r.clone()))
             }
         }
+        out.append(&mut additions)
     }
     pub fn context(&self, n: usize) -> Row {
         let text = String::from_utf8_lossy(
@@ -180,7 +189,20 @@ impl Document {
             None,
             Some(Line {
                 n,
-                old: n,
+                old: self
+                    .diff
+                    .files()
+                    .first()
+                    .map(|f| {
+                        f.hunks
+                            .iter()
+                            .take_while(|h| h.new.end <= n as u64)
+                            .fold(n, |line, h| {
+                                line.saturating_add((h.old.end - h.old.start) as usize)
+                                    .saturating_sub((h.new.end - h.new.start) as usize)
+                            })
+                    })
+                    .unwrap_or(n),
                 colors: Default::default(),
                 text,
                 sign: ' ',

@@ -1,10 +1,11 @@
 mod backend;
 mod comments;
 mod navigation;
+mod refresh;
 mod selection;
 mod watch;
 mod wrap;
-use futures::StreamExt;
+
 use gpui::prelude::FluentBuilder;
 mod rows;
 use crate::tab_bar::TabGroupTreeView;
@@ -38,6 +39,7 @@ pub struct Review {
     watchers: Vec<Task<()>>,
     dirty: bool,
     busy: bool,
+    mapped: std::collections::HashMap<String, (usize, usize)>,
     comments: Vec<Value>,
     drag_note: Option<(usize, usize)>,
     draft_start: Option<usize>,
@@ -131,6 +133,7 @@ impl Review {
             watchers: vec![],
             dirty: false,
             busy: false,
+            mapped: Default::default(),
             comments: vec![],
             drag_note: None,
             draft_start: None,
@@ -167,97 +170,6 @@ impl Review {
         }
         self.wrap_rows();
     }
-    fn reload(&mut self, action: Option<(usize, usize, bool)>, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.pending = None;
-        self.busy = true;
-        self.message = "Loading…".into();
-        let target = self.target.clone();
-        let change = action.map(|(i, h, discard)| (self.docs[i].clone(), h, discard));
-        if self.docs.is_empty() {
-            self.docs = target
-                .paths
-                .iter()
-                .map(|(p, s)| {
-                    let mut d = Document::new(p.clone(), *s, Default::default(), None);
-                    d.error = Some("Loading…".into());
-                    Arc::new(d)
-                })
-                .collect();
-            self.rebuild();
-        }
-        let executor = cx.background_executor().clone();
-        let task = cx.background_spawn(async move {
-            if let Some((doc, h, discard)) = change {
-                target.change(&doc, h, discard)?;
-            }
-            Ok::<_, String>(target)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = async {
-                let target = task.await?;
-                let mut loads = futures::stream::iter(0..target.paths.len())
-                    .map(|i| {
-                        let one = Target {
-                            paths: vec![target.paths[i].clone()],
-                            root: target.root.clone(),
-                            host: target.host.clone(),
-                            workspace: target.workspace.clone(),
-                        };
-                        executor.spawn(async move { (i, one.load_slot()) })
-                    })
-                    .buffer_unordered(8);
-                while let Some((i, doc)) = loads.next().await {
-                    this.update(cx, |v, cx| {
-                        v.docs[i] = Arc::new(doc);
-                        v.rebuild();
-                        cx.notify()
-                    })
-                    .map_err(|e| e.to_string())?;
-                }
-                drop(loads);
-                Ok::<_, String>(executor.spawn(async move { target.comments(None) }).await)
-            }
-            .await;
-            let _ = this.update(cx, |v, cx| {
-                v.busy = false;
-                match result {
-                    Ok(comments) => {
-                        if action.is_some()
-                            && let Some(panel) = &v.panel
-                        {
-                            let _ = panel.update(cx, |p, cx| {
-                                p.run(crate::right_sidebar::ScAction::Refresh, cx)
-                            });
-                        }
-
-                        v.rebuild();
-                        v.message = if v.rows.is_empty() {
-                            "No tracked changes".into()
-                        } else {
-                            String::new()
-                        };
-                        match comments {
-                            Ok(c) => {
-                                v.comments = c;
-                                v.rebuild()
-                            }
-                            Err(e) => v.message = e,
-                        }
-                    }
-                    Err(e) => v.message = e,
-                }
-                if std::mem::take(&mut v.dirty) {
-                    v.reload(None, cx)
-                }
-                cx.notify()
-            });
-        })
-        .detach();
-        cx.notify()
-    }
     fn row(&self, index: usize, comment: bool, cx: &Context<Self>) -> AnyElement {
         let t = OrcaTheme::from_app(cx);
         let (i, row) = &self.rows[index - usize::from(comment)];
@@ -293,8 +205,16 @@ impl Review {
                     .and_then(|k| self.comments[k]["body"].as_str())
                     .unwrap_or_default()
                     .to_owned();
+                let start = self
+                    .note(i, n)
+                    .map(|k| self.range_for(&self.comments[k]).0)
+                    .unwrap_or(n);
                 bar.bg(t.muted())
-                    .child(format!("Line {n}"))
+                    .child(if start < n {
+                        format!("Lines {start}–{n}")
+                    } else {
+                        format!("Line {n}")
+                    })
                     .child(div().flex_1().truncate().child(text.clone()))
                     .child(button("Edit").on_click(cx.listener(move |v, _, w, cx| {
                         if v.draft.is_none() && !v.busy {

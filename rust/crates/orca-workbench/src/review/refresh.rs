@@ -1,0 +1,158 @@
+use super::*;
+use futures::StreamExt;
+impl Review {
+    pub(super) fn reload(&mut self, action: Option<(usize, usize, bool)>, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.pending = None;
+        self.busy = true;
+        self.message = "Loading…".into();
+        let target = self.target.clone();
+        let change = action.map(|(i, h, discard)| (self.docs[i].clone(), h, discard));
+        if self.docs.is_empty() {
+            self.docs = target
+                .paths
+                .iter()
+                .map(|(p, s)| {
+                    let mut d = Document::new(p.clone(), *s, Default::default(), None);
+                    d.error = Some("Loading…".into());
+                    Arc::new(d)
+                })
+                .collect();
+            self.rebuild();
+        }
+        let executor = cx.background_executor().clone();
+        let task = cx.background_spawn(async move {
+            if let Some((doc, h, discard)) = change {
+                target.change(&doc, h, discard)?;
+            }
+            Ok::<_, String>(target)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let target = task.await?;
+                let mut loads = futures::stream::iter(0..target.paths.len())
+                    .map(|i| {
+                        let one = Target {
+                            paths: vec![target.paths[i].clone()],
+                            root: target.root.clone(),
+                            host: target.host.clone(),
+                            workspace: target.workspace.clone(),
+                        };
+                        executor.spawn(async move { (i, one.load_slot()) })
+                    })
+                    .buffer_unordered(8);
+                while let Some((i, doc)) = loads.next().await {
+                    this.update(cx, |v, cx| {
+                        v.remap(i, &doc);
+                        v.docs[i] = Arc::new(doc);
+                        v.rebuild();
+                        cx.notify()
+                    })
+                    .map_err(|e| e.to_string())?;
+                }
+                drop(loads);
+                Ok::<_, String>(executor.spawn(async move { target.comments(None) }).await)
+            }
+            .await;
+            let _ = this.update(cx, |v, cx| {
+                v.busy = false;
+                match result {
+                    Ok(comments) => {
+                        if action.is_some()
+                            && let Some(panel) = &v.panel
+                        {
+                            let _ = panel.update(cx, |p, cx| {
+                                p.run(crate::right_sidebar::ScAction::Refresh, cx)
+                            });
+                        }
+
+                        v.message = if v.rows.is_empty() {
+                            "No tracked changes".into()
+                        } else {
+                            String::new()
+                        };
+                        match comments {
+                            Ok(c) => {
+                                v.comments = c;
+                                v.rebuild()
+                            }
+                            Err(e) => v.message = e,
+                        }
+                    }
+                    Err(e) => v.message = e,
+                }
+                if std::mem::take(&mut v.dirty) {
+                    v.reload(None, cx)
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+}
+fn relocate(before: &[u8], after: &[u8], line: usize) -> usize {
+    let old: Vec<_> = before.split(|b| *b == 10).collect();
+    let new: Vec<_> = after.split(|b| *b == 10).collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    if line <= prefix {
+        return line;
+    }
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if line <= old.len() && line > old.len() - suffix {
+        return new.len() - (old.len() - line);
+    }
+    line.min(new.len()).max(1)
+}
+impl Review {
+    pub(super) fn range_for(&self, c: &Value) -> (usize, usize) {
+        let end = c["lineNumber"].as_u64().unwrap_or_default() as usize;
+        c["id"]
+            .as_str()
+            .and_then(|id| self.mapped.get(id).copied())
+            .unwrap_or_else(|| (c["startLine"].as_u64().map_or(end, |n| n as usize), end))
+    }
+    fn remap(&mut self, i: usize, new: &Document) {
+        let (Some(old), Some(after)) = (&self.docs[i].bytes, &new.bytes) else {
+            return;
+        };
+        if old == after {
+            return;
+        }
+        let shift = |n| relocate(old, after, n);
+        if let Some((file, line, _, _)) = &mut self.draft
+            && *file == i
+        {
+            *line = shift(*line);
+            self.draft_start = self.draft_start.map(shift);
+        }
+        for c in &self.comments {
+            if c["filePath"] == new.path
+                && c["source"] == "diff"
+                && c["side"] != "original"
+                && (c["scope"].is_null()
+                    || c["scope"] == if new.staged { "staged" } else { "unstaged" })
+                && let Some(id) = c["id"].as_str()
+            {
+                let (start, end) = self.range_for(c);
+                self.mapped.insert(id.into(), (shift(start), shift(end)));
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn inserted_lines_shift_a_range_without_changing_its_text() {
+        let old = b"first\r\nsecond\r\nthird";
+        let new = b"first\r\ninserted\r\nsecond\r\nthird";
+        assert_eq!([1, 2, 3].map(|n| super::relocate(old, new, n)), [1, 3, 4]);
+    }
+}

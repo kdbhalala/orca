@@ -5,7 +5,8 @@ impl Review {
         self.comments.iter().position(|c| {
             c["filePath"] == doc.path
                 && c["source"] != "markdown"
-                && c["lineNumber"] == n
+                && c["side"] != "original"
+                && self.range_for(c).1 == n
                 && (c["scope"].is_null()
                     || c["scope"] == if doc.staged { "staged" } else { "unstaged" })
         })
