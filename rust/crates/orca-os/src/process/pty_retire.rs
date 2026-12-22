@@ -2,7 +2,7 @@
 //! Mirrors `src/main/pty/process-retirement/{posix-pty-root-hangup,pty-descendant-termination,pty-shell-job-preservation}.ts`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Grace window for a root shell to run its EXIT traps and save history after SIGHUP.
 pub const ROOT_SHELL_HANGUP_GRACE: Duration = Duration::from_millis(1_000);
@@ -225,34 +225,132 @@ fn now_ms() -> i64 {
 
 #[cfg(unix)]
 pub fn read_posix_proc_table() -> Option<Vec<PosixProcRow>> {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("ps")
-        .args(["-ax", "-o", "pid=,ppid=,pgid=,tpgid=,stat=,tty=,lstart="])
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + PS_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+    let mut spec = super::ProcessSpec::new(
+        "ps",
+        ["-ax", "-o", "pid=,ppid=,pgid=,tpgid=,stat=,tty=,lstart="],
+    );
+    spec.env.push(("LC_ALL".into(), "C".into()));
+    spec.timeout = Some(PS_TIMEOUT);
+    spec.max_stdout_bytes = 16 * 1024 * 1024;
+    spec.max_stderr_bytes = 64 * 1024;
+    let out = super::run_bounded_blocking(spec).ok()?;
+    if out.timed_out || out.exit_code != Some(0) {
+        return None;
+    }
+    Some(parse_ps_rows(&String::from_utf8_lossy(&out.stdout)))
+}
+
+#[cfg(unix)]
+fn collect_sweep_for_root(
+    root_pid: u32,
+    preserve_background_jobs: bool,
+    initial_rows: &[PosixProcRow],
+    captured_at_ms: i64,
+    our_pid: u32,
+) -> (Option<DescendantSnapshot>, Vec<PosixProcRow>) {
+    let snapshot = collect_descendants(root_pid, initial_rows, captured_at_ms);
+    let (mut sweep, bg_pgids) = if preserve_background_jobs {
+        exclude_shell_background_jobs(&snapshot)
+    } else {
+        (snapshot.descendants.clone(), HashSet::new())
+    };
+    if let Some(root) = &snapshot.root
+        && has_controlling_tty(&root.tty)
+        && !initial_rows
+            .iter()
+            .any(|r| r.pid == our_pid && r.tty == root.tty)
+    {
+        let mut seen: HashSet<u32> = sweep.iter().map(|r| r.pid).collect();
+        seen.insert(root.pid);
+        for row in initial_rows {
+            if row.tty == root.tty
+                && !row.zombie
+                && row.pid != our_pid
+                && !bg_pgids.contains(&row.pgid)
+                && seen.insert(row.pid)
+            {
+                sweep.push(row.clone());
             }
         }
     }
-    let output = child.wait_with_output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| parse_ps_rows(&String::from_utf8_lossy(&output.stdout)))
+    (Some(snapshot), sweep)
+}
+
+#[cfg(unix)]
+fn signal_verified_root(
+    root_pid: u32,
+    snapshot: Option<&DescendantSnapshot>,
+    sweep: &[PosixProcRow],
+    live_rows: Option<&[PosixProcRow]>,
+    our_pid: u32,
+) -> Vec<PosixProcRow> {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+    let Ok(raw_root) = i32::try_from(root_pid) else {
+        return Vec::new();
+    };
+    if raw_root <= 1 {
+        return Vec::new();
+    }
+    let mut verified_out = Vec::new();
+    if !sweep.is_empty()
+        && let Some(live) = live_rows
+    {
+        let verified = live_identity_matches(sweep, live);
+        let root_pgid = snapshot.and_then(|s| s.root.as_ref()).map(|r| r.pgid);
+        for row in &verified {
+            if row.pid <= 1 || row.pid == root_pid || row.pid == our_pid {
+                continue;
+            }
+            let Ok(p) = i32::try_from(row.pid) else {
+                continue;
+            };
+            let sig = if Some(row.pgid) != root_pgid {
+                Signal::SIGKILL
+            } else {
+                Signal::SIGTERM
+            };
+            let _ = kill(Pid::from_raw(p), sig);
+        }
+        verified_out = verified;
+    }
+    // Hang up the root shell alone so it runs EXIT traps and saves history.
+    let _ = kill(Pid::from_raw(raw_root), Signal::SIGHUP);
+    verified_out
+}
+
+/// Retires many POSIX PTY roots using ONE snapshot `ps` read and ONE verification `ps` read total.
+/// Callers must hold each root's reap guard for the duration of this call.
+#[cfg(unix)]
+pub fn retire_posix_roots_batch(roots: &[(u32, bool)]) -> Vec<Vec<PosixProcRow>> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let our_pid = std::process::id();
+    let initial_rows = read_posix_proc_table();
+    let captured_at_ms = now_ms();
+    let plans: Vec<(Option<DescendantSnapshot>, Vec<PosixProcRow>)> = roots
+        .iter()
+        .map(|&(pid, preserve_bg)| match initial_rows.as_deref() {
+            Some(rows) if pid > 1 => {
+                collect_sweep_for_root(pid, preserve_bg, rows, captured_at_ms, our_pid)
+            }
+            _ => (None, Vec::new()),
+        })
+        .collect();
+    let need_verify = plans.iter().any(|(_, sweep)| !sweep.is_empty());
+    let live_rows = if need_verify {
+        read_posix_proc_table()
+    } else {
+        None
+    };
+    roots
+        .iter()
+        .zip(plans.iter())
+        .map(|(&(pid, _), (snap, sweep))| {
+            signal_verified_root(pid, snap.as_ref(), sweep, live_rows.as_deref(), our_pid)
+        })
+        .collect()
 }
 
 #[cfg(unix)]
@@ -268,77 +366,35 @@ pub fn retire_posix_pty_root_locked(
     root_pid: u32,
     preserve_background_jobs: bool,
 ) -> Option<(DescendantSnapshot, Vec<PosixProcRow>)> {
-    use nix::sys::signal::{Signal, kill};
-    use nix::unistd::Pid;
-    let Ok(raw_root) = i32::try_from(root_pid) else {
-        return None;
-    };
-    if raw_root <= 1 {
+    if root_pid <= 1 {
         return None;
     }
     let our_pid = std::process::id();
     let initial_rows = read_posix_proc_table();
-    let snapshot = initial_rows
-        .as_deref()
-        .map(|rows| collect_descendants(root_pid, rows, now_ms()));
-    let (mut sweep, bg_pgids) = match &snapshot {
-        Some(snap) if preserve_background_jobs => exclude_shell_background_jobs(snap),
-        Some(snap) => (snap.descendants.clone(), HashSet::new()),
-        None => (Vec::new(), HashSet::new()),
+    let captured_at_ms = now_ms();
+    let (snap, sweep) = match initial_rows.as_deref() {
+        Some(rows) => collect_sweep_for_root(
+            root_pid,
+            preserve_background_jobs,
+            rows,
+            captured_at_ms,
+            our_pid,
+        ),
+        None => (None, Vec::new()),
     };
-
-    // Include any non-preserved jobs attached to the root's controlling TTY (e.g. fg job ignoring SIGHUP).
-    if let (Some(snap), Some(rows)) = (&snapshot, initial_rows.as_deref())
-        && let Some(root) = &snap.root
-        && has_controlling_tty(&root.tty)
-        && !rows.iter().any(|r| r.pid == our_pid && r.tty == root.tty)
-    {
-        let mut seen: HashSet<u32> = sweep.iter().map(|r| r.pid).collect();
-        seen.insert(root.pid);
-        for row in rows {
-            if row.tty == root.tty
-                && !row.zombie
-                && row.pid != our_pid
-                && !bg_pgids.contains(&row.pgid)
-                && seen.insert(row.pid)
-            {
-                sweep.push(row.clone());
-            }
-        }
-    }
-
-    // Re-read process table to verify live identity before signalling descendants.
-    if !sweep.is_empty()
-        && let Some(live) = read_posix_proc_table()
-    {
-        let verified = live_identity_matches(&sweep, &live);
-        // Signal non-preserved jobs (separate process groups get SIGKILL so HUP-immune fg jobs die;
-        // other descendants get SIGTERM first).
-        let root_pgid = snapshot
-            .as_ref()
-            .and_then(|s| s.root.as_ref())
-            .map(|r| r.pgid);
-        for row in &verified {
-            if row.pid <= 1 || row.pid == root_pid || row.pid == our_pid {
-                continue;
-            }
-            let Ok(p) = i32::try_from(row.pid) else {
-                continue;
-            };
-            let sig = if Some(row.pgid) != root_pgid {
-                Signal::SIGKILL
-            } else {
-                Signal::SIGTERM
-            };
-            let _ = kill(Pid::from_raw(p), sig);
-        }
-        sweep = verified;
-    }
-
-    // Hang up the root shell alone so it runs EXIT traps and saves history.
-    let _ = kill(Pid::from_raw(raw_root), Signal::SIGHUP);
-
-    snapshot.map(|snap| (snap, sweep))
+    let live_rows = if !sweep.is_empty() {
+        read_posix_proc_table()
+    } else {
+        None
+    };
+    let verified = signal_verified_root(
+        root_pid,
+        snap.as_ref(),
+        &sweep,
+        live_rows.as_deref(),
+        our_pid,
+    );
+    snap.map(|s| (s, verified))
 }
 
 /// Escalates a surviving root shell and any still-matching non-preserved descendants to SIGKILL.

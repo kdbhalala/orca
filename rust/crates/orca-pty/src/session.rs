@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -163,9 +164,12 @@ impl Drop for PtyOutput {
     }
 }
 
+const STATE_RUNNING: u8 = 0;
+const STATE_TERMINATING: u8 = 1;
+const STATE_EXITED: u8 = 2;
+
 struct Lifecycle {
     exited: bool,
-    terminated: bool,
 }
 
 /// Handle returned by [`PtySession::start_retire`] so callers (like app quit) can share
@@ -173,6 +177,7 @@ struct Lifecycle {
 pub struct TerminatePlan {
     pid: u32,
     lifecycle: Arc<Mutex<Lifecycle>>,
+    state: Arc<AtomicU8>,
     reap_guard: Arc<Mutex<()>>,
     exit: watch::Receiver<Option<PtyExit>>,
     #[cfg(unix)]
@@ -185,7 +190,7 @@ impl TerminatePlan {
         let mut rx = self.exit.clone();
         loop {
             if rx.borrow_and_update().is_some()
-                || self.lifecycle.lock().map(|l| l.exited).unwrap_or(true)
+                || self.state.load(Ordering::Acquire) == STATE_EXITED
             {
                 return true;
             }
@@ -199,9 +204,11 @@ impl TerminatePlan {
     /// Escalates a still-live root and matching non-preserved descendants to SIGKILL.
     /// Re-checks `!exited` under the reap guard so a recycled PID is never signalled.
     pub fn escalate_if_alive(&self) {
+        if self.state.load(Ordering::Acquire) == STATE_EXITED {
+            return;
+        }
         let _reap = self.reap_guard.lock().unwrap_or_else(|e| e.into_inner());
-        let exited = self.lifecycle.lock().map(|l| l.exited).unwrap_or(true);
-        if exited {
+        if self.lifecycle.lock().map(|l| l.exited).unwrap_or(true) {
             return;
         }
         #[cfg(unix)]
@@ -214,12 +221,75 @@ impl TerminatePlan {
     }
 }
 
+/// Retires many PTY sessions concurrently using ONE snapshot `ps` read and ONE verification read
+/// inside a single shared deadline.
+pub fn retire_many(items: &[(Arc<PtySession>, bool)], grace: std::time::Duration) {
+    if items.is_empty() {
+        return;
+    }
+    let deadline = std::time::Instant::now() + grace;
+    let mut guards = Vec::new();
+    let mut active: Vec<(&Arc<PtySession>, u32, bool)> = Vec::new();
+    for (pty, preserve_bg) in items {
+        let Some(pid) = pty.pid else {
+            continue;
+        };
+        if !pty.try_claim_retire() {
+            continue;
+        }
+        let guard = pty.reap_guard.lock().unwrap_or_else(|e| e.into_inner());
+        if pty.lifecycle.lock().map(|l| l.exited).unwrap_or(true) {
+            continue;
+        }
+        guards.push(guard);
+        active.push((pty, pid, *preserve_bg));
+    }
+    if active.is_empty() {
+        return;
+    }
+    #[cfg(unix)]
+    let recorded_all: Vec<Vec<orca_os::process::pty_retire::PosixProcRow>> = {
+        let roots: Vec<(u32, bool)> = active.iter().map(|&(_, pid, p)| (pid, p)).collect();
+        orca_os::process::pty_retire::retire_posix_roots_batch(&roots)
+    };
+    #[cfg(windows)]
+    {
+        for &(pty, pid, _) in &active {
+            orca_os::process::kill_process_tree(pid);
+            if let Ok(mut killer) = pty.killer.lock() {
+                let _ = killer.kill();
+            }
+        }
+    }
+    // Release reap guards before waiting so wait threads can reap exited shells.
+    drop(guards);
+    let mut plans = Vec::with_capacity(active.len());
+    for (idx, &(pty, pid, _)) in active.iter().enumerate() {
+        plans.push(TerminatePlan {
+            pid,
+            lifecycle: Arc::clone(&pty.lifecycle),
+            state: Arc::clone(&pty.state),
+            reap_guard: Arc::clone(&pty.reap_guard),
+            exit: pty.exit.clone(),
+            #[cfg(unix)]
+            recorded_descendants: recorded_all.get(idx).cloned().unwrap_or_default(),
+        });
+    }
+    for plan in &plans {
+        let _ = plan.wait_until(deadline);
+    }
+    for plan in &plans {
+        plan.escalate_if_alive();
+    }
+}
+
 /// Control side. Cheap to clone via `Arc`.
 pub struct PtySession {
     write_lock: tokio::sync::Mutex<()>,
     input: mpsc::Sender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    state: Arc<AtomicU8>,
     lifecycle: Arc<Mutex<Lifecycle>>,
     reap_guard: Arc<Mutex<()>>,
     exit: watch::Receiver<Option<PtyExit>>,
@@ -232,11 +302,34 @@ impl PtySession {
     }
 
     pub fn has_exited(&self) -> bool {
-        self.lifecycle.lock().map(|l| l.exited).unwrap_or(true)
+        self.state.load(Ordering::Acquire) == STATE_EXITED
     }
 
     pub fn is_terminated(&self) -> bool {
-        self.lifecycle.lock().map(|l| l.terminated).unwrap_or(true)
+        self.state.load(Ordering::Acquire) != STATE_RUNNING
+    }
+
+    /// Lock-free synchronous claim so callers can reserve retirement before spawning a thread,
+    /// preventing `Drop` from racing or blocking the UI thread.
+    pub fn try_claim_retire(&self) -> bool {
+        self.state
+            .compare_exchange(
+                STATE_RUNNING,
+                STATE_TERMINATING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// Releases a retirement claim if thread spawn failed before signalling began.
+    pub fn release_retire_claim(&self) {
+        let _ = self.state.compare_exchange(
+            STATE_TERMINATING,
+            STATE_RUNNING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 
     /// Queue input. Awaits (backpressure) when the child is not consuming.
@@ -277,15 +370,14 @@ impl PtySession {
             .map_err(|e| PtyError::Resize(e.to_string()))
     }
 
-    /// Guarded termination: never signals after exit, and subsequent calls are no-ops.
+    /// Guarded termination: returns immediately without locking `reap_guard` once claimed or exited.
     pub fn kill(&self) -> Result<(), PtyError> {
+        if !self.try_claim_retire() {
+            return Ok(());
+        }
         let _reap = self.reap_guard.lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let mut lc = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-            if lc.exited || lc.terminated {
-                return Ok(());
-            }
-            lc.terminated = true;
+        if self.lifecycle.lock().map(|l| l.exited).unwrap_or(true) {
+            return Ok(());
         }
         #[cfg(windows)]
         if let Some(pid) = self.pid {
@@ -295,17 +387,12 @@ impl PtySession {
         killer.kill().map_err(|_| PtyError::Closed)
     }
 
-    /// Starts Electron-compatible retirement (snapshot, verify identity, kill non-preserved jobs,
-    /// SIGHUP root shell alone). Returns `None` if already exited or already retiring (idempotent).
-    pub fn start_retire(&self, preserve_background_jobs: bool) -> Option<TerminatePlan> {
+    /// Runs retirement after `try_claim_retire()` already succeeded on the caller's thread.
+    pub fn run_claimed_retire(&self, preserve_background_jobs: bool) -> Option<TerminatePlan> {
         let pid = self.pid?;
         let _reap = self.reap_guard.lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let mut lc = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
-            if lc.exited || lc.terminated {
-                return None;
-            }
-            lc.terminated = true;
+        if self.lifecycle.lock().map(|l| l.exited).unwrap_or(true) {
+            return None;
         }
         #[cfg(unix)]
         let recorded_descendants = orca_os::process::pty_retire::retire_posix_pty_root_locked(
@@ -325,11 +412,21 @@ impl PtySession {
         Some(TerminatePlan {
             pid,
             lifecycle: Arc::clone(&self.lifecycle),
+            state: Arc::clone(&self.state),
             reap_guard: Arc::clone(&self.reap_guard),
             exit: self.exit.clone(),
             #[cfg(unix)]
             recorded_descendants,
         })
+    }
+
+    /// Starts Electron-compatible retirement (snapshot, verify identity, kill non-preserved jobs,
+    /// SIGHUP root shell alone). Returns `None` if already exited or already retiring (idempotent).
+    pub fn start_retire(&self, preserve_background_jobs: bool) -> Option<TerminatePlan> {
+        if !self.try_claim_retire() {
+            return None;
+        }
+        self.run_claimed_retire(preserve_background_jobs)
     }
 
     /// Graceful termination with a bounded wait before escalating survivors to SIGKILL.
@@ -422,10 +519,8 @@ pub fn spawn_with_sink(
 
     let pid = child.process_id();
     let killer = child.clone_killer();
-    let lifecycle = Arc::new(Mutex::new(Lifecycle {
-        exited: false,
-        terminated: false,
-    }));
+    let state = Arc::new(AtomicU8::new(STATE_RUNNING));
+    let lifecycle = Arc::new(Mutex::new(Lifecycle { exited: false }));
     let reap_guard = Arc::new(Mutex::new(()));
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(INPUT_QUEUE_CHUNKS);
     let (exit_tx, exit_rx) = watch::channel(None);
@@ -464,6 +559,7 @@ pub fn spawn_with_sink(
         })
         .map_err(|e| PtyError::Open(e.to_string()))?;
 
+    let wait_state = Arc::clone(&state);
     let wait_lifecycle = Arc::clone(&lifecycle);
     let wait_reap_guard = Arc::clone(&reap_guard);
     std::thread::Builder::new()
@@ -476,9 +572,9 @@ pub fn spawn_with_sink(
             }
             let code = {
                 let _reap = wait_reap_guard.lock().unwrap_or_else(|e| e.into_inner());
+                wait_state.store(STATE_EXITED, Ordering::Release);
                 if let Ok(mut lc) = wait_lifecycle.lock() {
                     lc.exited = true;
-                    lc.terminated = true;
                 }
                 child.wait().map(|s| s.exit_code()).unwrap_or(1)
             };
@@ -491,6 +587,7 @@ pub fn spawn_with_sink(
         input: in_tx,
         master: Mutex::new(pair.master),
         killer: Mutex::new(killer),
+        state,
         lifecycle,
         reap_guard,
         exit: exit_rx,
@@ -636,6 +733,63 @@ mod tests {
         assert!(
             bg_survived,
             "Shell background job was killed instead of preserved for SIGHUP"
+        );
+    }
+
+    #[tokio::test]
+    async fn claim_then_immediate_drop_returns_fast_and_kills_hup_immune_fg_job() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fg_pid_file = dir.path().join("fg.pid");
+        let opts = PtyOptions {
+            shell_path: "/bin/zsh".into(),
+            shell_args: vec!["-i".into(), "-f".into()],
+            cwd: dir.path().to_path_buf(),
+            env: test_env(dir.path()),
+            cols: 80,
+            rows: 24,
+        };
+        let (session, _out) = spawn(&opts).expect("spawn zsh");
+        let cmd = format!(
+            "set -m\nsh -c 'trap \"\" HUP; echo $$ > {fg}; sleep 30'\n",
+            fg = fg_pid_file.display(),
+        );
+        session.write(cmd.into_bytes()).await.expect("write");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fg_pid_file.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let fg_pid: u32 = std::fs::read_to_string(&fg_pid_file)
+            .expect("fg pid")
+            .trim()
+            .parse()
+            .expect("parse fg");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // Claim synchronously, spawn retire thread, then call kill() (as Drop does) immediately.
+        assert!(session.try_claim_retire());
+        let bg = Arc::clone(&session);
+        let handle = std::thread::spawn(move || {
+            if let Some(plan) = bg.run_claimed_retire(true)
+                && !plan.wait_until(Instant::now() + Duration::from_secs(2))
+            {
+                plan.escalate_if_alive();
+            }
+        });
+        let drop_start = Instant::now();
+        assert!(session.kill().is_ok());
+        assert!(
+            drop_start.elapsed() < Duration::from_millis(50),
+            "kill() blocked on reap_guard: {:?}",
+            drop_start.elapsed()
+        );
+        handle.join().expect("retire thread");
+        let wait = Instant::now() + Duration::from_secs(2);
+        while pid_alive(fg_pid) && Instant::now() < wait {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !pid_alive(fg_pid),
+            "Drop raced with terminate_async and left HUP-immune fg job alive"
         );
     }
 }
