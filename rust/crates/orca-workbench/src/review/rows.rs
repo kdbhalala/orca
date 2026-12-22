@@ -7,6 +7,8 @@ pub(super) struct Document {
     pub staged: bool,
     pub diff: diff::Diff,
     pub bytes: Option<Vec<u8>>,
+    pub error: Option<String>,
+    pub counts: (usize, usize),
     rows: Vec<Row>,
     lines: Vec<Range<usize>>,
     syntax: Option<syntax::Syntax>,
@@ -14,6 +16,8 @@ pub(super) struct Document {
 }
 #[derive(Clone)]
 pub(super) struct Line {
+    colors: Arc<std::sync::OnceLock<Vec<u8>>>,
+    pub old: usize,
     pub n: usize,
     pub text: String,
     pub sign: char,
@@ -29,6 +33,9 @@ pub(super) enum Row {
 }
 fn flush(rows: &mut Vec<Row>, old: &mut Vec<Line>, new: &mut Vec<Line>) {
     for (a, b) in old.iter_mut().zip(new.iter_mut()) {
+        if a.text.len().max(b.text.len()) > 10000 {
+            continue;
+        }
         diff::highlight(
             a.text.as_bytes(),
             b.text.as_bytes(),
@@ -58,7 +65,7 @@ impl Document {
         }
         let syntax = if source.len() <= 1_000_000 {
             std::str::from_utf8(source).ok().and_then(|s| {
-                syntax::parse(Path::new(&path).extension()?.to_str()?, s.to_owned(), None)
+                syntax::parse(&orca_editor::file_key(Path::new(&path)), s.to_owned(), None)
             })
         } else {
             None
@@ -80,6 +87,8 @@ impl Document {
                     };
                     let mut line = Line {
                         n: b,
+                        old: a,
+                        colors: Default::default(),
                         original_offset: None,
                         text: String::from_utf8_lossy(body)
                             .trim_end_matches(['\n', '\r'])
@@ -121,12 +130,22 @@ impl Document {
         let original = if original_source.is_empty() || original_source.len() > 1_000_000 {
             None
         } else {
-            Path::new(&path)
-                .extension()
-                .and_then(|e| e.to_str())
-                .and_then(|ext| syntax::parse(ext, original_source, None))
+            syntax::parse(
+                &orca_editor::file_key(Path::new(&path)),
+                original_source,
+                None,
+            )
         };
+        let mut counts = (0, 0);
+        for row in &rows {
+            if let Row::Code(a, b) = row {
+                counts.0 += usize::from(b.as_ref().is_some_and(|l| l.sign == '+'));
+                counts.1 += usize::from(a.is_some());
+            }
+        }
         Self {
+            error: None,
+            counts,
             original,
             path,
             staged,
@@ -158,6 +177,8 @@ impl Document {
             None,
             Some(Line {
                 n,
+                old: n,
+                colors: Default::default(),
                 text,
                 sign: ' ',
                 original_offset: None,
@@ -176,33 +197,21 @@ impl Document {
         } else {
             (&self.syntax, base)
         };
+        let palette = syntax::palette(t);
+        let colors = l.colors.get_or_init(|| match (tree, base) {
+            (Some(s), Some(start)) if l.text.len() <= 10000 => {
+                s.colors(start..start + l.text.len())
+            }
+            _ => vec![],
+        });
         let mut i = 0;
         while i < l.text.len() {
-            let mut end = l.text.ceil_char_boundary(i + 1);
             let mut style = HighlightStyle::default();
-            if let (Some(s), Some(start)) = (tree, base)
-                && let Some(n) = s
-                    .tree
-                    .root_node()
-                    .descendant_for_byte_range(start + i, start + end)
-            {
-                let k = n.kind();
-                style.color = if k.contains("comment") {
-                    Some(t.muted_foreground())
-                } else if k.contains("string") || k.contains("number") {
-                    Some(t.status_success())
-                } else if !n.is_named() || k.contains("type") {
-                    Some(t.status_warning_text())
-                } else {
-                    None
-                };
-                if n.child_count() == 0 {
-                    end = l.text.ceil_char_boundary(
-                        n.end_byte()
-                            .saturating_sub(start)
-                            .min(l.text.len())
-                            .max(end),
-                    )
+            let mut end = l.text.len();
+            if let Some(&id) = colors.get(i) {
+                style.color = Some(palette[id as usize]);
+                if let Some(delta) = colors[i..].iter().position(|&c| c != id) {
+                    end = i + delta;
                 }
             }
             if let Some(m) = l.marks.iter().find(|m| m.end > i) {

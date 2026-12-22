@@ -14,6 +14,7 @@ pub struct Review {
     panel: Option<WeakEntity<crate::right_sidebar::RightSidebarView>>,
     docs: Arc<Vec<Document>>,
     rows: Vec<(usize, Row)>,
+    collapsed: std::collections::HashSet<usize>,
     side: bool,
     pending: Option<(usize, usize)>,
     message: String,
@@ -89,6 +90,7 @@ impl Review {
             panel: None,
             docs: Default::default(),
             rows: vec![],
+            collapsed: Default::default(),
             side: false,
             pending: None,
             message: String::new(),
@@ -104,6 +106,10 @@ impl Review {
     fn rebuild(&mut self) {
         self.rows.clear();
         for (i, d) in self.docs.iter().enumerate() {
+            if self.collapsed.contains(&i) {
+                self.rows.push((i, Row::File));
+                continue;
+            }
             d.append(i, self.side, &mut self.rows)
         }
     }
@@ -271,8 +277,8 @@ impl Review {
             .flex()
             .items_center()
             .gap(px(8.))
-            .px(px(8.))
-            .h(px(36.))
+            .line_height(px(18.))
+            .h(px(18.))
             .w_full()
             .overflow_hidden();
         let button = |label: &'static str| {
@@ -292,12 +298,27 @@ impl Review {
             Row::File => bar
                 .bg(t.muted())
                 .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if !v.collapsed.remove(&i) {
+                        v.collapsed.insert(i);
+                    }
+                    v.rebuild();
+                    cx.notify()
+                }))
+                .child(if self.collapsed.contains(&i) {
+                    "▸"
+                } else {
+                    "▾"
+                })
                 .child(
                     div()
                         .whitespace_nowrap()
                         .flex_shrink_0()
                         .child(doc.path.clone()),
                 )
+                .child(format!("+{} −{}", doc.counts.0, doc.counts.1))
+                .child(doc.error.clone().unwrap_or_default())
                 .child(if doc.staged { "Staged" } else { "Changes" })
                 .child(if doc.diff.files().first().is_some_and(|f| f.binary) {
                     "Binary"
@@ -318,7 +339,11 @@ impl Review {
             }
             Row::Hunk(h) => {
                 let h = *h;
-                let mut bar = bar.bg(t.accent()).child(format!("Hunk {}", h + 1));
+                let mut bar = bar.bg(t.accent()).child(
+                    String::from_utf8_lossy(doc.diff.hunk_header(0, h).unwrap_or_default())
+                        .trim_end()
+                        .to_owned(),
+                );
                 if self.pending == Some((i, h)) {
                     bar =
                         bar.child("Discard this hunk permanently?")
@@ -351,7 +376,7 @@ impl Review {
                 bar
             }
             Row::Code(old, new) => {
-                let cell = |l: Option<&Line>| {
+                let cell = |l: Option<&Line>, left: bool| {
                     let cell = div()
                         .font_family(if cfg!(target_os = "macos") {
                             "Menlo"
@@ -374,14 +399,33 @@ impl Review {
                         '+' => t.git_added(),
                         _ => t.muted_foreground(),
                     };
-                    cell.bg(color.opacity(if l.sign == ' ' { 0. } else { 0.11 }))
-                        .child(
-                            div()
-                                .w(px(54.))
-                                .text_color(color)
-                                .child(format!("{} {}", l.n, l.sign)),
-                        )
-                        .child(doc.styled(l, &t))
+                    cell.bg(color.opacity(if !self.side || l.sign == ' ' {
+                        0.
+                    } else {
+                        0.11
+                    }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(if self.side { 54. } else { 100. }))
+                            .text_color(color)
+                            .child(if self.side {
+                                format!("{} {}", if left { l.old } else { l.n }, l.sign)
+                            } else {
+                                let a = if l.sign == '+' {
+                                    String::new()
+                                } else {
+                                    l.old.to_string()
+                                };
+                                let b = if l.sign == '-' {
+                                    String::new()
+                                } else {
+                                    l.n.to_string()
+                                };
+                                format!("{a:>5} {b:>5} {}", l.sign)
+                            }),
+                    )
+                    .child(doc.styled(l, &t))
                 };
                 let mut bar = if comment {
                     bar
@@ -389,10 +433,20 @@ impl Review {
                     bar.child(cell(
                         old.as_ref()
                             .or_else(|| new.as_ref().filter(|l| l.sign == ' ')),
+                        true,
                     ))
-                    .child(cell(new.as_ref()))
+                    .child(cell(new.as_ref(), false))
                 } else {
-                    bar.child(cell(new.as_ref().or(old.as_ref())))
+                    let color = if old.is_some() {
+                        t.git_deleted()
+                    } else {
+                        t.git_added()
+                    };
+                    bar.when(
+                        old.is_some() || new.as_ref().is_some_and(|l| l.sign == '+'),
+                        |b| b.bg(color.opacity(0.11)),
+                    )
+                    .child(cell(new.as_ref().or(old.as_ref()), false))
                 };
                 if let Some(l) = new {
                     let n = l.n;
@@ -499,6 +553,25 @@ impl Render for Review {
                             )
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.side = !v.side;
+                                v.rebuild();
+                                cx.notify()
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("collapse-all")
+                            .cursor_pointer()
+                            .child(if self.collapsed.is_empty() {
+                                "Collapse all"
+                            } else {
+                                "Expand all"
+                            })
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                if v.collapsed.is_empty() {
+                                    v.collapsed.extend(0..v.docs.len())
+                                } else {
+                                    v.collapsed.clear()
+                                }
                                 v.rebuild();
                                 cx.notify()
                             })),
