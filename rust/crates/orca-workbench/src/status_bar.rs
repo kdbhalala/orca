@@ -160,7 +160,12 @@ impl Render for StatusBarView {
                     px(12.0),
                     theme.muted_foreground(),
                 ))
-                .child(div().truncate().max_w(px(210.0)).child(branch.clone()));
+                .child(
+                    div()
+                        .truncate()
+                        .max_w(px(210.0))
+                        .child(crate::data_source::short_branch(branch).to_owned()),
+                );
 
             if let Some(summary) = self.state.git_summary
                 && !summary.is_clean()

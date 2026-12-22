@@ -91,6 +91,72 @@ impl Editor {
                     self.insert(None, "", false, cx)
                 }
             }
+            (true, "up" | "down" | "home" | "end")
+                if (cfg!(target_os = "macos") && matches!(key, "up" | "down"))
+                    || (!cfg!(target_os = "macos") && matches!(key, "home" | "end")) =>
+            {
+                let to_start = matches!(key, "up" | "home");
+                let target = if to_start { 0 } else { b.text().len_chars() };
+                let range = if m.shift {
+                    let anchor = self.anchor.unwrap_or_else(|| {
+                        if to_start {
+                            b.state.selections[0].end
+                        } else {
+                            b.state.selections[0].start
+                        }
+                    });
+                    self.anchor = Some(anchor);
+                    anchor.min(target)..anchor.max(target)
+                } else {
+                    self.anchor = None;
+                    target..target
+                };
+                b.select(std::iter::once(range).collect());
+                if self.wrap {
+                    self.wrapped.scroll_to_reveal_item(rope_line(b));
+                }
+                self.scroll
+                    .scroll_to_item(rope_line(b), ScrollStrategy::Nearest);
+            }
+            (false, "home" | "end") => {
+                let rope = b.text();
+                let mut ranges = Vec::new();
+                for r in &b.state.selections {
+                    let a = self
+                        .anchor
+                        .filter(|a| m.shift && (*a == r.start || *a == r.end))
+                        .unwrap_or(if key == "end" { r.end } else { r.start });
+                    let p = if a == r.end { r.start } else { r.end };
+                    let line = rope.char_to_line(p);
+                    let line_start = rope.line_to_char(line);
+                    let next = if key == "home" {
+                        line_start
+                    } else {
+                        line_start
+                            + rope
+                                .line(line)
+                                .to_string()
+                                .trim_end_matches(['\r', '\n'])
+                                .chars()
+                                .count()
+                    };
+                    if m.shift {
+                        ranges.push(a.min(next)..a.max(next));
+                        self.anchor = Some(a);
+                    } else {
+                        ranges.push(next..next);
+                    }
+                }
+                if !m.shift {
+                    self.anchor = None;
+                }
+                b.select(ranges);
+                if self.wrap {
+                    self.wrapped.scroll_to_reveal_item(rope_line(b));
+                }
+                self.scroll
+                    .scroll_to_item(rope_line(b), ScrollStrategy::Nearest);
+            }
             (false, "enter") => self.insert(None, "\n", false, cx),
             (false, "tab") => self.insert(None, "\t", false, cx),
             (false, "left" | "right" | "up" | "down" | "backspace" | "delete") => {
