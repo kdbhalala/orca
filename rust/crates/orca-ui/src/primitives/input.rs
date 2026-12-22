@@ -1,5 +1,6 @@
 //! Input field primitive matching `src/renderer/src/components/ui/input.tsx`.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{AnyElement, IntoElement, ParentElement as _, SharedString, Styled as _, div, px};
 
 use crate::icons::{LucideIcon, icon};
@@ -22,6 +23,7 @@ pub struct Input {
     focused: bool,
     disabled: bool,
     code: bool,
+    multiline: bool,
 }
 
 impl Input {
@@ -37,6 +39,7 @@ impl Input {
             focused: false,
             disabled: false,
             code: false,
+            multiline: false,
         }
     }
 
@@ -88,6 +91,13 @@ impl Input {
         self
     }
 
+    /// Grows with its line breaks and wraps instead of truncating.
+    #[must_use]
+    pub const fn multiline(mut self, multiline: bool) -> Self {
+        self.multiline = multiline;
+        self
+    }
+
     #[must_use]
     pub fn build(self, theme: &OrcaTheme) -> AnyElement {
         let (height, pad_x, text_px) = match self.density {
@@ -116,8 +126,13 @@ impl Input {
         let mut el = div()
             .flex()
             .w_full()
-            .h(px(height))
-            .items_center()
+            .map(|el| {
+                if self.multiline {
+                    el.min_h(px(height * 2.0)).items_start().py(px(6.0))
+                } else {
+                    el.h(px(height)).items_center()
+                }
+            })
             .gap(px(8.0))
             .px(px(pad_x))
             .rounded(px(theme.radii().md))
@@ -137,7 +152,13 @@ impl Input {
         if let Some(kind) = self.leading_icon {
             el = el.child(icon(kind, px(14.0), theme.muted_foreground()));
         }
-        el = el.child(div().flex_1().truncate().child(display_text));
+        el = el.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when(!self.multiline, |el| el.truncate())
+                .child(display_text),
+        );
         if let Some(trailing) = self.trailing {
             el = el.child(trailing);
         }

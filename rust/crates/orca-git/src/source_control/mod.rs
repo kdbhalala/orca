@@ -115,9 +115,20 @@ pub enum Stash {
     Drop(u32),
 }
 pub enum Action<'a> {
-    Commit { message: &'a str, amend: bool },
+    Commit {
+        message: &'a str,
+        amend: bool,
+    },
     Push,
-    Pull { rebase: bool },
+    /// Pushes a local branch to the same name and tracks it, so it never writes to a branch it
+    /// merely tracks, whatever is checked out by now.
+    Publish {
+        remote: &'a str,
+        branch: &'a str,
+    },
+    Pull {
+        rebase: bool,
+    },
     Fetch,
     Rebase(&'a str),
     Revert(&'a str),
@@ -346,6 +357,17 @@ impl<'a> SourceControl<'a> {
                 cmd
             }
             Action::Push => self.cmd(&["push"]),
+            Action::Publish { remote, branch } => {
+                revision(remote)?;
+                revision(branch)?;
+                self.cmd(&[
+                    "push",
+                    "--set-upstream",
+                    "--",
+                    remote,
+                    &format!("refs/heads/{branch}:refs/heads/{branch}"),
+                ])
+            }
             Action::Pull { rebase } => {
                 self.cmd(&["pull", if rebase { "--rebase" } else { "--ff-only" }])
             }

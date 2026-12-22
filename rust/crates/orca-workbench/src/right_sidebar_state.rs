@@ -25,6 +25,7 @@ pub enum RightSidebarTab {
     SourceControl,
     Search,
     Ports,
+    Checks,
 }
 
 impl RightSidebarTab {
@@ -33,6 +34,7 @@ impl RightSidebarTab {
         Self::SourceControl,
         Self::Search,
         Self::Ports,
+        Self::Checks,
     ];
 
     #[must_use]
@@ -42,6 +44,7 @@ impl RightSidebarTab {
             Self::SourceControl => "Git",
             Self::Search => "Search",
             Self::Ports => "Ports",
+            Self::Checks => "Checks",
         }
     }
 
@@ -53,7 +56,7 @@ impl RightSidebarTab {
     #[must_use]
     pub fn visible_for(is_folder_workspace: bool) -> &'static [Self] {
         if is_folder_workspace {
-            &[Self::Explorer, Self::Search, Self::Ports]
+            &[Self::Explorer, Self::Search, Self::Ports, Self::Checks]
         } else {
             Self::ALL
         }

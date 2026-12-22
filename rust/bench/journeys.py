@@ -41,6 +41,7 @@ JOURNEYS = [
     "golden-tab-bar-new-and-agent",
     "golden-worktree-remove-dirty",
     "golden-agent-status",
+    "golden-review-checks",
 ]
 
 REAL_HOME = Path.home()
@@ -167,6 +168,8 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
         )
         stub.chmod(0o755)
         path_parts = [str(stub_dir), *path_parts]
+    if journey == "golden-review-checks":
+        path_parts = [str(fake_gh(folder)), *path_parts]
     env = {
         "HOME": str(folder / "home"),
         "CFFIXED_USER_HOME": str(folder / "home"),
@@ -181,6 +184,8 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
         "ORCA_UI_GEOMETRY_PATH": str(folder / "geometry.json"),
         "PATH": os.pathsep.join(path_parts),
         "SHELL": "/bin/zsh",
+        # The login shell would put the machine's real tools, `gh` included, ahead of the fakes.
+        "ORCA_SKIP_LOGIN_SHELL_PATH": "1",
         "LANG": "en_US.UTF-8",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -191,9 +196,54 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
     }
     if repo is not None:
         env["GATE_REPO"] = str(repo)
+    if journey == "golden-review-checks":
+        env["GATE_GH_STATE"] = str(folder / "gh")
+        env["GH_CONFIG_DIR"] = str(folder / "gh" / "config")
     if journey == "golden-source-control-commit":
         env["GATE_HOOK_MARKER"] = str(folder / "hooks" / ".e2e-pre-commit-ran")
     return env
+
+
+FAKE_GH = r"""#!/bin/sh
+# A stand-in for the GitHub CLI: answers from files in $GATE_GH_STATE, never the network.
+d="$GATE_GH_STATE"
+echo "$@" | tr '\n' ' ' >> "$d/calls"
+echo >> "$d/calls"
+mode=$(cat "$d/mode" 2>/dev/null || echo mixed)
+if [ "$mode" = signedout ]; then
+  echo 'To get started with GitHub CLI, please run:  gh auth login' >&2
+  exit 4
+fi
+case "$*" in
+  *rerun-failed-jobs*) touch "$d/rerun"; exit 0 ;;
+  "pr view"*) echo '{"baseRefName":"main"}'; exit 0 ;;
+  "pr merge"*) touch "$d/merged"; exit 0 ;;
+  "pr create"*) cat > "$d/body"; echo mixed > "$d/mode"; exit 0 ;;
+  "api graphql"*) ;;
+  *) echo "unexpected gh call" >&2; exit 1 ;;
+esac
+state=OPEN; lint=FAILURE; test_status=IN_PROGRESS; test_conclusion=null
+[ -f "$d/rerun" ] && lint=SUCCESS && test_status=COMPLETED && test_conclusion='"SUCCESS"'
+[ -f "$d/merged" ] && state=MERGED
+head=$(git rev-parse HEAD)
+run() {
+  printf '{"__typename":"CheckRun","name":"%s","databaseId":%s,"status":"%s","conclusion":%s,"startedAt":"2026-01-01T10:00:00Z","completedAt":%s,"checkSuite":{"databaseId":%s,"workflowRun":{"databaseId":%s,"event":"push","workflow":{"databaseId":%s}}}}' "$1" "$2" "$3" "$4" "$5" "$2" "$2" "$2"
+}
+checks="$(run build 1 COMPLETED '"SUCCESS"' '"2026-01-01T10:03:12Z"'),$(run lint 2 COMPLETED "\"$lint\"" '"2026-01-01T10:00:41Z"'),$(run 'test (macos)' 3 "$test_status" "$test_conclusion" null),$(run docs 4 COMPLETED '"SKIPPED"' null)"
+pr=$(printf '{"number":42,"title":"Add the widget exporter","state":"%s","url":"https://github.com/acme/widgets/pull/42","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","reviewDecision":"APPROVED","baseRefName":"main","headRefOid":"%s","headRepositoryOwner":{"login":"acme"},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}},"checkSuites":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}]}}' "$state" "$head" "$checks")
+[ "$mode" = none ] && pr=
+printf '{"data":{"rateLimit":{"remaining":4999,"resetAt":"2026-01-01T11:00:00Z"},"r0":{"mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":false,"defaultBranchRef":{"name":"main"},"pullRequests":{"nodes":[%s]}}}}\n' "$pr"
+"""
+
+
+def fake_gh(folder: Path) -> Path:
+    bin_dir = folder / "gh" / "bin"
+    (folder / "gh" / "config").mkdir(parents=True, exist_ok=True)
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    script = bin_dir / "gh"
+    script.write_text(FAKE_GH)
+    script.chmod(0o755)
+    return bin_dir
 
 
 def seed_repo(folder: Path, journey: str) -> Path:
@@ -272,6 +322,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 "golden-source-control-commit",
                 "golden-source-control-open-diff",
                 "golden-worktree-remove-dirty",
+                "golden-review-checks",
             )
             else None
         )

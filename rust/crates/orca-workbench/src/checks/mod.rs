@@ -1,0 +1,493 @@
+//! The Checks tab: the review for the selected branch, read only while the tab is shown in the
+//! window in use. Outlives the right sidebar so pacing and rate limits survive workspace switches.
+
+mod view;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use gpui::{App, AppContext as _, Context, FocusHandle, Task};
+use orca_git::GitRunner;
+use orca_git::review::{
+    Branch, BranchReview, Client, LocalError, MergeMethod, NewReview, Provider, Review,
+    ReviewError, Schedule, Ticket, provider_for_host, read_branch,
+};
+use orca_git::source_control::{Action, SourceControl};
+use tokio_util::sync::CancellationToken;
+
+/// Where the selected workspace lives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    #[default]
+    Folder,
+    /// A host `gh` cannot be run on yet; never queried with this computer's account.
+    Remote(&'static str),
+    Local(PathBuf),
+}
+
+#[derive(Clone)]
+pub(crate) enum Loaded {
+    Local(LocalError),
+    /// The repository read failed; the branch is known.
+    Failed(ReviewError),
+    Review(Box<Branch>, Box<BranchReview>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Field {
+    Title,
+    Body,
+    Base,
+}
+
+pub(crate) struct Form {
+    pub review: NewReview,
+    pub field: Field,
+}
+
+#[derive(Clone)]
+pub(crate) enum Write {
+    Create(Branch, NewReview),
+    Ready(Review),
+    Rerun(Review),
+    Merge(Review, MergeMethod),
+    Push(Branch),
+}
+
+impl Write {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Create(..) => "Creating…",
+            Self::Ready(_) => "Marking ready…",
+            Self::Rerun(_) => "Rerunning…",
+            Self::Merge(..) => "Merging…",
+            Self::Push(_) => "Pushing…",
+        }
+    }
+}
+
+/// The last argument holds the confirmation's warning lines.
+pub type OnMerge = Rc<dyn Fn(Review, MergeMethod, Vec<String>, &mut App)>;
+
+pub struct ChecksPanel {
+    pub(crate) target: Target,
+    pub(crate) loaded: Option<Loaded>,
+    pub(crate) form: Option<Form>,
+    pub(crate) busy: Option<&'static str>,
+    /// Why the last write failed; stays until the next write, refresh or workspace.
+    pub(crate) notice: Option<String>,
+    /// A passing failure while an older review stays on screen.
+    pub(crate) stale: Option<String>,
+    pub(crate) on_merge: Option<OnMerge>,
+    pub(crate) focus: Option<FocusHandle>,
+    schedule: Schedule,
+    seen: HashMap<PathBuf, (Duration, Loaded)>,
+    /// Custom hosts `gh` was asked about.
+    hosts: HashMap<String, bool>,
+    tab_open: bool,
+    covered: bool,
+    window_active: bool,
+    timer: Option<Task<()>>,
+    cancel: CancellationToken,
+    started: Instant,
+}
+
+impl Default for ChecksPanel {
+    fn default() -> Self {
+        Self {
+            target: Target::default(),
+            loaded: None,
+            form: None,
+            busy: None,
+            notice: None,
+            stale: None,
+            on_merge: None,
+            focus: None,
+            schedule: Schedule::default(),
+            seen: HashMap::new(),
+            hosts: HashMap::new(),
+            tab_open: false,
+            covered: false,
+            window_active: false,
+            timer: None,
+            cancel: CancellationToken::new(),
+            started: Instant::now(),
+        }
+    }
+}
+
+fn epoch() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Git and `gh` run off the UI thread, on a runtime that lives for one job.
+fn block<T>(job: impl Future<Output = T>) -> Result<T, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map(|rt| rt.block_on(job))
+        .map_err(|e| e.to_string())
+}
+
+impl ChecksPanel {
+    pub fn set_target(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.target == target {
+            return;
+        }
+        self.cancel.cancel();
+        self.schedule.reset();
+        self.form = None;
+        self.notice = None;
+        self.stale = None;
+        self.loaded = None;
+        if let Target::Local(root) = &target
+            && let Some((at, loaded)) = self.seen.get(root)
+        {
+            self.schedule.resume(*at, pending(loaded));
+            self.loaded = Some(loaded.clone());
+        }
+        self.target = target;
+        self.pump(cx);
+        cx.notify();
+    }
+
+    pub fn set_tab_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.tab_open != open {
+            self.tab_open = open;
+            self.pump(cx);
+        }
+    }
+
+    /// Settings hide the sidebar.
+    pub fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
+        if self.covered != covered {
+            self.covered = covered;
+            self.pump(cx);
+        }
+    }
+
+    pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.window_active != active {
+            self.window_active = active;
+            self.pump(cx);
+        }
+    }
+
+    fn in_use(&self) -> bool {
+        self.tab_open
+            && !self.covered
+            && self.window_active
+            && matches!(self.target, Target::Local(_))
+    }
+
+    /// Reads now if due, otherwise sleeps until due. Hidden: no timer, no child process.
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        self.timer = None;
+        if !self.in_use() {
+            self.cancel.cancel();
+            self.schedule.cancel();
+            return;
+        }
+        if self.busy.is_some() {
+            return;
+        }
+        match self.schedule.delay(self.started.elapsed(), epoch()) {
+            None => {}
+            Some(Duration::ZERO) => self.fetch(cx),
+            Some(wait) => {
+                self.timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |panel, cx| panel.pump(cx));
+                }));
+            }
+        }
+    }
+
+    pub(crate) fn rate_limited(&self) -> bool {
+        !self.schedule.blocked(epoch()).is_zero()
+    }
+
+    /// The refresh button: skips the interval, never the rate limit.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        // The user may have signed in to a custom host since it was last asked about.
+        self.hosts.retain(|_, known| *known);
+        if self.busy.is_none() {
+            self.cancel.cancel();
+            self.schedule.invalidate();
+            self.pump(cx);
+            cx.notify();
+        }
+    }
+
+    fn fetch(&mut self, cx: &mut Context<Self>) {
+        let Target::Local(root) = self.target.clone() else {
+            return;
+        };
+        let Some(ticket) = self.schedule.start(epoch()) else {
+            return;
+        };
+        self.cancel = CancellationToken::new();
+        let cancel = self.cancel.clone();
+        let hosts = self.hosts.clone();
+        let cwd = root.clone();
+        let job = cx.background_spawn(async move { block(load(cwd, hosts, cancel)) });
+        cx.spawn(async move |this, cx| {
+            let done = job.await;
+            let _ = this.update(cx, |panel, cx| panel.finish(ticket, root, done, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish(
+        &mut self,
+        ticket: Ticket,
+        root: PathBuf,
+        done: Result<(Loaded, Option<(String, bool)>), String>,
+        cx: &mut Context<Self>,
+    ) {
+        let (loaded, host) = done.unwrap_or_else(|_| {
+            let error = ReviewError::Failed("Could not start the read.".into());
+            (Loaded::Failed(error), None)
+        });
+        self.hosts.extend(host);
+        let result = match &loaded {
+            Loaded::Failed(error) => Err(error.clone()),
+            other => Ok(pending(other)),
+        };
+        let quota = match &loaded {
+            Loaded::Review(_, data) => data.quota_resets_at,
+            _ => None,
+        };
+        let now = self.started.elapsed();
+        if !self.schedule.finish(ticket, now, epoch(), &result, quota) {
+            return;
+        }
+        // A passing failure keeps the last review on screen, with the error above it.
+        let shown = matches!(&self.loaded, Some(Loaded::Review(_, data)) if data.review.is_some());
+        match &loaded {
+            Loaded::Failed(
+                error @ (ReviewError::Offline
+                | ReviewError::TimedOut
+                | ReviewError::RateLimited { .. }
+                | ReviewError::Failed(_)),
+            ) if shown => self.stale = Some(error.to_string()),
+            _ => {
+                self.stale = None;
+                self.seen.insert(root, (now, loaded.clone()));
+                self.loaded = Some(loaded);
+            }
+        }
+        self.pump(cx);
+        cx.notify();
+    }
+
+    /// Runs one write, once. Whatever happens the state is read again before anything else.
+    pub(crate) fn write(&mut self, write: Write, cx: &mut Context<Self>) {
+        let Target::Local(root) = self.target.clone() else {
+            return;
+        };
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(write.label());
+        self.notice = None;
+        self.cancel.cancel();
+        self.schedule.invalidate();
+        self.seen.remove(&root);
+        let creating = matches!(write, Write::Create(..));
+        let cwd = root.clone();
+        let job = cx.background_spawn(async move { block(perform(cwd, write)) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await.and_then(|r| r);
+            let _ = this.update(cx, |panel, cx| {
+                panel.busy = None;
+                panel.schedule.invalidate();
+                if panel.target == Target::Local(root) {
+                    match result {
+                        Ok(()) if creating => panel.form = None,
+                        Ok(()) => {}
+                        Err(error) => panel.notice = Some(error),
+                    }
+                }
+                panel.pump(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The confirm dialog's accept. Merges only what the dialog described: same review, commit and
+    /// base, still mergeable, same warnings.
+    pub(crate) fn merge(
+        &mut self,
+        review: Review,
+        method: MergeMethod,
+        warnings: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let current = matches!(&self.loaded, Some(Loaded::Review(branch, data))
+            if data.review.as_ref().is_some_and(|r| r.number == review.number
+                && r.repo == review.repo
+                && r.head_oid == review.head_oid
+                && r.base == review.base
+                && r.merge_blocker().is_none()
+                && r.merge_warnings(branch.pushed) == warnings));
+        if current {
+            self.write(Write::Merge(review, method), cx);
+        } else {
+            self.notice = Some("The review changed. Check it, then merge again.".into());
+            cx.notify();
+        }
+    }
+
+    /// Typed or pasted text for the focused field of the new review.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        let multiline = form.field == Field::Body;
+        let value = match form.field {
+            Field::Title => &mut form.review.title,
+            Field::Body => &mut form.review.body,
+            Field::Base => &mut form.review.base,
+        };
+        value.push_str(&clean(text, multiline));
+        cx.notify();
+    }
+
+    pub(crate) fn open_form(&mut self, cx: &mut Context<Self>) {
+        if let Some(Loaded::Review(branch, data)) = &self.loaded {
+            self.form = Some(Form {
+                review: NewReview {
+                    title: branch.subject.clone(),
+                    body: String::new(),
+                    base: data.default_branch.clone(),
+                    draft: false,
+                },
+                field: Field::Title,
+            });
+            cx.notify();
+        }
+    }
+
+    /// Review title and check names on screen, for journeys.
+    #[cfg(feature = "gate")]
+    #[must_use]
+    pub fn gate_text(&self) -> String {
+        let mut out = format!("busy={:?} notice={:?}\n", self.busy, self.notice);
+        out.push_str(&format!("stale={:?}\n", self.stale));
+        match &self.loaded {
+            None => out.push_str("loading\n"),
+            Some(Loaded::Local(e)) => out.push_str(&format!("{e}\n")),
+            Some(Loaded::Failed(e)) => out.push_str(&format!("{e}\n")),
+            Some(Loaded::Review(branch, data)) => match &data.review {
+                None => out.push_str("no review\n"),
+                Some(r) => {
+                    out.push_str(&format!("pushed={}\n", branch.pushed));
+                    out.push_str(&format!("#{} {} {:?}\n", r.number, r.title, r.state));
+                    for check in &r.checks {
+                        out.push_str(&format!("check {:?} {}\n", check.status, check.name));
+                    }
+                }
+            },
+        }
+        out
+    }
+}
+
+/// Only the description keeps line breaks and tabs; no field keeps other control characters.
+fn clean(text: &str, multiline: bool) -> String {
+    text.replace("\r\n", "\n")
+        .chars()
+        .filter(|c| !c.is_control() || (multiline && matches!(c, '\n' | '\t')))
+        .collect()
+}
+
+fn pending(loaded: &Loaded) -> bool {
+    matches!(loaded, Loaded::Review(_, data)
+        if data.review.as_ref().is_some_and(Review::checks_pending))
+}
+
+async fn load(
+    root: PathBuf,
+    hosts: HashMap<String, bool>,
+    cancel: CancellationToken,
+) -> (Loaded, Option<(String, bool)>) {
+    let runner = GitRunner::default();
+    let branch = match read_branch(&runner, &root).await {
+        Ok(branch) => branch,
+        Err(error) => return (Loaded::Local(error), None),
+    };
+    let mut client = Client::new(&runner, &root);
+    client.cancel = cancel;
+    let host = branch.head_repo.host.clone();
+    let mut asked = None;
+    let github = match provider_for_host(&host) {
+        Provider::GitHub => true,
+        Provider::Unsupported => false,
+        Provider::AskCli => match hosts.get(&host) {
+            Some(known) => *known,
+            None => match client.knows_host(&host).await {
+                Ok(known) => {
+                    asked = Some((host, known));
+                    known
+                }
+                Err(error) => return (Loaded::Failed(error), None),
+            },
+        },
+    };
+    if !github {
+        return (Loaded::Failed(ReviewError::Unsupported), asked);
+    }
+    match client.read(&branch).await {
+        Ok(data) => (Loaded::Review(branch.into(), data.into()), asked),
+        Err(error) => (Loaded::Failed(error), asked),
+    }
+}
+
+async fn perform(root: PathBuf, write: Write) -> Result<(), String> {
+    let runner = GitRunner::default();
+    let client = Client::new(&runner, &root);
+    let result = match &write {
+        Write::Create(branch, new) => client.create(branch, new).await,
+        Write::Ready(review) => client.mark_ready(review).await,
+        Write::Rerun(review) => client.rerun_failed(review).await,
+        Write::Merge(review, method) => client.merge(review, *method).await,
+        Write::Push(branch) => {
+            return SourceControl::new(&runner, &root)
+                .execute(Action::Publish {
+                    remote: &branch.head_remote,
+                    branch: &branch.name,
+                })
+                .await
+                .map(drop)
+                .map_err(|_| "Push failed. Pull or check the remote, then try again.".into());
+        }
+    };
+    result.map_err(|error| match error {
+        ReviewError::TimedOut => {
+            "GitHub did not answer. The state was read again; check it before retrying.".into()
+        }
+        other => other.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean;
+
+    #[test]
+    fn only_the_description_keeps_line_breaks() {
+        let pasted = "a\r\nb\tc\u{1b}[0m\u{7}";
+        assert_eq!(clean(pasted, true), "a\nb\tc[0m");
+        assert_eq!(clean(pasted, false), "abc[0m");
+    }
+}

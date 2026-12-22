@@ -1,6 +1,7 @@
 //! Full Orca workbench shell (T74 slice 1):
 //! header + app rail + virtualized left sidebar + tab groups + status bar.
 
+use crate::checks::{ChecksPanel, Target};
 use crate::right_sidebar::RightSidebarView;
 use gpui::{InteractiveElement as _, StatefulInteractiveElement as _};
 use std::rc::Rc;
@@ -34,6 +35,7 @@ pub struct WorkbenchShell {
     pub tab_groups: Entity<TabGroupTreeView>,
     pub status_bar: Entity<StatusBarView>,
     pub right: Entity<RightSidebarView>,
+    pub checks: Entity<ChecksPanel>,
     pub agent_status: AgentStatusHub,
     pub dialog: Option<crate::palette::Dialog>,
     pub confirm: Option<crate::confirm::ConfirmDialog>,
@@ -56,7 +58,21 @@ impl WorkbenchShell {
         let initial_status = status_from_model(sidebar_model.read(cx), cx);
         let status_bar = cx.new(|_| StatusBarView::new(initial_status));
 
-        let right = cx.new(|_| RightSidebarView::new(true));
+        let checks = cx.new(|_| ChecksPanel::default());
+        let shell_for_merge = cx.entity().downgrade();
+        checks.update(cx, |panel, _| {
+            panel.on_merge = Some(Rc::new(move |review, method, warnings, cx| {
+                let _ = shell_for_merge.update(cx, |shell, cx| {
+                    shell.prompt_merge(review, method, warnings, cx);
+                });
+            }));
+        });
+        let right = cx.new(|_| {
+            let mut view = RightSidebarView::new(true);
+            view.checks = Some(checks.clone());
+            view
+        });
+        let checks_for_select = checks.clone();
         let tab_groups = cx.new(|_| TabGroupTreeView::new(tab_layout));
         let tabs = tab_groups.clone();
         let target = right.clone();
@@ -83,6 +99,12 @@ impl WorkbenchShell {
                 let active = model_for_select.read(cx).active_workspace_record(cx);
                 target.update(cx, |r, cx| {
                     *r = RightSidebarView::new(true);
+                    r.checks = Some(checks_for_select.clone());
+                    let next = active.as_ref().map(checks_target).unwrap_or_default();
+                    checks_for_select.update(cx, |panel, cx| {
+                        panel.set_tab_open(false, cx);
+                        panel.set_target(next, cx);
+                    });
                     if let Some(ws) = &active
                         && matches!(ws.host_kind, crate::HostKind::Local | crate::HostKind::Ssh)
                     {
@@ -212,6 +234,7 @@ impl WorkbenchShell {
             tab_groups,
             status_bar,
             right,
+            checks,
             agent_status,
             dialog: None,
             confirm: None,
@@ -230,11 +253,16 @@ impl WorkbenchShell {
     }
 
     pub fn bind_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.agent_status
-            .set_window_focused(window.is_window_active());
+        let focused = window.is_window_active();
+        self.agent_status.set_window_focused(focused);
+        self.checks
+            .update(cx, |panel, cx| panel.set_window_active(focused, cx));
         self._activation_sub = Some(cx.observe_window_activation(window, |shell, window, cx| {
             let active = window.is_window_active();
             shell.agent_status.set_window_focused(active);
+            shell
+                .checks
+                .update(cx, |panel, cx| panel.set_window_active(active, cx));
             if active {
                 shell.acknowledge_on_screen_attention(cx);
             }
@@ -296,6 +324,9 @@ impl WorkbenchShell {
         let active = self.sidebar_model.read(cx).active_workspace_record(cx);
         if let Some(ws) = active {
             let right = self.right.clone();
+            let next = checks_target(&ws);
+            self.checks
+                .update(cx, |panel, cx| panel.set_target(next, cx));
             if ws.host_kind == crate::HostKind::Local
                 && let Some(path) = &ws.path
             {
@@ -585,6 +616,16 @@ impl WorkbenchShell {
                     .flex_shrink_0(),
             ),
         )
+    }
+}
+
+fn checks_target(ws: &crate::data_source::WorkspaceRecord) -> Target {
+    match (ws.host_kind, &ws.path) {
+        _ if ws.kind.is_folder() => Target::Folder,
+        (crate::HostKind::Ssh, _) => Target::Remote("SSH"),
+        (crate::HostKind::Wsl, _) => Target::Remote("WSL"),
+        (crate::HostKind::Local, Some(path)) => Target::Local(path.as_ref().into()),
+        (crate::HostKind::Local, None) => Target::Folder,
     }
 }
 

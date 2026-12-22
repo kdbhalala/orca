@@ -5841,6 +5841,7 @@ version = "0.1.0"
 dependencies = [
  "gix",
  "libc",
+ "orca-os",
  "serde_json",
  "serde_yaml_ng",
  "similar",
@@ -6145,6 +6146,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
