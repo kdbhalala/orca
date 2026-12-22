@@ -46,4 +46,6 @@ pub mod review;
 pub mod right_sidebar;
 pub mod right_sidebar_state;
 mod spinner;
+mod tab_hooks;
+mod tab_spawn;
 pub mod workspace_tabs;

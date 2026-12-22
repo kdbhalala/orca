@@ -2,7 +2,7 @@
 //! and the new-tab agent launcher menu.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui::{
     AnyElement, AnyView, App, AppContext as _, Context, Entity, Focusable as _,
@@ -20,13 +20,7 @@ use crate::tab_bar::TabGroupTreeView;
 use crate::tab_groups::{
     GroupId, TabDropZone, TabGroupLayout, TabId, WorkbenchTab, WorkbenchTabKind,
 };
-
-pub type OnRequestCloseTab = std::rc::Rc<dyn Fn(PendingCloseTab, &mut App)>;
-pub type OnNewTerminal = std::rc::Rc<dyn Fn(GroupId, &mut Window, &mut App)>;
-pub type OnTerminalSession =
-    std::rc::Rc<dyn Fn(&TerminalSession, SharedString, TabId, orca_terminal_view::PaneId)>;
-pub type OnWorkspaceRemoved = std::rc::Rc<dyn Fn(SharedString, &mut App)>;
-pub type OnSurfaceChanged = std::rc::Rc<dyn Fn(&mut App)>;
+use crate::tab_spawn::{default_shell_dir, make_split_for_dir, spawn_shell_or_error};
 
 #[derive(Clone, Debug)]
 pub struct PendingCloseTab {
@@ -340,26 +334,6 @@ impl TabGroupTreeView {
             let handle = view.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
         }
-    }
-
-    pub fn set_on_request_close_tab(&mut self, cb: OnRequestCloseTab) {
-        self.on_request_close_tab = Some(cb);
-    }
-
-    pub fn set_on_new_terminal(&mut self, cb: OnNewTerminal) {
-        self.on_new_terminal = Some(cb);
-    }
-
-    pub fn set_on_terminal_session(&mut self, cb: OnTerminalSession) {
-        self.on_terminal_session = Some(cb);
-    }
-
-    pub fn set_on_workspace_removed(&mut self, cb: OnWorkspaceRemoved) {
-        self.on_workspace_removed = Some(cb);
-    }
-
-    pub fn set_on_surface_changed(&mut self, cb: OnSurfaceChanged) {
-        self.on_surface_changed = Some(cb);
     }
 
     /// Requests closing a tab. Editors with unsaved changes prompt in-place; terminals
@@ -793,52 +767,6 @@ impl TabGroupTreeView {
             .children(rows)
             .into_any_element()
     }
-}
-
-fn default_shell_dir() -> PathBuf {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir() && p.parent().is_some())
-        .unwrap_or_else(std::env::temp_dir)
-}
-
-fn spawn_shell_or_error(cwd: &Path) -> TerminalSession {
-    if !cwd.is_dir() {
-        let fallback = TerminalSession::headless(120, 36, DEFAULT_SCROLLBACK);
-        fallback.feed_bytes(format!("Folder not found: {}\r\n", cwd.display()).as_bytes());
-        return fallback;
-    }
-    match TerminalSession::spawn_shell_in_dir(cwd, 120, 36, DEFAULT_SCROLLBACK) {
-        Ok(session) => session,
-        Err(err) => {
-            let fallback = TerminalSession::headless(120, 36, DEFAULT_SCROLLBACK);
-            fallback.feed_bytes(format!("Failed to start local shell: {err}\r\n").as_bytes());
-            fallback
-        }
-    }
-}
-
-fn make_split_for_dir(
-    cwd: PathBuf,
-    ws_id: SharedString,
-    tab_id: TabId,
-    on_session: Option<OnTerminalSession>,
-    cx: &mut Context<TabGroupTreeView>,
-) -> Entity<SplitTerminalView> {
-    let session = spawn_shell_or_error(&cwd);
-    if let Some(cb) = &on_session {
-        cb(&session, ws_id.clone(), tab_id, 1);
-    }
-    let term = cx.new(|cx| TerminalView::new(session, cx));
-    cx.new(|cx| {
-        SplitTerminalView::new(term, cx).with_session_factory(move |pane_id| {
-            let s = spawn_shell_or_error(&cwd);
-            if let Some(cb) = &on_session {
-                cb(&s, ws_id.clone(), tab_id, pane_id);
-            }
-            s
-        })
-    })
 }
 
 pub(crate) fn render_drop_overlay(zone: TabDropZone, theme: &OrcaTheme) -> AnyElement {

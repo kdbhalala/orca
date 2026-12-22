@@ -23,10 +23,10 @@ use crate::tab_groups::{
     ActiveTabDrag, GroupId, GroupSplitNode, TabDropZone, TabGroupLayout, TabGroupState, TabId,
     WorkbenchTab, WorkbenchTabKind,
 };
-use crate::workspace_tabs::{
+use crate::tab_hooks::{
     OnNewTerminal, OnRequestCloseTab, OnSurfaceChanged, OnTerminalSession, OnWorkspaceRemoved,
-    WorkspaceTabState,
 };
+use crate::workspace_tabs::WorkspaceTabState;
 
 /// Tab-group host view managing pill tab strips, drag state, overflow menus, and split groups.
 pub struct TabGroupTreeView {
@@ -84,28 +84,6 @@ impl TabGroupTreeView {
             on_workspace_removed: None,
             on_surface_changed: None,
         }
-    }
-
-    /// Updates `has_activity` for a tab in either the active or a hidden workspace.
-    /// Returns `true` only when the flag actually changed.
-    pub fn set_tab_activity(&mut self, workspace_id: &str, tab_id: TabId, active: bool) -> bool {
-        let layout = if self.active_workspace.as_deref() == Some(workspace_id) {
-            &mut self.layout
-        } else if let Some(state) = self.workspace_states.get_mut(workspace_id) {
-            &mut state.layout
-        } else {
-            return false;
-        };
-        for group in layout.groups.values_mut() {
-            if let Some(tab) = group.tabs.iter_mut().find(|t| t.id == tab_id) {
-                if tab.has_activity == active {
-                    return false;
-                }
-                tab.has_activity = active;
-                return true;
-            }
-        }
-        false
     }
 
     pub fn attach_terminal_view(
