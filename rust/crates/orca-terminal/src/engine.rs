@@ -183,10 +183,7 @@ impl Engine {
     /// (alacritty keeps the inactive grid private).
     fn feed(&mut self, data: &[u8]) {
         let mut start = 0;
-        for (end, &byte) in data.iter().enumerate() {
-            if byte != b'h' {
-                continue;
-            }
+        for end in memchr::memchr_iter(b'h', data) {
             let prefix = &data[..end];
             let joined;
             let seq = if let Some(at) = prefix.iter().rev().take(64).position(|&b| b == 27) {
@@ -300,7 +297,7 @@ impl Engine {
 
 /// Trailing bytes of an escape sequence that has started but not finished.
 fn incomplete_tail(data: &[u8]) -> &[u8] {
-    let Some(esc) = data.iter().rposition(|&b| b == 0x1b) else {
+    let Some(esc) = memchr::memrchr(0x1b, data) else {
         return &[];
     };
     let seq = &data[esc..];

@@ -10,6 +10,8 @@ default = []
 headless-render = ["orca-ui/headless-render", "gpui/test-support"]
 
 [dependencies]
+orca-rpc = { path = "../orca-rpc" }
+serde_json.workspace = true
 # Same Zed commit as orca-ui and orca-app so gpui types unify across crates.
 gpui = { git = "https://github.com/zed-industries/zed", rev = "6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610", default-features = false, features = ["font-kit"] }
 alacritty_terminal = { version = "0.26.0", default-features = false }

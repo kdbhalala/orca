@@ -5769,6 +5769,7 @@ dependencies = [
 name = "orca-daemon"
 version = "0.1.0"
 dependencies = [
+ "orca-agents",
  "orca-os",
  "orca-pty",
  "orca-terminal",
@@ -6054,6 +6055,7 @@ name = "orca-terminal"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "memchr",
  "serde",
  "serde_json",
 ]
@@ -6073,10 +6075,12 @@ dependencies = [
  "orca-keymap",
  "orca-os",
  "orca-pty",
+ "orca-rpc",
  "orca-terminal",
  "orca-theme",
  "orca-ui",
  "regex",
+ "serde_json",
  "smallvec",
  "tempfile",
  "thiserror 2.0.21",
@@ -6125,6 +6129,7 @@ dependencies = [
  "orca-git",
  "orca-keymap",
  "orca-os",
+ "orca-rpc",
  "orca-ssh",
  "orca-state",
  "orca-terminal",
@@ -6134,6 +6139,7 @@ dependencies = [
  "rand 0.10.5",
  "russh",
  "russh-sftp",
+ "serde",
  "serde_json",
  "sysinfo",
  "tempfile",

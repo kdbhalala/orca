@@ -124,6 +124,9 @@ impl TabGroupTreeView {
             return;
         }
 
+        if ws.host_kind == HostKind::Local && self.restore_tabs(ws.id.clone(), window, cx) {
+            return;
+        }
         let initial_tab = WorkbenchTab {
             id: 1,
             workspace_id: ws.id.clone(),
@@ -151,6 +154,9 @@ impl TabGroupTreeView {
         self.active_workspace_record = Some(ws.clone());
         self.active_workspace_is_folder = ws.kind.is_folder();
         self.active_workspace_path = ws.path.as_ref().map(|p| PathBuf::from(p.as_ref()));
+        if ws.host_kind == HostKind::Local && self.restore_tabs(ws.id.clone(), window, cx) {
+            return;
+        }
         let tab_id = self
             .layout
             .groups
@@ -202,6 +208,8 @@ impl TabGroupTreeView {
             ws.id.clone(),
             tab_id,
             self.on_terminal_session.clone(),
+            self.initial_shell.take(),
+            ws.host_kind == HostKind::Local,
             cx,
         );
         self.terminal_views.insert(tab_id, split.clone());
@@ -238,8 +246,15 @@ impl TabGroupTreeView {
                 .active_workspace
                 .clone()
                 .unwrap_or_else(|| "local".into());
-            let split =
-                make_split_for_dir(cwd, ws_id, tab_id, self.on_terminal_session.clone(), cx);
+            let split = make_split_for_dir(
+                cwd,
+                ws_id,
+                tab_id,
+                self.on_terminal_session.clone(),
+                None,
+                true,
+                cx,
+            );
             self.terminal_views.insert(tab_id, split.clone());
             if let Some(view) = split.read(cx).active_view() {
                 let handle = view.read(cx).focus_handle(cx);
@@ -448,6 +463,8 @@ impl TabGroupTreeView {
                 split.read(cx).terminate_all_async(is_agent, cx);
             }
         }
+        self.forget_saved_workspace(workspace_id);
+        cx.notify();
         if let Some(cb) = self.on_workspace_removed.clone() {
             cb(SharedString::from(workspace_id.to_owned()), cx);
         }
@@ -456,6 +473,7 @@ impl TabGroupTreeView {
     /// Terminates every live PTY across active and hidden workspaces using ONE snapshot `ps` read,
     /// ONE verification read, and ONE shared deadline.
     pub fn terminate_all_terminals(&self, cx: &App) {
+        self.save_layout(cx, true);
         let mut items = Vec::new();
         for (&tab_id, split) in &self.terminal_views {
             let preserve_bg = !self.agent_labels.contains_key(&tab_id);
@@ -657,8 +675,15 @@ impl TabGroupTreeView {
                         .clone()
                         .filter(|p| p.is_dir())
                         .unwrap_or_else(default_shell_dir);
-                    let split =
-                        make_split_for_dir(cwd, ws_id, id, this.on_terminal_session.clone(), cx);
+                    let split = make_split_for_dir(
+                        cwd,
+                        ws_id,
+                        id,
+                        this.on_terminal_session.clone(),
+                        None,
+                        true,
+                        cx,
+                    );
                     this.terminal_views.insert(id, split);
                     this.sync_terminal_visibility(cx);
                     this.focus_active_terminal(window, cx);

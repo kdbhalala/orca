@@ -10,6 +10,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::sync::{Semaphore, mpsc};
+pub mod desktop;
 mod e2ee;
 mod server;
 pub use orca_mobile::desktop::HostKeys;
@@ -17,6 +18,8 @@ pub use orca_mobile::desktop::HostKeys;
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::secure;
 mod ws;
 pub use server::Server;
 
@@ -115,6 +118,20 @@ pub enum DeviceKeyLookup {
 }
 
 pub trait Dispatch: Send + Sync + 'static {
+    fn desktop(
+        &self,
+        _params: Value,
+        _reader: impl tokio::io::AsyncRead + Unpin + Send,
+        _writer: impl tokio::io::AsyncWrite + Unpin + Send,
+        _reply: impl FnOnce(Value) -> String + Send,
+    ) -> impl Future<Output = Result<(), RpcError>> + Send {
+        async {
+            Err(RpcError::new(
+                "method_not_found",
+                "Local terminals unavailable",
+            ))
+        }
+    }
     fn call(
         &self,
         method: &str,
@@ -258,6 +275,14 @@ pub(crate) fn stream_frame(id: &str, runtime: &str, result: Value) -> String {
         .to_string()
 }
 impl<D: Dispatch> State<D> {
+    fn authenticate_local(&self, v: &Value) -> Result<(), RpcError> {
+        let t = field(v, "authToken")
+            .ok_or_else(|| RpcError::new("unauthorized", "Missing auth token"))?;
+        if !bool::from(t.as_bytes().ct_eq(self.secret.as_bytes())) {
+            return Err(RpcError::new("unauthorized", "Invalid auth token"));
+        }
+        Ok(())
+    }
     fn finalize_reply(&self, id: &str, result: Result<Value, RpcError>) -> String {
         let response = match result {
             Ok(result) => json!({"id":id,"ok":true,"result":result,"_meta":{"runtimeId":self.id}}),
@@ -399,11 +424,7 @@ impl<D: Dispatch> State<D> {
             *bound = Some(device.id.clone());
             Caller::Paired(device)
         } else {
-            let t = field(v, "authToken")
-                .ok_or_else(|| RpcError::new("unauthorized", "Missing auth token"))?;
-            if !bool::from(t.as_bytes().ct_eq(self.secret.as_bytes())) {
-                return Err(RpcError::new("unauthorized", "Invalid auth token"));
-            }
+            self.authenticate_local(v)?;
             Caller::LocalCli
         };
         if v.get(orca_mobile::channels::REQUEST_FIELD).is_some() && binary_sink.is_none() {
@@ -529,3 +550,4 @@ mod tests {
         assert_eq!(ladder.len(), (WS_FALLBACK_LADDER_SIZE - 1) as usize);
     }
 }
+pub mod local_client;

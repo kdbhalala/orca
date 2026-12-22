@@ -49,3 +49,6 @@ mod spinner;
 mod tab_hooks;
 mod tab_spawn;
 pub mod workspace_tabs;
+
+mod restart;
+pub use tab_spawn::Startup;

@@ -16,8 +16,11 @@ use orca_os::instance::{self, Claim, Primary};
 use orca_os::links::DeepLink;
 use orca_os::notifications::Notifier;
 use orca_os::tray::{Tray, TrayAction};
+#[cfg(all(feature = "gate", target_os = "macos"))]
 use orca_pty::{PtyEnvOptions, ShellRequest};
-use orca_terminal_view::{DEFAULT_SCROLLBACK, TerminalSession, TerminalView};
+use orca_terminal_view::TerminalSession;
+#[cfg(feature = "headless-render")]
+use orca_terminal_view::{DEFAULT_SCROLLBACK, TerminalView};
 #[cfg(feature = "headless-render")]
 use orca_terminal_view::{SplitAxis, SplitTerminalView, TerminalPalette};
 use orca_theme::ThemeScheme;
@@ -407,6 +410,14 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
     // Windows and Linux deliver a cold-start link as an argument.
     let _ = forwarded.try_send(args);
     let background = orca_ui::background_launch_enabled();
+    if (!background || std::env::var_os("ORCA_WORKBENCH_DATA_DIR").is_some())
+        && !cfg.primitives
+        && let Ok(root) = orca_workbench::catalog::catalog_root()
+    {
+        TerminalSession::configure_daemon(root);
+    }
+    let startup = (!cfg.primitives && (!background || cfg!(target_os = "macos")))
+        .then(|| std::thread::spawn(orca_workbench::Startup::prepare));
     let app = if background && cfg!(target_os = "macos") {
         // Accessory policy has to precede launch: no Dock icon, menu bar or activation.
         gpui_platform::application().with_windowing(gpui::WindowingRequest::Headless)
@@ -454,7 +465,10 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
             #[cfg(all(feature = "gate", target_os = "macos"))]
             let mut terminal = None;
             let _window = open_role_window(cx, role, |window, cx| {
-                let shell = workbench_for_window(window, cx);
+                let startup = startup
+                    .and_then(|job| job.join().ok())
+                    .unwrap_or_else(orca_workbench::Startup::prepare);
+                let shell = workbench_for_window(window, cx, startup);
                 #[cfg(all(feature = "gate", target_os = "macos"))]
                 {
                     terminal = shell.read(cx).tab_groups.read(cx).active_terminal_view(cx);
@@ -608,10 +622,12 @@ fn register_app_actions(cx: &mut App) {
     });
 }
 
+#[cfg(all(feature = "gate", target_os = "macos"))]
 fn spawn_local_shell_session() -> TerminalSession {
     spawn_shell(DEFAULT_SCROLLBACK)
 }
 
+#[cfg(all(feature = "gate", target_os = "macos"))]
 fn spawn_shell(scrollback: usize) -> TerminalSession {
     let cwd = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
@@ -735,15 +751,12 @@ fn encode_b64_simple(input: &[u8]) -> String {
 fn workbench_for_window(
     window: &mut gpui::Window,
     cx: &mut App,
+    mut startup: orca_workbench::Startup,
 ) -> gpui::Entity<orca_workbench::WorkbenchShell> {
     use orca_workbench::*;
-    let source = catalog::load().unwrap_or_else(|e| {
-        eprintln!("Workspace catalog unavailable: {e}");
-        OrcaStateDataSource::from_catalog(&Default::default())
-    });
     let shell = cx.new(|cx| {
         WorkbenchShell::new(
-            &source,
+            &startup.source,
             TabGroupLayout::single(vec![WorkbenchTab {
                 id: 1,
                 workspace_id: "local".into(),
@@ -757,6 +770,13 @@ fn workbench_for_window(
             cx,
         )
     });
+    let tabs = shell.read(cx).tab_groups.clone();
+    if let Some(root) = TerminalSession::daemon_root() {
+        tabs.update(cx, |t, cx| {
+            t.take_startup(&mut startup);
+            t.enable_restart(root, cx)
+        });
+    }
     let has_ws = shell
         .read(cx)
         .sidebar_model
@@ -766,24 +786,7 @@ fn workbench_for_window(
     if has_ws {
         shell.update(cx, |s, cx| s.bind_initial_workspace(window, cx));
     } else {
-        let session = spawn_local_shell_session();
-        shell.update(cx, |s, _| {
-            let sink = s.agent_status.make_sink(agent_status::TerminalBinding {
-                workspace_id: "local".into(),
-                tab_id: 1,
-                pane_id: 1,
-            });
-            session.set_status_sink(sink);
-        });
-        let term_view = cx.new(|cx| TerminalView::new(session, cx));
-        let handle = gpui::Focusable::focus_handle(term_view.read(cx), cx);
-        window.focus(&handle, cx);
-        shell.update(cx, |s, cx| {
-            let split = cx.new(|cx| orca_terminal_view::SplitTerminalView::new(term_view, cx));
-            s.tab_groups.update(cx, |tabs, _| {
-                tabs.attach_terminal_view_for_tab(1, split);
-            });
-        });
+        tabs.update(cx, |t, cx| t.bind_default_terminal(window, cx));
     }
     shell
 }

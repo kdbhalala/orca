@@ -88,6 +88,22 @@ impl SplitTerminalView {
         self
     }
 
+    pub fn restore_layout(
+        &mut self,
+        layout: SplitLayout,
+        panes: HashMap<PaneId, Entity<TerminalView>>,
+    ) {
+        self.next_id = panes
+            .keys()
+            .max()
+            .copied()
+            .unwrap_or_default()
+            .saturating_add(1);
+        self.pane_titles =
+            Iterator::map(panes.keys(), |id| (*id, format!("Terminal {id}").into())).collect();
+        self.panes = panes;
+        self.layout = layout;
+    }
     pub fn set_pane_title(&mut self, pane_id: PaneId, title: impl Into<SharedString>) {
         self.pane_titles.insert(pane_id, title.into());
     }

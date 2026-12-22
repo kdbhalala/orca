@@ -44,6 +44,8 @@ struct ServeArgs {
     json: bool,
     #[arg(long)]
     no_pairing: bool,
+    #[arg(long)]
+    desktop: bool,
 }
 
 fn data_root(arg: Option<PathBuf>) -> Option<PathBuf> {
@@ -94,7 +96,18 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
     let _lock = lock::acquire(&root, VERSION).map_err(|e| config(&e))?;
     let _log = log::init(LogConfig::new(root.join("logs"), HostKind::Local))
         .map_err(|e| (EXIT_FAILED, e.to_string()))?;
-    let state = open_profile_state(&root).await;
+    let state = if args.desktop {
+        let path = orca_state::profile_state_db_file(&root, "default");
+        if path.is_file() {
+            orca_state::ProfileStateStore::open_read_only(path, "default", false)
+                .await
+                .ok()
+        } else {
+            None
+        }
+    } else {
+        open_profile_state(&root).await
+    };
 
     let runtime_id = uuid::Uuid::new_v4().to_string();
     let keys = Arc::new(mobile::load_or_create_keys(&root).map_err(|e| config(&e))?);
@@ -106,7 +119,8 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
         .await
         .with_pairing(store.clone())
         .with_shell_wrappers(root.join("shell-wrappers"));
-    let _server = Server::start_with_mobile(
+    let sessions = dispatcher.sessions.clone();
+    let server = Server::start_with_mobile(
         &root,
         runtime_id.clone(),
         Some(args.port),
@@ -146,6 +160,8 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
         .map_err(|e| (EXIT_FAILED, e.to_string()))?;
     drop(out);
     shutdown_signal().await;
+    drop(server);
+    sessions.shutdown().await;
     Ok(())
 }
 

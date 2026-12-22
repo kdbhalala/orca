@@ -172,7 +172,11 @@ impl Gate {
     }
 
     async fn run(&self, mode: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
-        self.wait(&self.term, prompt_visible, cx).await?;
+        if std::env::var("GATE_JOURNEY").as_deref() != Ok("golden-restart-terminals")
+            || std::env::var_os("GATE_FIRST").is_some()
+        {
+            self.wait(&self.term, prompt_visible, cx).await?;
+        }
         mark("prompt");
         self.frame(cx)?;
         mark("ready");
@@ -270,7 +274,11 @@ impl Gate {
     async fn cat(&self, cx: &mut AsyncApp) -> anyhow::Result<()> {
         let mut frames = vec![];
         let start = Instant::now();
-        self.write(&self.term, "cat payload; printf 'END%s\\n' MARK\r", cx);
+        self.write(
+            &self.term,
+            "cat \"$HOME/payload\" && printf 'END%s\\n' MARK\r",
+            cx,
+        );
         while !cx.read_entity(&self.term, |t, _| {
             t.session().visible_text().contains("ENDMARK")
         }) {

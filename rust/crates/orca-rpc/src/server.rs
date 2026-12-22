@@ -119,10 +119,46 @@ impl Server {
     }
 }
 pub(crate) async fn connection<D: Dispatch>(
-    stream: impl AsyncRead + AsyncWrite + Unpin,
+    stream: impl AsyncRead + AsyncWrite + Unpin + Send,
     state: Arc<State<D>>,
 ) {
-    let (mut reader, mut writer) = tokio::io::split(stream);
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut reader = BufReader::new(reader);
+    let mut first = Vec::new();
+    let mut limited = (&mut reader).take(MAX as u64 + 1);
+    if !matches!(timeout(Duration::from_secs(30),limited.read_until(b'\n',&mut first)).await,Ok(Ok(n)) if n>0)
+    {
+        return;
+    }
+    if first.len() <= MAX
+        && first.ends_with(b"\n")
+        && first
+            .windows(desktop::METHOD.len())
+            .any(|w| w == desktop::METHOD.as_bytes())
+        && let Ok(v) = serde_json::from_slice::<Value>(&first)
+        && v["method"] == desktop::METHOD
+        && let Some(id) = field(&v, "id")
+    {
+        let result = match state.authenticate_local(&v) {
+            Err(e) => Err(e),
+            Ok(()) => {
+                state
+                    .dispatch
+                    .desktop(v["params"].clone(), reader, &mut writer, |val| {
+                        state.finalize_reply(id, Ok(val)) + "\n"
+                    })
+                    .await
+            }
+        };
+        if let Err(e) = result {
+            let _ = writer
+                .write_all((state.finalize_reply(id, Err(e)) + "\n").as_bytes())
+                .await;
+        }
+        return;
+    }
+    let mut reader = first.as_slice().chain(reader);
     let (tx, mut rx) = mpsc::channel::<String>(8);
     let write = async {
         while let Some(mut line) = rx.recv().await {

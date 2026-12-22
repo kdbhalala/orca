@@ -26,6 +26,11 @@ use crate::images::{
     ImageTextureCache, InlineImageScanner,
 };
 
+#[path = "desktop.rs"]
+mod desktop;
+#[path = "spawn.rs"]
+mod spawn;
+use desktop::{Desktop, Resize};
 pub const DEFAULT_SCROLLBACK: usize = 5_000;
 const MIN_COLS: usize = 2;
 const MAX_COLS: usize = 1024;
@@ -139,6 +144,7 @@ pub type StatusSink = Arc<dyn Fn(TerminalStatusUpdate) + Send + Sync>;
 struct StatusCell {
     machine: TerminalStatusMachine,
     sink: Option<StatusSink>,
+    restored: Option<TerminalStatusUpdate>,
 }
 
 fn now_unix_ms() -> i64 {
@@ -285,7 +291,9 @@ pub struct TerminalSession {
     metadata: Arc<Mutex<TerminalMetadata>>,
     status: Arc<Mutex<StatusCell>>,
     write_tx: Option<tokio_mpsc::UnboundedSender<Vec<u8>>>,
-    resize_tx: Option<tokio_mpsc::UnboundedSender<(u16, u16)>>,
+    desktop: Option<Desktop>,
+    pub initial_cwd: Option<std::path::PathBuf>,
+    resize_tx: Option<Resize>,
     pty: Option<Arc<PtySession>>,
     bytes_received: Arc<AtomicU64>,
     exited: Arc<AtomicBool>,
@@ -317,6 +325,8 @@ impl TerminalSession {
             metadata: Arc::new(Mutex::new(TerminalMetadata::default())),
             status: Arc::new(Mutex::new(StatusCell::default())),
             write_tx: None,
+            desktop: None,
+            initial_cwd: None,
             resize_tx: None,
             pty: None,
             bytes_received: Arc::new(AtomicU64::new(0)),
@@ -325,189 +335,6 @@ impl TerminalSession {
             notify_rx: Some(notify_rx),
             notify_tx,
         }
-    }
-
-    /// Spawns a local shell in `cwd` inheriting the current process environment.
-    pub fn spawn_shell_in_dir(
-        cwd: &std::path::Path,
-        cols: usize,
-        rows: usize,
-        scrollback: usize,
-    ) -> Result<Self, TerminalSessionError> {
-        let req = ShellRequest {
-            cwd: Some(cwd.to_path_buf()),
-            ..Default::default()
-        };
-        let env_opts = PtyEnvOptions {
-            inherited: std::env::vars_os()
-                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-                .collect(),
-            ..Default::default()
-        };
-        Self::spawn_shell(&req, &env_opts, cols, rows, scrollback)
-    }
-
-    /// Spawns a resolved executable directly in `cwd` without a shell string.
-    /// Uses the same effective `PATH` (including login-shell entries) that agent discovery uses.
-    pub fn spawn_program_in_dir(
-        program: &std::path::Path,
-        args: &[String],
-        cwd: &std::path::Path,
-        cols: usize,
-        rows: usize,
-        scrollback: usize,
-    ) -> Result<Self, TerminalSessionError> {
-        let size = GridSize::clamped(cols, rows);
-        let mut inherited: std::collections::BTreeMap<String, String> = std::env::vars_os()
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-            .collect();
-        if let Some(eff_path) = orca_os::process::effective_path()
-            && let Some(path_str) = eff_path.to_str()
-        {
-            inherited.retain(|k, _| !k.eq_ignore_ascii_case("PATH"));
-            inherited.insert("PATH".to_owned(), path_str.to_owned());
-        }
-        let env_opts = PtyEnvOptions {
-            inherited,
-            ..Default::default()
-        };
-        let env = orca_pty::build_pty_env(&env_opts);
-        let opts = PtyOptions {
-            shell_path: program.to_string_lossy().into_owned(),
-            shell_args: args.to_vec(),
-            cwd: cwd.to_path_buf(),
-            env,
-            cols: size.cols as u16,
-            rows: size.rows as u16,
-        };
-        Self::spawn_pty(opts, scrollback)
-    }
-
-    /// Spawns a local shell via `orca-pty` using `ShellRequest`.
-    pub fn spawn_shell(
-        req: &ShellRequest,
-        env_opts: &PtyEnvOptions,
-        cols: usize,
-        rows: usize,
-        scrollback: usize,
-    ) -> Result<Self, TerminalSessionError> {
-        let size = GridSize::clamped(cols, rows);
-        let (pty_opts, _startup) =
-            PtyOptions::from_shell(req, env_opts, size.cols as u16, size.rows as u16)?;
-        Self::spawn_pty(pty_opts, scrollback)
-    }
-
-    /// Spawns an explicit `PtyOptions` command through `orca-pty`.
-    pub fn spawn_pty(opts: PtyOptions, scrollback: usize) -> Result<Self, TerminalSessionError> {
-        let handle = shared_runtime()?;
-        let _guard = handle.enter();
-
-        let mut session = Self::headless(opts.cols as usize, opts.rows as usize, scrollback);
-        let (write_tx, mut write_rx) = tokio_mpsc::unbounded_channel::<Vec<u8>>();
-        let (resize_tx, mut resize_rx) = tokio_mpsc::unbounded_channel::<(u16, u16)>();
-        session.write_tx = Some(write_tx.clone());
-        session.resize_tx = Some(resize_tx);
-
-        // Parse PTY bytes directly on the reader thread to eliminate cross-thread channel hops.
-        let term = Arc::clone(&session.term);
-        let event_proxy = session.event_proxy.clone();
-        let metadata = Arc::clone(&session.metadata);
-        let status = Arc::clone(&session.status);
-        let eof_status = Arc::clone(&session.status);
-        let image_state = Arc::clone(&session.image_state);
-        let bytes_received = Arc::clone(&session.bytes_received);
-        let exited = Arc::clone(&session.exited);
-        let notify_pending = Arc::clone(&session.notify_pending);
-        let mut notify_tx = session.notify_tx.clone();
-        let mut eof_notify_tx = session.notify_tx.clone();
-        let eof_notify_pending = Arc::clone(&session.notify_pending);
-        let reply_tx = write_tx;
-        let mut local_parser: Processor = Processor::new();
-        let mut local_osc = OscScanner::new();
-        let mut local_img = InlineImageScanner::default();
-        let mut events = Vec::new();
-        let mut img_cmds = Vec::new();
-
-        let pty = orca_pty::spawn_with_sink(
-            &opts,
-            move |chunk| {
-                // Scan OSC and inline image metadata outside the Term lock so UI paints never wait.
-                local_osc.scan(chunk, &mut events);
-                local_img.scan(chunk, &mut img_cmds);
-                let (replies, cursor_pt) = {
-                    let mut term_guard = term.lock();
-                    local_parser.advance(&mut *term_guard, chunk);
-                    let pt = if !img_cmds.is_empty() {
-                        Some(term_guard.grid().cursor.point)
-                    } else {
-                        None
-                    };
-                    (event_proxy.take_replies(), pt)
-                };
-                bytes_received.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                if !events.is_empty() {
-                    apply_osc_events(&mut events, &metadata, &status);
-                }
-                if !img_cmds.is_empty() {
-                    let anchor = cursor_pt.unwrap_or_else(|| Point::new(Line(0), Column(0)));
-                    if let Ok(mut imgs) = image_state.lock() {
-                        imgs.apply_commands(std::mem::take(&mut img_cmds), anchor);
-                    } else {
-                        img_cmds.clear();
-                    }
-                }
-                if !replies.is_empty() {
-                    let _ = reply_tx.send(replies);
-                }
-                // Only send one wakeup until the UI consumes it.
-                if !notify_pending.swap(true, Ordering::Relaxed) {
-                    let _ = notify_tx.try_send(());
-                }
-                true
-            },
-            move || {
-                exited.store(true, Ordering::Release);
-                let (cleared, sink) = if let Ok(mut cell) = eof_status.lock() {
-                    let mut upd = cell.machine.clear();
-                    upd.cleared = true;
-                    (Some(upd), cell.sink.clone())
-                } else {
-                    (None, None)
-                };
-                if let (Some(upd), Some(sink)) = (cleared, sink) {
-                    sink(upd);
-                }
-                if !eof_notify_pending.swap(true, Ordering::Relaxed) {
-                    let _ = eof_notify_tx.try_send(());
-                }
-            },
-        )?;
-        session.pty = Some(Arc::clone(&pty));
-
-        // Writer task: drains user input and VT reply bytes without blocking GPUI.
-        let pty_writer = Arc::clone(&pty);
-        handle.spawn(async move {
-            while let Some(bytes) = write_rx.recv().await {
-                if pty_writer.write(bytes).await.is_err() {
-                    break;
-                }
-            }
-        });
-
-        // Resize task: coalesces bursts of window resize events to the latest size.
-        let pty_resizer = Arc::clone(&pty);
-        handle.spawn(async move {
-            while let Some(mut size) = resize_rx.recv().await {
-                while let Ok(newer) = resize_rx.try_recv() {
-                    size = newer;
-                }
-                if pty_resizer.resize_async(size.0, size.1).await.is_err() {
-                    break;
-                }
-            }
-        });
-
-        Ok(session)
     }
 
     /// Takes the coalesced redraw notification receiver and pending flag (once).
@@ -589,11 +416,19 @@ impl TerminalSession {
         size: tokio_mpsc::UnboundedSender<(u16, u16)>,
     ) {
         self.write_tx = Some(input);
-        self.resize_tx = Some(size);
+        self.resize_tx = Some(Resize::Local(size));
     }
 
     pub fn write_bytes(&self, bytes: Vec<u8>) {
         if bytes.is_empty() {
+            return;
+        }
+        if let Some(d) = &self.desktop {
+            if !self.is_exited() && !d.input(bytes) {
+                self.feed_bytes(
+                    b"\r\nTerminal busy. Input was not sent. Retry when output resumes.\r\n",
+                );
+            }
             return;
         }
         if let Some(tx) = &self.write_tx {
@@ -607,7 +442,7 @@ impl TerminalSession {
     }
 
     #[must_use]
-    pub fn resize_sender(&self) -> Option<tokio_mpsc::UnboundedSender<(u16, u16)>> {
+    pub(crate) fn resize_sender(&self) -> Option<Resize> {
         self.resize_tx.clone()
     }
 
@@ -654,7 +489,10 @@ impl TerminalSession {
     /// Does not require the terminal view to be visible.
     pub fn set_status_sink(&self, sink: StatusSink) {
         if let Ok(mut cell) = self.status.lock() {
-            cell.sink = Some(sink);
+            cell.sink = Some(sink.clone());
+            if let Some(update) = cell.restored.take() {
+                sink(update);
+            }
         }
     }
 
@@ -758,12 +596,15 @@ impl TerminalSession {
 
     #[must_use]
     pub fn has_pty(&self) -> bool {
-        self.pty.is_some() || self.write_tx.is_some()
+        self.desktop.is_some() || self.pty.is_some() || self.write_tx.is_some()
     }
 
     #[must_use]
     pub fn pid(&self) -> Option<u32> {
-        self.pty.as_ref().and_then(|p| p.pid())
+        self.desktop
+            .as_ref()
+            .and_then(|d| d.pid)
+            .or_else(|| self.pty.as_ref().and_then(|p| p.pid()))
     }
 
     #[must_use]
@@ -774,6 +615,10 @@ impl TerminalSession {
     /// Claims retirement synchronously on the caller's thread so `Drop` neither races nor blocks,
     /// then runs the `ps` snapshot, job sweep, and SIGHUP grace wait on a background thread.
     pub fn terminate_async(&self, is_agent: bool) {
+        if let Some(d) = &self.desktop {
+            d.retire(is_agent);
+            return;
+        }
         let Some(pty) = self.pty.clone() else {
             return;
         };
@@ -826,11 +671,15 @@ impl Drop for TerminalSession {
 
 pub(crate) fn resize_term_and_pty(
     term: &Arc<FairMutex<Term<TermEventProxy>>>,
-    resize_tx: Option<&tokio_mpsc::UnboundedSender<(u16, u16)>>,
+    resize_tx: Option<&Resize>,
     cols: usize,
     rows: usize,
 ) {
     let size = GridSize::clamped(cols, rows);
+    if let Some(tx @ Resize::Remote(_)) = resize_tx {
+        tx.send((size.cols as u16, size.rows as u16));
+        return;
+    }
     {
         let mut guard = term.lock();
         if guard.columns() == size.cols && guard.screen_lines() == size.rows {
@@ -839,126 +688,10 @@ pub(crate) fn resize_term_and_pty(
         guard.resize(size);
     }
     if let Some(tx) = resize_tx {
-        let _ = tx.send((size.cols as u16, size.rows as u16));
+        tx.send((size.cols as u16, size.rows as u16));
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selection_and_scrollback_work_on_headless_session() {
-        let session = TerminalSession::headless(20, 4, 1_000);
-        for i in 0..10 {
-            session.feed_bytes(format!("line {i}\r\n").as_bytes());
-        }
-        let bottom = session.visible_text();
-        assert!(bottom.contains("line 9"));
-
-        session.scroll_display(Scroll::Delta(4));
-        let scrolled = session.visible_text();
-        assert!(scrolled.contains("line 3"));
-
-        session.scroll_to_bottom();
-        // Select "line" on bottom row index 2.
-        let p_start = session.viewport_to_point(2, 0);
-        let p_end = session.viewport_to_point(2, 3);
-        session.start_selection(SelectionType::Simple, p_start, Side::Left);
-        session.update_selection(p_end, Side::Right);
-        assert_eq!(session.selection_text().as_deref(), Some("line"));
-
-        // Semantic (double-click) selects whole word.
-        let p_word = session.viewport_to_point(2, 1);
-        session.start_selection(SelectionType::Semantic, p_word, Side::Left);
-        assert_eq!(session.selection_text().as_deref(), Some("line"));
-
-        // Lines (triple-click) selects whole line.
-        session.start_selection(SelectionType::Lines, p_word, Side::Left);
-        assert_eq!(session.selection_text().as_deref(), Some("line 9\n"));
-    }
-
-    #[test]
-    fn osc_title_and_cwd_are_captured() {
-        let session = TerminalSession::headless(40, 6, 1_000);
-        session.feed_bytes(b"\x1b]2;demo-shell\x07\x1b]7;file://localhost/tmp/work\x07ready");
-        assert_eq!(session.title().as_deref(), Some("demo-shell"));
-        assert_eq!(session.cwd().as_deref(), Some("/tmp/work"));
-    }
-
-    #[test]
-    fn inline_images_decode_cache_and_delete_without_polluting_grid() {
-        let session = TerminalSession::headless(40, 10, 1_000);
-        // Sixel 4x6 green bar + Kitty RGBA 2x2 red square (id=9).
-        session.feed_bytes(
-            b"img:\r\n\x1bP0;1q\"1;1;4;6#1;2;0;100;0!4~\x1b\\\r\n\
-              \x1b_Ga=T,f=32,s=2,v=2,i=9;/wAA//8AAP//AAD//wAA/w==\x1b\\done",
-        );
-        let placements = session.image_placements();
-        assert_eq!(placements.len(), 2);
-        let stats = session.image_cache_stats();
-        assert_eq!(stats.entries, 2);
-        assert_eq!(stats.total_bytes, 4 * 6 * 4 + 2 * 2 * 4);
-        assert!(session.visible_text().contains("img:"));
-        assert!(session.visible_text().contains("done"));
-        assert!(!session.visible_text().contains("Ga=T"));
-
-        // Delete Kitty image id=9.
-        session.feed_bytes(b"\x1b_Ga=d,d=i,i=9\x1b\\");
-        assert_eq!(session.image_placements().len(), 1);
-        assert_eq!(session.image_cache_stats().entries, 1);
-
-        // Delete all.
-        session.feed_bytes(b"\x1b_Ga=d,d=a\x1b\\");
-        assert_eq!(session.image_placements().len(), 0);
-        assert_eq!(session.image_cache_stats().entries, 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn spawn_program_passes_effective_path_for_script_interpreters() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let interp_dir = dir.path().join("only-on-effective-path");
-        std::fs::create_dir(&interp_dir).expect("mkdir");
-        let interp = interp_dir.join("orca-test-interp");
-        std::fs::write(&interp, "#!/bin/sh\necho INTERP_OK:$1\n").expect("write interp");
-        std::fs::set_permissions(&interp, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod interp");
-
-        let script = dir.path().join("fake-agent");
-        std::fs::write(&script, "#!/usr/bin/env orca-test-interp\n").expect("write agent");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod agent");
-
-        let mut env_opts = PtyEnvOptions::default();
-        let eff = orca_os::process::merge_paths(
-            Some(interp_dir.as_os_str()),
-            std::env::var_os("PATH").as_deref(),
-        )
-        .expect("merged path");
-        env_opts
-            .inherited
-            .insert("PATH".to_owned(), eff.to_string_lossy().into_owned());
-        let env = orca_pty::build_pty_env(&env_opts);
-        let opts = PtyOptions {
-            shell_path: script.to_string_lossy().into_owned(),
-            shell_args: Vec::new(),
-            cwd: dir.path().to_path_buf(),
-            env,
-            cols: 80,
-            rows: 24,
-        };
-        let session = TerminalSession::spawn_pty(opts, 1_000).expect("spawn agent");
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        while !session.visible_text().contains("INTERP_OK:") && Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(
-            session.visible_text().contains("INTERP_OK:"),
-            "agent failed to find interpreter on effective PATH: {}",
-            session.visible_text()
-        );
-        session.terminate();
-    }
-}
+#[path = "session_tests.rs"]
+mod tests;

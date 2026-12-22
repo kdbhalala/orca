@@ -36,6 +36,7 @@ pub enum Frame {
 /// Send the snapshot before reading frames. Drop or detach to unsubscribe.
 pub struct Attachment {
     pub snapshot: TerminalSnapshot,
+    pub working_since: Option<i64>,
     frames: mpsc::Receiver<Frame>,
     ended: bool,
 }
@@ -62,6 +63,7 @@ enum Request {
 
 #[derive(Clone)]
 struct Handle {
+    desktop: bool,
     pty: Arc<PtySession>,
     requests: mpsc::Sender<Request>,
 }
@@ -121,6 +123,7 @@ impl Registry {
                 sessions.live.insert(
                     id,
                     Handle {
+                        desktop: false,
                         pty: pty.clone(),
                         requests,
                     },
@@ -137,6 +140,25 @@ impl Registry {
         recv.await.map_err(|_| Error::Closed)?
     }
 
+    pub async fn claim_desktop(&self, id: SessionId) -> Result<()> {
+        self.0
+            .lock()
+            .await
+            .live
+            .get_mut(&id)
+            .ok_or(Error::Closed)?
+            .desktop = true;
+        Ok(())
+    }
+    pub async fn desktop_ids(&self) -> Vec<SessionId> {
+        self.0
+            .lock()
+            .await
+            .live
+            .iter()
+            .filter_map(|(&id, h)| h.desktop.then_some(id))
+            .collect()
+    }
     pub async fn list(&self) -> Vec<SessionId> {
         self.0.lock().await.live.keys().copied().collect()
     }
@@ -173,6 +195,37 @@ impl Registry {
     pub async fn write(&self, id: SessionId, data: Vec<u8>) -> Result<()> {
         Ok(self.get(id).await?.pty.write(data).await?)
     }
+    pub async fn shutdown(&self) {
+        let items: Vec<_> = self
+            .0
+            .lock()
+            .await
+            .live
+            .values()
+            .map(|h| (h.pty.clone(), false))
+            .collect();
+        let _ = tokio::task::spawn_blocking(move || {
+            orca_pty::retire_many(
+                &items,
+                orca_os::process::pty_retire::ROOT_SHELL_HANGUP_GRACE,
+            )
+        })
+        .await;
+    }
+    pub async fn pid(&self, id: SessionId) -> Result<Option<u32>> {
+        Ok(self.get(id).await?.pty.pid())
+    }
+    pub async fn retire(&self, id: SessionId, preserve: bool) -> Result<()> {
+        let pty = self.get(id).await?.pty;
+        tokio::task::spawn_blocking(move || {
+            pty.terminate_graceful(
+                preserve,
+                std::time::Instant::now() + orca_os::process::pty_retire::ROOT_SHELL_HANGUP_GRACE,
+            )
+        })
+        .await
+        .map_err(|_| Error::Closed)
+    }
     pub async fn kill(&self, id: SessionId) -> Result<()> {
         Ok(self.get(id).await?.pty.kill_async().await?)
     }
@@ -187,6 +240,7 @@ impl Clients {
         let (tx, frames) = mpsc::channel(32);
         self.0.push(tx);
         Attachment {
+            working_since: None,
             snapshot,
             frames,
             ended: false,
@@ -221,8 +275,10 @@ async fn run(
     mut requests: mpsc::Receiver<Request>,
     config: EngineConfig,
 ) {
+    let mut status = orca_agents::status::TerminalStatusMachine::new();
     let mut screen = Screen::Active(Box::new(Engine::new(config)));
     let mut clients = Clients::default();
+    let mut bytes = Vec::new();
     let (answers, mut replies) = mpsc::channel::<Vec<u8>>(16);
     let writer = pty.clone();
     tokio::spawn(async move {
@@ -249,7 +305,9 @@ async fn run(
                 Some(Request::Attach(limit, tx)) => {
                     let engine = screen.active();
                     engine.flush_sync();
-                    let _ = tx.send(clients.subscribe(engine.snapshot(limit)));
+                    let mut a=clients.subscribe(engine.snapshot(limit));
+                    if status.display_status().is_working(){a.working_since=Some(status.snapshot().updated_at_ms);}
+                    let _ = tx.send(a);
                 }
                 Some(Request::Resize(cols, rows, tx)) => {
                     let result = pty.resize_async(cols, rows).await;
@@ -260,20 +318,26 @@ async fn run(
                     let _ = tx.send(result.map_err(Error::Pty));
                 }
             },
-            chunk = output.recv() => {
-                let Some(bytes) = chunk else {
+            available = output.recv_into(&mut bytes) => {
+                if !available {
                     clients.publish(Frame::Exit(pty.wait_exit().await));
                     break;
                 };
                 let outcome = screen.active().write(&bytes);
+                for event in &outcome.events {
+                    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                    let _=status.handle_osc_event(event,now.as_millis() as i64);
+                }
                 clients.publish(Frame::Output {
-                    bytes: bytes.into(),
+                    bytes: Arc::from(bytes.as_slice()),
                     events: outcome.events.into(),
                 });
                 // A child flooding queries without reading replies must not block output.
                 if !outcome.replies.is_empty() {
                     let _ = answers.try_send(outcome.replies);
                 }
+                // A continuously readable PTY must let the socket pump drain its queue.
+                tokio::task::yield_now().await;
             },
             _ = tokio::time::sleep_until(deadline), if matches!(screen, Screen::Active(_)) => {
                 if let Screen::Active(mut engine) = screen {

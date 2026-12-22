@@ -3,6 +3,7 @@
 Build first, from rust/:
   cargo build --release -p orca-app -p orca-orcad --features orca-app/gate,orca-app/runtime-shaders
 """
+from owned_daemon import stop_daemon
 import ctypes
 import json
 import math
@@ -16,14 +17,16 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-RELEASE = Path(__file__).resolve().parents[1] / "target/release"
+RELEASE = Path(os.getenv("CARGO_TARGET_DIR", Path(__file__).resolve().parents[1] / "target")) / "release"
 APP, ORCAD = RELEASE / "orca-app", RELEASE / "orcad"
 STARTUPS, COLD, IDLES, SETTLE, WINDOW = 30, 5, 5, 60, 30
+if os.getenv("ORCA_GATE_QUICK") == "1":
+    STARTUPS, COLD, IDLES, SETTLE, WINDOW = 5, 2, 1, 5, 15
 
 
 def environment(folder, mode, **extra):
     # CFFIXED_USER_HOME keeps AppKit preferences out of the real home folder.
-    return dict(HOME=str(folder), CFFIXED_USER_HOME=str(folder), TMPDIR=str(folder),
+    return dict(ZDOTDIR=str(folder), HISTFILE=str(folder/"history"), HOME=str(folder), CFFIXED_USER_HOME=str(folder), TMPDIR=str(folder),
                 PATH="/usr/bin:/bin:/usr/sbin:/sbin", SHELL="/bin/zsh", LANG="en_US.UTF-8",
                 ORCA_BACKGROUND_LAUNCH="1", ORCA_WORKBENCH_DATA_DIR=str(folder/"data"),
                 GIT_CONFIG_NOSYSTEM="1", GATE_MODE=mode, **extra)
@@ -112,6 +115,8 @@ def run(root, mode, data, binary=APP):
         finally:
             if proc.poll() is None:
                 proc.terminate()
+                proc.wait(timeout=5)
+            stop_daemon(folder, ORCAD)
 
 
 def daemon(root):
@@ -148,6 +153,7 @@ def main():
             sp.run([APP], cwd=seed, env=env, check=True, stdout=sp.DEVNULL)
             seeds[count] = seed/"data"
         result = {}
+        (root/"orcad").symlink_to(ORCAD)
         cold = []
         for i in range(COLD):
             # A new file makes macOS validate the code signature again, as after an install.

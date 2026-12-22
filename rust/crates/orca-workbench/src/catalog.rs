@@ -13,7 +13,11 @@ pub fn catalog_root() -> Result<PathBuf, String> {
 
 pub fn load() -> Result<OrcaStateDataSource, String> {
     runtime()?.block_on(async {
-        let store = ProfileStateStore::open_profile(&catalog_root()?, "default")
+        let path = orca_state::profile_state_db_file(&catalog_root()?, "default");
+        if !path.is_file() {
+            return Ok(OrcaStateDataSource::from_catalog(&Default::default()));
+        }
+        let store = ProfileStateStore::open_read_only(path, "default", false)
             .await
             .map_err(err)?;
         let catalog = store.read_workspace_catalog().await.map_err(err)?;

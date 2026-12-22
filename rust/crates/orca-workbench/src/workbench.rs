@@ -223,6 +223,7 @@ impl WorkbenchShell {
     /// Terminates every live terminal process tree across all workspaces before app exit.
     pub fn shutdown_all_terminals(&self, cx: &App) {
         self.tab_groups.read(cx).terminate_all_terminals(cx);
+        orca_terminal_view::TerminalSession::finish_retirements();
     }
 
     pub fn bind_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
