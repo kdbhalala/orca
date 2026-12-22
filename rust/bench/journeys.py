@@ -96,14 +96,17 @@ def find_binary(explicit: str | None) -> Path:
     if explicit:
         return Path(explicit).resolve()
     target = Path(os.environ.get("CARGO_TARGET_DIR", REPO_ROOT / "rust/target"))
-    for profile in ("release", "debug"):
-        cand = target / profile / "orca-app"
-        if cand.is_file() and b"GATE_MODE" in cand.read_bytes():
-            return cand
-    for profile in ("debug", "release"):
-        cand = target / profile / "orca-app"
-        if cand.is_file():
-            return cand
+    candidates = [target / profile / "orca-app" for profile in ("debug", "release")]
+    binaries = sorted(
+        (path for path in candidates if path.is_file()),
+        key=lambda path: path.stat().st_mtime_ns,
+        reverse=True,
+    )
+    for binary in binaries:
+        if b"GATE_MODE" in binary.read_bytes():
+            return binary
+    if binaries:
+        return binaries[0]
     raise SystemExit("orca-app binary not found. Build with --features orca-app/gate,orca-app/runtime-shaders")
 
 
@@ -367,6 +370,7 @@ def main() -> int:
     args = parser.parse_args()
 
     binary = find_binary(args.bin)
+    print(f"orca-app binary: {binary}", flush=True)
     if b"GATE_MODE" not in binary.read_bytes():
         raise SystemExit(f"{binary} was not built with the gate feature")
 
