@@ -634,3 +634,55 @@ exec sleep 15
     assert_eq!(std::fs::read_to_string(active).unwrap(), artifact.digest());
     client.close().await.unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pasted_files_never_overwrite_and_failures_leave_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(sshd) = TempSshd::start() else {
+        return;
+    };
+    let client = SshClient::connect(
+        &sshd.target(),
+        &sshd.base_options(sshd.known_hosts_match.clone()),
+        Arc::new(MemoryHostKeyStore::default()),
+        Arc::new(RecordingPrompter {
+            response: HostKeyPromptResponse::AcceptOnce,
+            calls: Mutex::new(Vec::new()),
+        }),
+        Arc::new(NoopCredentialPrompter),
+    )
+    .await
+    .expect("connect");
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("local");
+    let work = dir.path().join("work");
+    let drops = work.join(".orca/drops");
+    std::fs::create_dir_all(&drops).unwrap();
+    std::fs::create_dir_all(local.join("broken")).unwrap();
+    std::fs::create_dir_all(local.join("linked")).unwrap();
+    std::fs::write(local.join("a.txt"), "new").unwrap();
+    std::fs::write(drops.join("a.txt"), "old").unwrap();
+    std::fs::write(local.join("broken/1"), "ok").unwrap();
+    std::fs::write(local.join("broken/2"), "no").unwrap();
+    std::fs::set_permissions(local.join("broken/2"), std::fs::Permissions::from_mode(0o0)).unwrap();
+    std::os::unix::fs::symlink(local.join("a.txt"), local.join("linked/out")).unwrap();
+
+    let sftp = client.sftp().await.expect("sftp");
+    let sources = ["a.txt", "broken", "linked"].map(|name| local.join(name));
+    let report = sftp
+        .upload_drop(work.to_str().unwrap(), &sources)
+        .await
+        .expect("upload");
+
+    assert_eq!(std::fs::read_to_string(drops.join("a.txt")).unwrap(), "old");
+    assert_eq!(
+        std::fs::read_to_string(drops.join("a copy.txt")).unwrap(),
+        "new"
+    );
+    assert_eq!(report.paths.len(), 1);
+    assert_eq!((report.symlinks, report.failed.len()), (1, 1));
+    assert!(!drops.join("broken").exists());
+    assert!(!drops.join("linked").exists());
+    client.close().await.expect("close");
+}

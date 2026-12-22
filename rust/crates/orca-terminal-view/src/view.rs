@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Scroll;
@@ -13,17 +14,21 @@ use gpui::{
     Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point as GpuiPoint, Render,
-    ScrollDelta, ScrollEvent, Styled as _, Subscription, Task, TextInputConfiguration,
-    UTF16Selection, Window, div, point, px, size,
+    ScrollDelta, ScrollEvent, SharedString, Styled as _, Subscription, Task,
+    TextInputConfiguration, UTF16Selection, Window, div, point, px, size,
 };
 use orca_ui::OrcaTheme;
 
 use crate::colors::TerminalPalette;
 use crate::element::{TerminalBounds, TerminalElement, TerminalElementStyle};
-use crate::keys::{TerminalShortcut, encode_paste, keystroke_to_bytes, resolve_terminal_shortcut};
+use crate::keys::{TerminalShortcut, keystroke_to_bytes, resolve_terminal_shortcut};
 use crate::links::{HoveredLink, detect_link_at, is_open_link_modifier, is_safe_url};
 use crate::search::{SearchHighlights, SearchState, scroll_to_match};
 use crate::session::TerminalSession;
+
+mod paste_actions;
+
+pub use paste_actions::{RemoteHost, Uploaded};
 
 const SCROLL_PIXELS_PER_LINE: f32 = 18.0;
 /// Cap burst repaints to ~120 Hz while firing the first wakeup immediately (0 ms delay).
@@ -48,6 +53,10 @@ pub struct TerminalView {
     ime_state: Option<ImeState>,
     pub(crate) search: SearchState,
     hovered_link: Option<HoveredLink>,
+    /// Set for SSH terminals: they run a POSIX shell and cannot see local files.
+    remote: Option<Arc<dyn RemoteHost>>,
+    uploads: usize,
+    paste_error: Option<SharedString>,
     _pty_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -113,9 +122,27 @@ impl TerminalView {
             ime_state: None,
             search: SearchState::new(),
             hovered_link: None,
+            remote: None,
+            uploads: 0,
+            paste_error: None,
             _pty_task: pty_task,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn set_remote_host(&mut self, remote: Arc<dyn RemoteHost>) {
+        self.remote = Some(remote);
+    }
+
+    /// Pastes still being copied to the remote host.
+    #[must_use]
+    pub fn uploads(&self) -> usize {
+        self.uploads
+    }
+
+    #[must_use]
+    pub fn paste_error(&self) -> Option<&str> {
+        self.paste_error.as_deref()
     }
 
     #[must_use]
@@ -249,29 +276,6 @@ impl TerminalView {
         }
     }
 
-    fn paste_text(&self, text: &str, cx: &mut Context<Self>) {
-        let bytes = encode_paste(text, self.session.mode());
-        self.session.scroll_to_bottom();
-        self.session.clear_selection();
-        self.session.write_bytes(bytes);
-        cx.notify();
-    }
-
-    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        if let Some(item) = cx.read_from_clipboard()
-            && let Some(text) = item.text()
-        {
-            if self.search.open && self.search.focused {
-                self.search.query.push_str(&text);
-                self.search.active_index = None;
-                self.refresh_search(true);
-                cx.notify();
-            } else {
-                self.paste_text(&text, cx);
-            }
-        }
-    }
-
     fn commit_terminal_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if text.is_empty() {
             return;
@@ -288,6 +292,9 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.paste_error.take().is_some() {
+            cx.notify();
+        }
         let has_selection = self.session.selection_text().is_some_and(|t| !t.is_empty());
         let resolved = resolve_terminal_shortcut(&event.keystroke, cx.try_global(), has_selection);
         if let Some(shortcut) = resolved {
@@ -516,16 +523,7 @@ impl EntityInputHandler for TerminalView {
     }
 
     fn paste(&mut self, item: ClipboardItem, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = item.text() {
-            if self.search.open && self.search.focused {
-                self.search.query.push_str(&text);
-                self.search.active_index = None;
-                self.refresh_search(true);
-                cx.notify();
-            } else {
-                self.paste_text(&text, cx);
-            }
-        }
+        self.paste_item(item, cx);
     }
 
     fn replace_text_in_range(
@@ -689,6 +687,29 @@ impl Render for TerminalView {
 
         if self.search.open {
             root = root.child(self.render_search_overlay(&theme, cx));
+        }
+        let banner = match &self.paste_error {
+            Some(error) => Some((error.clone(), theme.destructive())),
+            None => (self.uploads > 0)
+                .then(|| ("Uploading to remote…".into(), theme.muted_foreground())),
+        };
+        if let Some((message, color)) = banner {
+            root = root.child(
+                div()
+                    .absolute()
+                    .bottom_2()
+                    .left_2()
+                    .right_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(color)
+                    .bg(theme.background())
+                    .text_xs()
+                    .text_color(color)
+                    .child(message),
+            );
         }
         root
     }

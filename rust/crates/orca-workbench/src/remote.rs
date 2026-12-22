@@ -4,7 +4,8 @@ use orca_core::ids::{HostId, WorktreeId};
 use orca_ssh::exec_wrap::{quote_posix_shell, wrap_remote_command_for_posix_shell};
 use orca_ssh::*;
 use orca_state::{ProfileStateStore, WorkspaceCatalogUpdate};
-use orca_terminal_view::{DEFAULT_SCROLLBACK, TerminalSession, TerminalView};
+use orca_terminal_view::{DEFAULT_SCROLLBACK, RemoteHost, TerminalSession, TerminalView, Uploaded};
+use std::path::PathBuf;
 use std::{path::Path, sync::Arc};
 use tokio::sync::mpsc;
 
@@ -325,6 +326,60 @@ async fn serve(
         }
     }
 }
+struct Remote {
+    host: String,
+    root: String,
+}
+impl Remote {
+    async fn sftp(&self) -> Result<orca_ssh::sftp::SftpClient, String> {
+        let alias = HostId::parse(&self.host)
+            .map_err(err)?
+            .ssh_target_id()
+            .ok_or("Invalid SSH host")?;
+        editor_client(&alias).await?.sftp().await.map_err(err)
+    }
+}
+impl RemoteHost for Remote {
+    fn upload_image(&self, png: Vec<u8>) -> Result<String, String> {
+        catalog::runtime()?.block_on(async {
+            self.sftp()
+                .await?
+                .write_temp_file(&orca_terminal_view::paste::pasted_image_name(), &png)
+                .await
+                .map_err(err)
+        })
+    }
+    fn upload_files(&self, paths: Vec<PathBuf>) -> Result<Uploaded, String> {
+        catalog::runtime()?.block_on(async {
+            let report = self
+                .sftp()
+                .await?
+                .upload_drop(&self.root, &paths)
+                .await
+                .map_err(err)?;
+            Ok(Uploaded {
+                notice: upload_notice(&report),
+                paths: report.paths,
+            })
+        })
+    }
+}
+fn upload_notice(report: &orca_ssh::drop_upload::DropReport) -> Option<String> {
+    let mut notes = Vec::new();
+    if report.symlinks > 0 {
+        notes.push(format!("Skipped symlinks: {}.", report.symlinks));
+    }
+    if report.skipped > 0 {
+        notes.push(format!("Skipped items: {}.", report.skipped));
+    }
+    if let Some(reason) = report.failed.first() {
+        notes.push(format!(
+            "Failed to upload {} of the pasted files: {reason}",
+            report.failed.len()
+        ));
+    }
+    (!notes.is_empty()).then(|| notes.join(" "))
+}
 pub fn open(
     ws: &WorkspaceRecord,
     right: &Entity<RightSidebarView>,
@@ -335,6 +390,15 @@ pub fn open(
     let (resize, sizes) = mpsc::unbounded_channel();
     session.attach_transport(write, resize);
     let term = cx.new(|cx| TerminalView::new(session, cx));
+    let uploader = Arc::new(Remote {
+        host: ws.host_id.to_string(),
+        root: ws
+            .path
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+    });
+    term.update(cx, |view, _| view.set_remote_host(uploader));
     let (tx, mut rx) = mpsc::channel(32);
     let (send, requests) = mpsc::unbounded_channel();
     let git = !ws.kind.is_folder();
