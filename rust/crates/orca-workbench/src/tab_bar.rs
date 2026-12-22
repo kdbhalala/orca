@@ -146,7 +146,7 @@ impl TabGroupTreeView {
             .clone()
             .downcast::<crate::review::Review>()
             .ok()
-            .map(|r| r.read(cx).doc_text())
+            .map(|r| r.read(cx).doc_text(cx))
     }
 
     /// Triggers a split on the attached T15 `SplitTerminalView` when dragging a terminal tab

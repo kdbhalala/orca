@@ -90,8 +90,11 @@ impl TabGroupTreeView {
 }
 impl Review {
     #[cfg(feature = "gate")]
-    pub fn doc_text(&self) -> String {
-        let mut out = String::new();
+    pub fn doc_text(&self, cx: &App) -> String {
+        let mut out = format!("[top:{}]", self.top_row());
+        if let Some((_, _, field, _)) = &self.draft {
+            out.push_str(&format!("[draft:{}]", field.read(cx).value()));
+        }
         if self.rows.iter().any(|(_,r)|matches!(r,Row::Code(_,Some(l)) if l.colors.get().is_some_and(|c|c.iter().any(|id|*id!=0)))){out.push_str("[colored]")}
         if !self.test_copy.is_empty() {
             out.push_str(&format!("[copied:{}]", self.test_copy))

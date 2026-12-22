@@ -953,7 +953,6 @@ async fn source_control_open_diff(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Res
     gate.click("review-collapse", cx).await?;
     anyhow::ensure!(!review(cx).contains("golden daily loop"));
     gate.click("review-collapse", cx).await?;
-    gate.click("↓ Change", cx).await?;
     let bounds = gate_bounds::get("review-text").ok_or_else(|| anyhow::anyhow!("missing text"))?;
     let left = Point::new(
         bounds.origin.x + gpui::px(0.1),
@@ -1062,6 +1061,59 @@ async fn source_control_open_diff(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Res
         cx,
     )
     .await?;
+    let context = (0..20)
+        .map(|i| format!("// unchanged {i}\n"))
+        .collect::<String>();
+    let base = format!("// original\n{context}// bottom\n");
+    std::fs::write(&changed, &base)?;
+    git_output(
+        &wt_path,
+        &["-c", "core.fsmonitor=false", "add", "--", "src/index.ts"],
+    )?;
+    let long = format!(
+        "// top edit\n{context}// second hunk\n{}",
+        "// added\n".repeat(90)
+    );
+    std::fs::write(&changed, long)?;
+    gate.wait_for(
+        "two hunks ready",
+        |cx| {
+            let text = review(cx);
+            text.contains("[ready]") && text.contains("second hunk") && text.contains("- // bottom")
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    anyhow::ensure!(review(cx).starts_with("[top:0]"));
+    gate.click("↓ Change", cx).await?;
+    gate.wait_for(
+        "next change moved the scroll offset",
+        |cx| !review(cx).starts_with("[top:0]"),
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.click("review-note-25", cx).await?;
+    gate.type_text("survives removal", cx).await?;
+    gate_bounds::remove("review-pinned");
+    gate_bounds::remove("review-Cancel");
+    std::fs::write(&changed, base.replace("original", "first only"))?;
+    gate.wait_for(
+        "removed line keeps the draft editor pinned",
+        |cx| {
+            let text = review(cx);
+            text.contains("first only")
+                && text.contains("[ready]")
+                && text.contains("[draft:survives removal]")
+                && gate_bounds::get("review-pinned").is_some()
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.click("review-Cancel", cx).await?;
+    anyhow::ensure!(!review(cx).contains("[draft:"));
     Ok(())
 }
 
