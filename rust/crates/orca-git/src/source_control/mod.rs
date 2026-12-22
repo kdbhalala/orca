@@ -120,7 +120,8 @@ pub enum Action<'a> {
         amend: bool,
     },
     Push,
-    /// First push of a branch: sets its upstream.
+    /// Pushes a local branch to the same name and tracks it, so it never writes to a branch it
+    /// merely tracks, whatever is checked out by now.
     Publish {
         remote: &'a str,
         branch: &'a str,
@@ -364,7 +365,7 @@ impl<'a> SourceControl<'a> {
                     "--set-upstream",
                     "--",
                     remote,
-                    &format!("HEAD:refs/heads/{branch}"),
+                    &format!("refs/heads/{branch}:refs/heads/{branch}"),
                 ])
             }
             Action::Pull { rebase } => {

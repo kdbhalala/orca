@@ -214,6 +214,7 @@ if [ "$mode" = signedout ]; then
 fi
 case "$*" in
   *rerun-failed-jobs*) touch "$d/rerun"; exit 0 ;;
+  "pr view"*) echo '{"baseRefName":"main"}'; exit 0 ;;
   "pr merge"*) touch "$d/merged"; exit 0 ;;
   "pr create"*) cat > /dev/null; echo mixed > "$d/mode"; exit 0 ;;
   "api graphql"*) ;;

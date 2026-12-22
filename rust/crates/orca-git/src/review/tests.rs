@@ -203,6 +203,45 @@ fn schedule_paces_backs_off_and_drops_stale_results() {
     assert!(s.start(5_000).is_some());
 }
 
+#[tokio::test]
+async fn a_branch_cut_from_the_default_branch_is_not_that_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_GLOBAL", dir.path().join("none"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["symbolic-ref", "HEAD", "refs/heads/topic"]);
+    git(&[
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "commit",
+        "-qm",
+        "first",
+        "--allow-empty",
+    ]);
+    git(&["remote", "add", "origin", "git@github.com:acme/widgets.git"]);
+    git(&["config", "branch.topic.remote", "origin"]);
+    let runner = GitRunner::default();
+    for (tracked, head) in [("main", "topic"), ("shared-work", "shared-work")] {
+        git(&[
+            "config",
+            "branch.topic.merge",
+            &format!("refs/heads/{tracked}"),
+        ]);
+        let branch = read_branch(&runner, dir.path()).await.unwrap();
+        assert_eq!(branch.head, head);
+    }
+}
+
 /// A fake `gh` that logs its arguments and body, then stalls on writes.
 #[cfg(unix)]
 #[tokio::test]

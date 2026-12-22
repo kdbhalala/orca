@@ -323,12 +323,20 @@ impl ChecksPanel {
         cx.notify();
     }
 
-    /// The confirm dialog's accept. `review` is the one the user saw, so a moved head is refused.
+    /// The confirm dialog's accept. Merges only what the dialog described: same review, commit and
+    /// base, still mergeable.
     pub(crate) fn merge(&mut self, review: Review, method: MergeMethod, cx: &mut Context<Self>) {
         let current = matches!(&self.loaded, Some(Loaded::Review(_, data))
-            if data.review.as_ref().is_some_and(|r| r.number == review.number && r.repo == review.repo));
+            if data.review.as_ref().is_some_and(|r| r.number == review.number
+                && r.repo == review.repo
+                && r.head_oid == review.head_oid
+                && r.base == review.base
+                && r.merge_blocker().is_none()));
         if current {
             self.write(Write::Merge(review, method), cx);
+        } else {
+            self.notice = Some("The review changed. Check it, then merge again.".into());
+            cx.notify();
         }
     }
 
@@ -425,7 +433,7 @@ async fn perform(root: PathBuf, write: Write) -> Result<(), String> {
             return SourceControl::new(&runner, &root)
                 .execute(Action::Publish {
                     remote: &branch.head_remote,
-                    branch: &branch.head,
+                    branch: &branch.name,
                 })
                 .await
                 .map(drop)

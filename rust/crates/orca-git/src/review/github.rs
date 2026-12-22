@@ -250,8 +250,21 @@ impl<'a> Client<'a> {
         self.ok(argv, None, true).await.map(drop)
     }
 
-    /// Refused by GitHub if the head moved since `review` was read.
+    /// Refused if the base or head moved since `review` was read. `gh` can pin only the head, so
+    /// the base is read again first.
     pub async fn merge(&self, review: &Review, method: MergeMethod) -> Result<(), ReviewError> {
+        let mut view = args(&["pr", "view", &review.number.to_string()]);
+        view.push(format!("--repo={}", review.repo.slug()));
+        view.extend(args(&["--json", "baseRefName"]));
+        let out = self.ok(view, None, false).await?;
+        let base = serde_json::from_slice::<Value>(&out.stdout)
+            .ok()
+            .and_then(|v| v["baseRefName"].as_str().map(plain));
+        if base.as_deref() != Some(review.base.as_str()) {
+            return Err(ReviewError::Failed(
+                "The base branch changed. Check the review, then try again.".into(),
+            ));
+        }
         let mut argv = args(&["pr", "merge", &review.number.to_string()]);
         argv.push(format!("--repo={}", review.repo.slug()));
         argv.push(
