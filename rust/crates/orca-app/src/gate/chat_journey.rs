@@ -5,13 +5,13 @@ use gpui::{AppContext as _, AsyncApp, Entity, px, size};
 use orca_workbench::{AgentStatus, chat::ChatView, chat::model::Item, gate_bounds};
 use std::path::PathBuf;
 
-fn home() -> anyhow::Result<PathBuf> {
+pub(super) fn home() -> anyhow::Result<PathBuf> {
     Ok(std::env::var_os("HOME")
         .ok_or_else(|| anyhow::anyhow!("No HOME"))?
         .into())
 }
 
-fn count(items: &[Item], kind: &str, field: &str, value: &str) -> usize {
+pub(super) fn count(items: &[Item], kind: &str, field: &str, value: &str) -> usize {
     items
         .iter()
         .filter(|i| i.kind() == kind)
@@ -19,7 +19,7 @@ fn count(items: &[Item], kind: &str, field: &str, value: &str) -> usize {
         .count()
 }
 
-fn said(items: &[Item], text: &str) -> bool {
+pub(super) fn said(items: &[Item], text: &str) -> bool {
     items.iter().any(|i| {
         i.body["blocks"][0]["text"]
             .as_str()
@@ -28,20 +28,20 @@ fn said(items: &[Item], text: &str) -> bool {
 }
 
 impl Gate {
-    fn chat(&self, cx: &mut AsyncApp) -> Option<Entity<ChatView>> {
+    pub(super) fn chat(&self, cx: &mut AsyncApp) -> Option<Entity<ChatView>> {
         self.window
             .update(cx, |shell, _, cx| shell.tab_groups.read(cx).active_chat())
             .ok()
             .flatten()
     }
 
-    fn chat_connected(&self, cx: &mut AsyncApp) -> bool {
+    pub(super) fn chat_connected(&self, cx: &mut AsyncApp) -> bool {
         self.chat(cx)
             .is_some_and(|c| cx.read_entity(&c, |c, _| c.connected()))
     }
 
     /// Waits for the active chat's stored items to satisfy `done`, drawing as it goes.
-    async fn chat_until(
+    pub(super) async fn chat_until(
         &self,
         what: &str,
         done: impl Fn(&[Item]) -> bool,
@@ -61,7 +61,7 @@ impl Gate {
     }
 
     /// Clicks an element as it is drawn now, not where an earlier one of the name was.
-    async fn click_shown(&self, id: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    pub(super) async fn click_shown(&self, id: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
         gate_bounds::clear();
         // A cached view records no bounds until it is drawn again.
         self.window.update(cx, |_, w, _| w.refresh())?;
@@ -78,13 +78,13 @@ impl Gate {
         self.click(id, cx).await
     }
 
-    async fn say(&self, text: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    pub(super) async fn say(&self, text: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
         self.type_text(text, cx).await?;
         self.press_spec("enter", cx)
     }
 
     /// The same picture in both themes.
-    fn chat_shot(&self, name: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    pub(super) fn chat_shot(&self, name: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
         for (dark, theme) in [(false, "light"), (true, "dark")] {
             self.window
                 .update(cx, |shell, w, cx| shell.set_theme(dark, w, cx))?;
@@ -94,7 +94,7 @@ impl Gate {
         Ok(())
     }
 
-    fn row_needs_attention(&self, cx: &mut AsyncApp) -> bool {
+    pub(super) fn row_needs_attention(&self, cx: &mut AsyncApp) -> bool {
         self.window
             .update(cx, |shell, _, cx| {
                 shell

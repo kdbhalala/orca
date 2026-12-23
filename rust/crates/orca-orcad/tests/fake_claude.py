@@ -33,7 +33,7 @@ def decision():
     assert msg["type"]=="control_response"
     body = msg["response"]["response"]
     with open(os.path.join(os.environ["HOME"],"chat-log"),"a") as log:
-        print(json.dumps(body),file=log,flush=True)
+        print(json.dumps(dict(body,request=msg["response"]["request_id"])),file=log,flush=True)
     return body
 
 def chat():
@@ -46,6 +46,9 @@ def chat():
     ack(read(),account=dict(tokenSource="none" if signed_out else "oauth"))
     if signed_out:
         return
+    # The journey checks that closing the tab ends this process.
+    with open(os.path.join(os.environ["HOME"],"chat-pid"),"w") as f:
+        print(os.getpid(),file=f)
     turn = 0
     for line in sys.stdin:
         msg = json.loads(line)
@@ -57,6 +60,9 @@ def chat():
         turn += 1
         mid = "%s-%d" % (msg["uuid"], turn)
         words = msg["message"]["content"][0]["text"]
+        for block in msg["message"]["content"][1:]:
+            with open(os.path.join(os.environ["HOME"],"chat-log"),"a") as log:
+                print(json.dumps(dict(image=block["source"]["media_type"],data=block["source"]["data"])),file=log)
         if words.startswith("fill "):
             # Items for the measurements: one assistant message each.
             for n in range(int(words.split()[1])):
@@ -83,6 +89,17 @@ def chat():
             say(mid, first+rest)
             send(type="assistant",uuid=mid+"-tool",parent_tool_use_id=None,message=dict(id=mid+"t",content=[dict(type="tool_use",id="t1",name="Bash",input=dict(command="ls src"))]))
             send(type="user",parent_tool_use_id=None,message=dict(content=[dict(type="tool_result",tool_use_id="t1",content="index.ts")]))
+        elif words == "twins":
+            # Both are open before either is answered.
+            for key, command in (("left","touch left.txt"),("right","touch right.txt")):
+                prompt(mid+key, command=command)
+            decision()
+            decision()
+            say(mid, "Both are answered.")
+        elif words == "longask":
+            prompt(mid, command="\n".join("echo line %d" % n for n in range(100)))
+            decision()
+            say(mid, "The long one is answered.")
         elif "ask" in words:
             for key, command in (("one","touch allowed.txt"),("two","rm -rf build")):
                 call = dict(type="tool_use",id="use-"+mid+key,name="Bash",input=dict(command=command))

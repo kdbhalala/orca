@@ -50,6 +50,7 @@ JOURNEYS = [
     "golden-markdown-preview",
     "golden-workspace-scripts",
     "golden-chat",
+    "golden-chat-edges",
 ]
 
 REAL_HOME = Path.home()
@@ -194,7 +195,7 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
     if journey == "golden-workspace-scripts":
         # A fixed prompt, so screenshots carry no user or host name.
         (folder / "home" / ".zshrc").write_text("PS1='%1~ %% '\n")
-    if journey == "golden-chat":
+    if journey in ("golden-chat", "golden-chat-edges"):
         tools = folder / "home" / "tools"
         tools.mkdir()
         shutil.copy(REPO_ROOT / "rust/crates/orca-orcad/tests/fake_claude.py", tools / "claude")
@@ -501,6 +502,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 "golden-markdown-preview",
                 "golden-workspace-scripts",
                 "golden-chat",
+                "golden-chat-edges",
             )
             else None
         )

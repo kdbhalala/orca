@@ -545,7 +545,11 @@ impl ChatView {
 
     /// An image on the clipboard goes to the attachments; text is left to the composer.
     pub(super) fn paste_image(&mut self, cx: &mut Context<Self>) -> bool {
-        let image = cx.read_from_clipboard().and_then(|item| {
+        #[cfg(feature = "gate")]
+        let item = super::gate::clipboard();
+        #[cfg(not(feature = "gate"))]
+        let item = cx.read_from_clipboard();
+        let image = item.and_then(|item| {
             item.entries().iter().find_map(|e| match e {
                 ClipboardEntry::Image(image) => Some(image.bytes.clone()),
                 _ => None,

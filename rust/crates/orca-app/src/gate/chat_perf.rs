@@ -98,7 +98,12 @@ impl Gate {
         Ok(start.elapsed().as_secs_f64() * 1000.)
     }
 
-    fn wheel(&self, at: Point<gpui::Pixels>, dy: f32, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    pub(super) fn wheel(
+        &self,
+        at: Point<gpui::Pixels>,
+        dy: f32,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
         AnyWindowHandle::from(self.window).update(cx, |_, w, cx| {
             let _ = w.dispatch_event(
                 PlatformInput::Scroll(ScrollEvent {

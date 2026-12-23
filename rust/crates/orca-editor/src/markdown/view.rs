@@ -59,6 +59,16 @@ impl EventEmitter<Open> for MarkdownView {}
 
 impl MarkdownView {
     /// Links and images stay inside `root`.
+    /// Whether the last block's end is in view.
+    #[must_use]
+    pub fn at_end(&self) -> bool {
+        self.blocks.len().checked_sub(1).is_some_and(|last| {
+            self.list
+                .bounds_for_item(last)
+                .is_some_and(|b| b.bottom() <= self.list.viewport_bounds().bottom() + gpui::px(1.))
+        })
+    }
+
     pub fn new(files: Arc<dyn Resources>, root: PathBuf, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this, cx| {
             for (_, image) in this.images.drain() {
