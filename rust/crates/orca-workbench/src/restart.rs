@@ -309,12 +309,7 @@ impl TabGroupTreeView {
                     });
                 }
             }
-            if tabs.is_empty() && chats.is_empty() {
-                // A workspace whose tabs were all closed restores none of them.
-                if key == self.active_workspace.as_deref().unwrap_or("local") {
-                    saved.remove(key);
-                }
-            } else {
+            if !tabs.is_empty() || !chats.is_empty() {
                 saved.insert(
                     key.into(),
                     Workspace {
