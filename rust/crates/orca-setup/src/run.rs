@@ -110,10 +110,8 @@ fn tree(pid: u32) -> Vec<nix::unistd::Pid> {
 }
 
 /// TERM, a grace period, then KILL, and returns only once the script's group is gone.
-async fn stop(child: &mut Child) {
-    let Some(pid) = child.id() else {
-        return;
-    };
+/// `pid` is taken at spawn: a reaped child has none, while its group can still hold members.
+async fn stop(child: &mut Child, pid: u32) {
     #[cfg(unix)]
     {
         use nix::sys::signal::{Signal, kill, killpg};
@@ -198,6 +196,7 @@ pub async fn run(
         Ok(child) => child,
         Err(e) => return failed("", e.to_string(), None),
     };
+    let pid = child.id();
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let (mut out, mut err) = ((Vec::new(), false), (Vec::new(), false));
     enum End {
@@ -222,7 +221,9 @@ pub async fn run(
         }
     };
     if !matches!(end, End::Exit(_)) {
-        stop(&mut child).await;
+        if let Some(pid) = pid {
+            stop(&mut child, pid).await;
+        }
     }
     let text = |(bytes, truncated): (Vec<u8>, bool)| {
         let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -306,6 +307,29 @@ mod tests {
             }
             assert!(!alive(pid), "child {pid} survived");
         }
+    }
+
+    #[tokio::test]
+    async fn a_child_that_outlives_the_script_is_still_killed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_keep, receive) = oneshot::channel();
+        // The shell exits at once; its child keeps the output pipe open.
+        let script = "sleep 60 &\necho $! > pid";
+        let limit = Duration::from_millis(500);
+        let outcome = run(script, dir.path(), &[], limit, receive).await;
+        assert!(!outcome.success, "{outcome:?}");
+        let pid: i32 = std::fs::read_to_string(dir.path().join("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        for _ in 0..100 {
+            if !alive(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!alive(pid), "child {pid} survived");
     }
 
     #[tokio::test]

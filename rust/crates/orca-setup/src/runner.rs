@@ -148,7 +148,9 @@ pub fn runner_file(script: &str) -> (&'static str, String) {
 #[must_use]
 pub fn launch_line(runner: &str, windows: bool) -> Option<String> {
     if windows {
-        (!runner.contains(['"', '%', '!', '\r', '\n'])).then(|| format!("cmd.exe /c \"{runner}\""))
+        // The terminal may be cmd or PowerShell, which expands `$` and backticks inside quotes.
+        (!runner.contains(['"', '%', '!', '$', '`', '\r', '\n']))
+            .then(|| format!("cmd.exe /c \"{runner}\""))
     } else {
         let quoted = runner.replace('\'', "'\\''");
         Some(format!(

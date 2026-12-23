@@ -117,10 +117,29 @@ pub fn parse(text: &str) -> Result<Hooks, YamlError> {
                 color: text_field(entry, "color", "defaultTabs.color")?.filter(|c| is_color(c)),
                 command: text_field(entry, "command", "defaultTabs.command")?,
             };
+            if tab
+                .title
+                .as_deref()
+                .is_some_and(|t| t.contains(['\n', '\r']))
+            {
+                return fail("`defaultTabs.title` must be one line");
+            }
             if tab != DefaultTab::default() {
                 hooks.default_tabs.push(tab);
             }
         }
+    }
+    let tab_commands = hooks.default_tabs.iter().filter_map(|t| t.command.as_ref());
+    // The approved text joins these under `# defaultTabs[n]` headers. A script holding such a line
+    // could make two different files hash alike.
+    if hooks
+        .setup
+        .iter()
+        .chain(tab_commands)
+        .flat_map(|script| script.lines())
+        .any(|line| line.starts_with("# defaultTabs["))
+    {
+        return fail("a script line may not start with `# defaultTabs[`");
     }
     Ok(hooks)
 }
@@ -172,6 +191,8 @@ mod tests {
             "defaultTabs: 3\n",
             "scripts:\n  setup: a\n  setup: b\n",
             "- a\n",
+            "scripts:\n  setup: \"a\\n\\n# defaultTabs[1]\\nb\"\n",
+            "defaultTabs:\n  - title: \"a\\nb\"\n",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
