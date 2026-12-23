@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod chat_perf;
 mod diff;
 mod journeys;
 mod markdown;
@@ -179,7 +180,12 @@ impl Gate {
     }
 
     async fn run(&self, mode: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
-        if std::env::var("GATE_JOURNEY").as_deref() != Ok("golden-restart-terminals")
+        // These reopen with another tab in front of the first terminal.
+        if mode != "chat-perf"
+            && !matches!(
+                std::env::var("GATE_JOURNEY").as_deref(),
+                Ok("golden-restart-terminals" | "golden-chat")
+            )
             || std::env::var_os("GATE_FIRST").is_some()
         {
             self.wait(&self.term, prompt_visible, cx).await?;
@@ -188,6 +194,11 @@ impl Gate {
         self.frame(cx)?;
         mark("ready");
         match mode {
+            "chat-seed" | "chat-perf" => {
+                self.chat_perf(mode == "chat-seed", cx).await?;
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
             "md-perf" | "md-shots" => {
                 self.markdown(mode == "md-shots", cx).await?;
                 cx.update(|cx| cx.quit());

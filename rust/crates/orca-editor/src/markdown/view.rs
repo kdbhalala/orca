@@ -35,6 +35,8 @@ pub struct MarkdownView {
     pub(super) list: ListState,
     /// Pane width, read before the list is borrowed for drawing.
     pub(super) width: Pixels,
+    /// No page margins: the host draws its own box around the text.
+    pub flush: bool,
     source: Option<Rope>,
     parse_task: Option<Task<()>>,
     /// Whether the blocks lag behind the source.
@@ -49,11 +51,23 @@ pub struct MarkdownView {
     pub(super) matches: Vec<(usize, Range<usize>)>,
     pub(super) current: usize,
     anchor: Option<String>,
+    /// Growing text: the bytes before this are parsed for good, into these blocks.
+    stable: (String, Vec<Arc<Block>>),
 }
 
 impl EventEmitter<Open> for MarkdownView {}
 
 impl MarkdownView {
+    /// Whether the last block's end is in view.
+    #[must_use]
+    pub fn at_end(&self) -> bool {
+        self.blocks.len().checked_sub(1).is_some_and(|last| {
+            self.list
+                .bounds_for_item(last)
+                .is_some_and(|b| b.bottom() <= self.list.viewport_bounds().bottom() + gpui::px(1.))
+        })
+    }
+
     /// Links and images stay inside `root`.
     pub fn new(files: Arc<dyn Resources>, root: PathBuf, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this, cx| {
@@ -70,6 +84,7 @@ impl MarkdownView {
             root,
             blocks: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
+            flush: false,
             width: px(0.),
             source: None,
             parse_task: None,
@@ -84,7 +99,30 @@ impl MarkdownView {
             matches: Vec::new(),
             current: 0,
             anchor: None,
+            stable: Default::default(),
         }
+    }
+
+    /// Parses at once, and for text that only grew, only what follows its last finished block.
+    /// For a host that draws the blocks itself with `row`.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !text.starts_with(self.stable.0.as_str()) {
+            self.stable = Default::default();
+        }
+        let from = self.stable.0.len();
+        let end = from + super::settled(&text[from..]);
+        if end > from {
+            self.stable.1.extend(parse(&text[from..end]));
+            self.stable.0.push_str(&text[from..end]);
+        }
+        let mut blocks = self.stable.1.clone();
+        blocks.extend(parse(&text[end..]));
+        self.set_blocks(blocks, cx);
+    }
+
+    /// Shows blocks the host built, such as plain text or a diff.
+    pub fn set_blocks(&mut self, blocks: Vec<Arc<Block>>, cx: &mut Context<Self>) {
+        self.show(blocks, cx);
     }
 
     /// Shows `text` whose relative links start at `base`. Changes are parsed at most every 100 ms.

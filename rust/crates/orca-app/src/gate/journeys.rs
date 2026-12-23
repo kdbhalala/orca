@@ -102,10 +102,14 @@ impl Gate {
         Ok(())
     }
 
-    fn click_at(&self, position: Point<gpui::Pixels>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    pub(super) fn click_at(
+        &self,
+        position: Point<gpui::Pixels>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
         self.drag(position, position, cx)
     }
-    fn drag(
+    pub(super) fn drag(
         &self,
         position: Point<gpui::Pixels>,
         end: Point<gpui::Pixels>,
@@ -304,6 +308,8 @@ pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::R
         "golden-agent-hooks" => agent_hooks::run(gate, cx).await,
         "golden-conflict-review" => conflicts::run(gate, cx).await,
         "golden-markdown-preview" => markdown_journey::run(gate, cx).await,
+        "golden-chat" => chat_journey::run(gate, cx).await,
+        "golden-chat-edges" => chat_edges::run(gate, cx).await,
         "golden-restart-terminals" => restart::run(gate, cx).await,
         "golden-preflight" => settings::preflight(gate, cx).await,
         "golden-settings-persist" => settings::run(gate, cx).await,
@@ -1143,6 +1149,10 @@ mod workspace_journeys;
 use workspace_journeys::{
     agent_status, tab_bar_new_and_agent, workspace_terminals, worktree_remove_dirty,
 };
+#[path = "chat_edges_journey.rs"]
+mod chat_edges;
+#[path = "chat_journey.rs"]
+mod chat_journey;
 #[path = "checks_journey.rs"]
 mod checks;
 #[path = "editor_keys_journey.rs"]

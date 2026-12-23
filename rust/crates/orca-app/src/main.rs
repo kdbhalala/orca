@@ -476,7 +476,11 @@ fn run_desktop(cfg: LaunchConfig) -> anyhow::Result<()> {
                 let shell = workbench_for_window(window, cx, startup, forced);
                 #[cfg(all(feature = "gate", target_os = "macos"))]
                 {
-                    terminal = shell.read(cx).tab_groups.read(cx).active_terminal_view(cx);
+                    // A restored chat in front leaves no active terminal; the gate needs one.
+                    let active = shell.read(cx).tab_groups.read(cx).active_terminal_view(cx);
+                    terminal = Some(active.unwrap_or_else(|| {
+                        cx.new(|cx| TerminalView::new(TerminalSession::headless(80, 24, 100), cx))
+                    }));
                 }
                 shell
             });

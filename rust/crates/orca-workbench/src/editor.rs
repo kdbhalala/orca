@@ -21,7 +21,7 @@ pub(crate) struct File {
     pub(crate) host: Option<SharedString>,
 }
 /// Whether `path` stays under `root` after symlinks.
-fn resolves_inside(root: &str, path: &Path) -> bool {
+pub(crate) fn resolves_inside(root: &str, path: &Path) -> bool {
     matches!((path.canonicalize(), Path::new(root).canonicalize()), (Ok(p), Ok(r)) if p.starts_with(&r))
 }
 fn err(e: impl std::fmt::Display) -> String {

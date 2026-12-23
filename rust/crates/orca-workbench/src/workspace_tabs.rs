@@ -28,6 +28,8 @@ pub struct PendingCloseTab {
     pub tab_id: TabId,
     pub title: SharedString,
     pub agent_name: Option<SharedString>,
+    /// A chat tab: closing it stops the agent in the chat.
+    pub chat: bool,
 }
 
 pub(crate) struct WorkspaceTabState {
@@ -368,6 +370,7 @@ impl TabGroupTreeView {
             let handle = view.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
         }
+        self.focus_active_chat(window, cx);
     }
 
     /// Requests closing a tab. Editors with unsaved changes prompt in-place; terminals
@@ -397,6 +400,7 @@ impl TabGroupTreeView {
                 .and_then(|g| g.tabs.iter().find(|t| t.id == tab_id))
                 .map(|t| t.title.clone())
                 .unwrap_or_else(|| "Terminal".into());
+            let chat = self.chat(tab_id).is_some();
             let agent_name = self.agent_labels.get(&tab_id).cloned();
             cb(
                 PendingCloseTab {
@@ -404,6 +408,7 @@ impl TabGroupTreeView {
                     tab_id,
                     title,
                     agent_name,
+                    chat,
                 },
                 cx,
             );
@@ -425,14 +430,21 @@ impl TabGroupTreeView {
             }
             split.read(cx).terminate_all_async(is_agent, cx);
         }
-        if let Some(view) = self.custom_views.remove(&tab_id)
-            && let Ok(term) = view.downcast::<TerminalView>()
-        {
-            term.update(cx, |tv, cx| {
-                tv.session().clear_status();
-                tv.set_visible(false, cx);
-            });
-            term.read(cx).session().terminate_async(is_agent);
+        if let Some(view) = self.custom_views.remove(&tab_id) {
+            match view.downcast::<TerminalView>() {
+                Ok(term) => {
+                    term.update(cx, |tv, cx| {
+                        tv.session().clear_status();
+                        tv.set_visible(false, cx);
+                    });
+                    term.read(cx).session().terminate_async(is_agent);
+                }
+                Err(view) => {
+                    if let Ok(chat) = view.downcast::<crate::chat::ChatView>() {
+                        self.close_chat(&chat, cx);
+                    }
+                }
+            }
         }
         self.editors.remove(&tab_id);
         self.layout.close_tab(group_id, tab_id);
@@ -443,6 +455,9 @@ impl TabGroupTreeView {
     /// Checks whether a terminal tab has a running child process or live agent process.
     #[must_use]
     pub fn tab_has_running_process(&self, tab_id: TabId, cx: &App) -> bool {
+        if let Some(chat) = self.chat(tab_id) {
+            return chat.read(cx).busy();
+        }
         let Some(split) = self.terminal_views.get(&tab_id) else {
             return false;
         };
@@ -466,7 +481,8 @@ impl TabGroupTreeView {
                 split.read(cx).terminate_all_async(is_agent, cx);
             }
             self.editors.clear();
-            self.custom_views.clear();
+            let views = std::mem::take(&mut self.custom_views);
+            self.close_chats(views, cx);
             self.agent_labels.clear();
             self.active_workspace = None;
             self.active_workspace_record = None;
@@ -482,6 +498,7 @@ impl TabGroupTreeView {
                 let is_agent = state.agent_labels.contains_key(&tab_id);
                 split.read(cx).terminate_all_async(is_agent, cx);
             }
+            self.close_chats(state.custom_views, cx);
         }
         self.forget_saved_workspace(workspace_id);
         cx.notify();
@@ -719,6 +736,33 @@ impl TabGroupTreeView {
         #[cfg(feature = "gate")]
         let new_term_el = new_term_el.child(crate::gate_bounds::probe("new-tab-terminal"));
         rows.push(new_term_el.into_any_element());
+        if !is_ssh {
+            let chat = div()
+                .id("new-tab-chat")
+                .relative()
+                .flex()
+                .h(px(28.0))
+                .items_center()
+                .gap(px(8.0))
+                .px(px(8.0))
+                .rounded(px(theme.radii().sm))
+                .text_size(px(theme.styleguide.subtext_font_px))
+                .text_color(theme.foreground())
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_chat_tab(group_id, window, cx);
+                }))
+                .child(icon(
+                    LucideIcon::Sparkles,
+                    px(13.0),
+                    theme.muted_foreground(),
+                ))
+                .child("New Chat");
+            #[cfg(feature = "gate")]
+            let chat = chat.child(crate::gate_bounds::probe("new-tab-chat"));
+            rows.push(chat.into_any_element());
+        }
 
         if !is_ssh {
             rows.push(

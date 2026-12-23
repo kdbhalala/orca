@@ -2,6 +2,7 @@
 use crate::chat_journal::ChatJournal;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use orca_agents::claude::{Answer, Error, Image, Launch, Mode, Read, Sessions};
+use orca_rpc::local_client::{MAX_IMAGE_BYTES, MAX_IMAGES};
 use orca_rpc::{RpcError, STREAM_QUEUE_CAPACITY};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -246,6 +247,11 @@ pub async fn call(
                     })
                 })
                 .collect::<Result<Vec<_>, RpcError>>()?;
+            if images.len() > MAX_IMAGES
+                || images.iter().map(|i| i.bytes.len()).sum::<usize>() > MAX_IMAGE_BYTES
+            {
+                return Err(invalid("Too many or too large images"));
+            }
             let session = get(p.session_id)?;
             let (chat, id) = (p.session_id.to_string(), Uuid::new_v4());
             let journal = journal.open().await?;

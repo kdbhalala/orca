@@ -248,6 +248,8 @@ pub enum E2eeFrame {
 type Rule = (&'static str, &'static str, bool, bool, bool, &'static str);
 static RULES: &[Rule] = include!(concat!(env!("OUT_DIR"), "/rules.rs"));
 const MAX: usize = 1 << 20;
+/// A chat message can carry screenshots. Only this method, on the local socket, may pass `MAX`.
+pub const MAX_CHAT_SEND: usize = 8 * MAX;
 
 pub(crate) enum DispatchOutcome {
     Reply(String),

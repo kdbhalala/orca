@@ -182,7 +182,15 @@ pub(crate) async fn connection<D: Dispatch>(
                 break;
             }
             for part in buf[..n].split_inclusive(|b| *b == b'\n') {
-                if line.len() + part.len() > MAX {
+                let size = line.len() + part.len();
+                // The name is checked again once the line is whole.
+                let limit =
+                    if size > MAX && names_chat_send(if line.is_empty() { part } else { &line }) {
+                        MAX_CHAT_SEND
+                    } else {
+                        MAX
+                    };
+                if size > limit {
                     let _ = tx.try_send(
                         error(
                             "unknown",
@@ -198,6 +206,12 @@ pub(crate) async fn connection<D: Dispatch>(
                 }
                 line.extend_from_slice(part);
                 if line.last() == Some(&b'\n') {
+                    if line.len() > MAX
+                        && !serde_json::from_slice::<Value>(&line)
+                            .is_ok_and(|v| v["method"] == "claudeChat.send")
+                    {
+                        return;
+                    }
                     if !line.trim_ascii().is_empty() {
                         let connection = format!("local-{}", uuid::Uuid::new_v4());
                         match state.request_ws(&line, None, &tx, &connection, false).await {
@@ -226,4 +240,12 @@ pub(crate) async fn connection<D: Dispatch>(
     };
     tokio::pin!(write);
     tokio::select! {_=&mut write=>{},_=read=>write.await}
+}
+
+/// Cheap look at the head of a large request; our client writes the method before the params.
+fn names_chat_send(line: &[u8]) -> bool {
+    const NAME: &[u8] = br#""method":"claudeChat.send""#;
+    line[..line.len().min(512)]
+        .windows(NAME.len())
+        .any(|w| w == NAME)
 }

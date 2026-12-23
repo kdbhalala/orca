@@ -36,6 +36,7 @@ pub use workbench::WorkbenchShell;
 pub mod agent_status;
 pub mod agents;
 pub mod catalog;
+pub mod chat;
 pub mod checks;
 pub mod confirm;
 mod editor;

@@ -54,6 +54,7 @@ pub struct TabGroupTreeView {
     pub(crate) on_request_close_tab: Option<OnRequestCloseTab>,
     pub(crate) confirm_running_close: bool,
     pub(crate) on_new_terminal: Option<OnNewTerminal>,
+    pub(crate) on_chat_status: Option<crate::chat::OnChatStatus>,
     pub(crate) on_terminal_session: Option<OnTerminalSession>,
     pub(crate) on_workspace_removed: Option<OnWorkspaceRemoved>,
     pub(crate) on_surface_changed: Option<OnSurfaceChanged>,
@@ -86,6 +87,7 @@ impl TabGroupTreeView {
             on_request_close_tab: None,
             confirm_running_close: true,
             on_new_terminal: None,
+            on_chat_status: None,
             on_terminal_session: None,
             on_workspace_removed: None,
             on_surface_changed: None,
@@ -604,7 +606,7 @@ impl TabGroupTreeView {
             .id(SharedString::from(format!("pill-tab-{group_id}-{tab_id}")))
             .flex()
             .h(px(theme.spacing().pill_height))
-            .flex_shrink_0()
+            .min_w_0()
             .items_center()
             .gap(px(6.0))
             .px(px(9.0))
@@ -661,7 +663,13 @@ impl TabGroupTreeView {
             pill = pill.child(icon(LucideIcon::Pin, px(10.0), theme.muted_foreground()));
         }
 
-        pill = pill.child(div().truncate().max_w(px(140.0)).child(tab.title.clone()));
+        pill = pill.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .max_w(px(140.0))
+                .child(tab.title.clone()),
+        );
 
         if tab.dirty {
             pill = pill.child(

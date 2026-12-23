@@ -6218,6 +6218,7 @@ dependencies = [
 name = "orca-workbench"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "gpui",
  "gpui_platform",

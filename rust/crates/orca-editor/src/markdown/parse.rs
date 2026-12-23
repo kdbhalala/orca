@@ -80,6 +80,31 @@ pub struct Block {
     pub images: Vec<Image>,
 }
 
+/// The length of `text` that later text cannot change: up to the last blank line between two
+/// top-level blocks. Lists, quotes, tables and fences stay open.
+pub(super) fn settled(text: &str) -> usize {
+    let (mut at, mut end, mut fence, mut blank) = (0, 0, None::<&str>, false);
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let marker = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m));
+        match (fence, marker) {
+            (Some(open), Some(m)) if open == m => fence = None,
+            (None, _) => {
+                let starts_block = line.starts_with(|c: char| c.is_alphabetic() || c == '#')
+                    || line.starts_with("```");
+                if blank && starts_block && line.ends_with('\n') {
+                    end = at;
+                }
+                fence = marker;
+            }
+            _ => {}
+        }
+        blank = fence.is_none() && line.trim().is_empty();
+        at += line.len();
+    }
+    end
+}
+
 pub fn parse(source: &str) -> Vec<Arc<Block>> {
     let options = Options::ENABLE_GFM
         | Options::ENABLE_TABLES

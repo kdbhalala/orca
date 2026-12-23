@@ -56,12 +56,14 @@ pub struct TextField {
     placeholder: gpui::SharedString,
     focus_handle: FocusHandle,
     multiline: bool,
+    submit_on_enter: bool,
     max_lines: usize,
     disabled: bool,
     invalid: bool,
     password: bool,
     code: bool,
     borderless: bool,
+    min_lines: usize,
     density: InputDensity,
     leading_icon: Option<LucideIcon>,
     scroll_x: Pixels,
@@ -117,12 +119,14 @@ impl TextField {
             placeholder: placeholder.into(),
             focus_handle: cx.focus_handle(),
             multiline: false,
+            submit_on_enter: false,
             max_lines: DEFAULT_MAX_LINES,
             disabled: false,
             invalid: false,
             password: false,
             code: false,
             borderless: false,
+            min_lines: 2,
             density: InputDensity::Default,
             leading_icon: None,
             scroll_x: px(0.0),
@@ -144,6 +148,21 @@ impl TextField {
     #[must_use]
     pub fn multiline(mut self, multiline: bool) -> Self {
         self.multiline = multiline;
+        self
+    }
+
+    /// A message box: Enter submits, Shift+Enter starts a line, Cmd/Ctrl+Enter bubbles.
+    #[must_use]
+    pub fn submit_on_enter(mut self) -> Self {
+        self.multiline = true;
+        self.submit_on_enter = true;
+        self
+    }
+
+    /// A multiline field that is one line high until more is typed, in a 48 px box.
+    #[must_use]
+    pub fn one_line_start(mut self) -> Self {
+        self.min_lines = 1;
         self
     }
 
@@ -529,6 +548,7 @@ impl Render for TextField {
             disabled: self.disabled,
             multiline: self.multiline,
             max_lines: self.max_lines,
+            min_lines: self.min_lines,
             cached_wrapped_rows: self.cached_wrapped_rows,
             selecting: self.selecting,
             selection: sel_bytes,
@@ -563,9 +583,12 @@ impl Render for TextField {
             .on_scroll(cx.listener(Self::handle_scroll));
 
         if self.multiline {
-            root = root
-                .min_h(px(f32::from(line_height) * 2.0 + 12.0))
-                .items_start();
+            root = if self.min_lines == 1 {
+                root.min_h(px(48.0)).py(px(4.0))
+            } else {
+                root.min_h(px(f32::from(line_height) * 2.0 + 12.0))
+            }
+            .items_start();
         } else if !self.borderless {
             root = root.h(px(min_height)).items_center();
         } else {
