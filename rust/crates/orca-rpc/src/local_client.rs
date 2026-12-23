@@ -14,6 +14,57 @@ use tokio::{
 pub type Socket = tokio::net::UnixStream;
 #[cfg(windows)]
 pub type Socket = tokio::net::windows::named_pipe::NamedPipeClient;
+/// Why a request failed. The code `transport` means orcad did not answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: String,
+    pub message: String,
+}
+impl Refusal {
+    fn transport(e: io::Error) -> Self {
+        Self {
+            code: "transport".into(),
+            message: e.to_string(),
+        }
+    }
+    /// The error of a reply frame, if it is one.
+    pub fn of(reply: &Value) -> Option<Self> {
+        (reply["ok"] != true).then(|| Self {
+            code: reply["error"]["code"].as_str().unwrap_or_default().into(),
+            message: reply["error"]["message"]
+                .as_str()
+                .unwrap_or("request failed")
+                .into(),
+        })
+    }
+}
+
+/// The frames of one connection.
+pub struct Frames(BufReader<Socket>);
+impl Frames {
+    /// The next reply or stream frame; `UnexpectedEof` when orcad is gone.
+    pub async fn next_reply(&mut self) -> io::Result<Value> {
+        loop {
+            let mut line = Vec::new();
+            (&mut self.0)
+                .take(FRAME_LIMIT)
+                .read_until(b'\n', &mut line)
+                .await?;
+            if !line.ends_with(b"\n") {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let reply: Value = serde_json::from_slice(&line)?;
+            if reply["_keepalive"] != true {
+                return Ok(reply);
+            }
+        }
+    }
+}
+const FRAME_LIMIT: u64 = 8 * 1024 * 1024;
+/// Images of one chat message, and their total bytes before base64; orcad enforces both.
+pub const MAX_IMAGES: usize = 8;
+pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
 #[derive(Clone)]
 pub struct Client {
     pub root: PathBuf,
@@ -171,6 +222,43 @@ impl Client {
         })
         .await
         .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+    }
+    async fn write(&self, method: &str, params: Value) -> io::Result<BufReader<Socket>> {
+        let mut s = self.connect().await?;
+        // Field order matters: orcad allows a large line only after it has read the method.
+        let mut req = format!(
+            r#"{{"id":"desktop","authToken":{},"method":{},"params":"#,
+            json!(self.token),
+            json!(method)
+        )
+        .into_bytes();
+        serde_json::to_writer(&mut req, &params)?;
+        req.extend_from_slice(b"}\n");
+        s.write_all(&req).await?;
+        Ok(BufReader::new(s))
+    }
+    /// One request with its own time limit. A refusal keeps orcad's error code.
+    pub async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        wait: Duration,
+    ) -> Result<Value, Refusal> {
+        let reply = timeout(wait, async {
+            let mut s = Frames(self.write(method, params).await?);
+            s.next_reply().await
+        })
+        .await
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+        let mut reply = reply.map_err(Refusal::transport)?;
+        match Refusal::of(&reply) {
+            Some(refusal) => Err(refusal),
+            None => Ok(reply["result"].take()),
+        }
+    }
+    /// A streaming method: frames until the daemon or the caller ends it.
+    pub async fn subscribe(&self, method: &str, params: Value) -> io::Result<Frames> {
+        Ok(Frames(self.write(method, params).await?))
     }
     /// Waits for the orcad under `root`, starting `binary` if none answers. A first launch on a
     /// busy machine can take many seconds; a process we start never outlives a failed wait.
