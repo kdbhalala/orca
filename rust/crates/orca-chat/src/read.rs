@@ -50,6 +50,11 @@ fn wire(payload: &str) -> Option<Value> {
     if payload.len() > ITEM_BYTES {
         cut(&mut item["body"]);
         item["truncated"] = json!(true);
+        // Many short strings survive the cut: the body is then not sent at all.
+        if item.to_string().len() > ITEM_BYTES {
+            item["body"] = json!({"kind": "status", "tone": "info",
+                "text": "This item is too large to show."});
+        }
     }
     Some(item)
 }
@@ -151,25 +156,28 @@ impl Journal {
         self.snapshot(session, |conn, session, head| {
             let turn = conn
                 .query_row(
-                    "SELECT payload_json FROM journal_items
+                    "SELECT payload_json FROM journal_items INDEXED BY journal_items_turn_marker
                      WHERE session_id=?1 AND epoch=?2 AND hidden=0 AND turn_marker=1
                      ORDER BY sequence DESC,sequence_index DESC,ordinal DESC LIMIT 1",
                     [session, &head.epoch],
                     |r| r.get::<_, String>(0),
                 )
                 .optional()?;
-            let open: Vec<Value> = conn
-                .prepare_cached(
-                    "SELECT payload_json FROM journal_items
-                     WHERE session_id=?1 AND epoch=?2 AND hidden=0
-                       AND (lifecycle_state IN ('running','pending') OR live_work=1)
-                     ORDER BY ordinal LIMIT ?3",
-                )?
-                .query_map(params![session, head.epoch, MAX_PAGE as i64], |r| {
-                    Ok(wire(r.get_ref(0)?.as_str()?))
-                })?
-                .filter_map(Result::transpose)
-                .collect::<rusqlite::Result<_>>()?;
+            let mut query = conn.prepare_cached(
+                "SELECT payload_json FROM journal_items INDEXED BY journal_items_unsettled
+                 WHERE session_id=?1 AND epoch=?2 AND hidden=0
+                   AND (lifecycle_state IN ('running','pending') OR live_work=1)
+                 ORDER BY ordinal LIMIT ?3",
+            )?;
+            let mut rows = query.query(params![session, head.epoch, MAX_PAGE as i64])?;
+            let (mut open, mut bytes) = (Vec::new(), 0);
+            while let Some(row) = rows.next()?
+                && bytes <= PAGE_BYTES
+            {
+                let payload = row.get_ref(0)?.as_str()?;
+                bytes += payload.len().min(ITEM_BYTES);
+                open.extend(wire(payload));
+            }
             Ok(json!({"sessionId": session, "epoch": head.epoch,
                 "headSequence": head.sequence, "lastActivityAt": head.activity,
                 "turn": turn.as_deref().and_then(wire), "open": open}))
@@ -250,5 +258,16 @@ impl Journal {
             })
             .await?;
         Ok(json!({"chats": chats}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_item_of_many_small_strings_stays_bounded() {
+        let item = serde_json::json!({"body": {"kind": "tool-call",
+            "input": vec!["x".repeat(100); 4000]}});
+        let sent = super::wire(&item.to_string()).unwrap();
+        assert!(sent.to_string().len() <= super::ITEM_BYTES);
     }
 }

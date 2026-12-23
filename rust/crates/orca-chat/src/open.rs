@@ -19,11 +19,11 @@ fn private(path: &Path, mode: u32) -> std::io::Result<()> {
 
 /// The writer lock. SQLite's own byte locks stay SQLite's: this is a separate file.
 fn lock(dir: &Path) -> Result<fs::File, Error> {
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(format!("{DATABASE_FILE}.writer.lock")))?;
+    let mut options = fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(dir.join(format!("{DATABASE_FILE}.writer.lock")))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(fs::TryLockError::WouldBlock) => Err(Error::Locked),

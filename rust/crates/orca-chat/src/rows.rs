@@ -224,7 +224,7 @@ fn write(
 pub fn recover(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<usize> {
     let rows: Vec<(String, String)> = tx
         .prepare(
-            "SELECT i.session_id,i.payload_json FROM journal_items i
+            "SELECT i.session_id,i.payload_json FROM journal_items i INDEXED BY journal_items_unsettled
              JOIN agent_session_store_meta m ON m.key='orcad.chat.'||i.session_id
              WHERE i.hidden=0 AND (i.lifecycle_state IN ('running','pending') OR i.live_work=1)
                AND i.epoch=(SELECT epoch FROM journal_chat_state s WHERE s.session_id=i.session_id)
