@@ -16,6 +16,26 @@ impl TerminalSession {
         scrollback: usize,
         saved: Option<(&str, u64)>,
     ) -> Result<Self, TerminalSessionError> {
+        Self::shell_with(cwd, cols, rows, scrollback, saved, &[])
+    }
+
+    /// A shell that also gets `env`, as a setup script's terminal does.
+    pub fn spawn_shell_with_env(
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+        scrollback: usize,
+    ) -> Result<Self, TerminalSessionError> {
+        Self::shell_with(cwd, 120, 36, scrollback, None, env)
+    }
+
+    fn shell_with(
+        cwd: &std::path::Path,
+        cols: usize,
+        rows: usize,
+        scrollback: usize,
+        saved: Option<(&str, u64)>,
+        env: &[(String, String)],
+    ) -> Result<Self, TerminalSessionError> {
         let req = ShellRequest {
             cwd: Some(cwd.to_path_buf()),
             ..Default::default()
@@ -24,6 +44,7 @@ impl TerminalSession {
             inherited: std::env::vars_os()
                 .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
                 .collect(),
+            requested: env.iter().cloned().collect(),
             ..Default::default()
         };
         let size = GridSize::clamped(cols, rows);

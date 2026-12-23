@@ -48,6 +48,7 @@ JOURNEYS = [
     "golden-review-checks",
     "golden-gitlab-checks",
     "golden-markdown-preview",
+    "golden-workspace-scripts",
 ]
 
 REAL_HOME = Path.home()
@@ -189,6 +190,9 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
             '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"my-own-hook"}]}]}}\n'
         )
         path_parts.insert(0, str(tools))
+    if journey == "golden-workspace-scripts":
+        # A fixed prompt, so screenshots carry no user or host name.
+        (folder / "home" / ".zshrc").write_text("PS1='%1~ %% '\n")
     if journey == "golden-preflight":
         tools = folder / "home" / "tools"
         tools.mkdir()
@@ -398,6 +402,14 @@ def seed_repo(folder: Path, journey: str) -> Path:
     (repo / "src").mkdir(parents=True)
     (repo / "README.md").write_text("# Orca E2E Test Repo\n\nSynthetic fixture.\n")
     (repo / "src/index.ts").write_text('export const hello = "world"\n')
+    if journey == "golden-workspace-scripts":
+        (repo / "orca.yaml").write_text(
+            "scripts:\n"
+            '  setup: echo "SETUP-v1 $ORCA_WORKSPACE_NAME"\n'
+            "  archive: |\n    echo archive-ran\n    exit 3\n"
+            "defaultTabs:\n"
+            "  - title: Dev\n    command: echo TAB-OK\n"
+        )
     if journey == "golden-markdown-preview":
         filler = "".join(f"Filler line {i}.\n\n" for i in range(60))
         (repo / "guide.md").write_text(
@@ -479,6 +491,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 "golden-review-checks",
                 "golden-gitlab-checks",
                 "golden-markdown-preview",
+                "golden-workspace-scripts",
             )
             else None
         )

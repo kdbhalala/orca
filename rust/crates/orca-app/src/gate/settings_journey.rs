@@ -26,7 +26,7 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
         gate.press_spec(key, cx)?;
     }
     // Back up to the Terminal section → font size → one step larger.
-    for key in ["up", "up", "up", "enter", "down", "right"] {
+    for key in ["up", "up", "up", "up", "enter", "down", "right"] {
         gate.press_spec(key, cx)?;
     }
     gate.frame(cx)?;

@@ -360,6 +360,35 @@ impl ProfileStateStore {
         })
     }
 
+    /// Applies `change` to a fresh catalog and writes it, again if another writer saved first.
+    /// The inner error is the refusal of `change`; on success, returns the catalog as written.
+    pub async fn update_workspace_catalog<E>(
+        &self,
+        mut change: impl FnMut(
+            &mut WorkspaceCatalogSnapshot,
+        ) -> std::result::Result<WorkspaceCatalogUpdate, E>,
+    ) -> Result<std::result::Result<WorkspaceCatalogSnapshot, E>> {
+        let mut attempt = 1;
+        loop {
+            let mut catalog = self.read_workspace_catalog().await?;
+            let update = match change(&mut catalog) {
+                Ok(update) => update,
+                Err(refused) => return Ok(Err(refused)),
+            };
+            match self
+                .write_workspace_catalog(catalog.revision, &update)
+                .await
+            {
+                Ok(written) => {
+                    catalog.revision = written.revision;
+                    return Ok(Ok(catalog));
+                }
+                Err(Error::RevisionConflict { .. }) if attempt < 5 => attempt += 1,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     pub async fn write_workspace_catalog(
         &self,
         expected_revision: i64,

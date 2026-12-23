@@ -38,6 +38,7 @@ pub struct Settings {
     pub(crate) ui_font: Option<SharedString>,
     awake: Option<AwakeGuard>,
     pub(crate) page: Option<Page>,
+    pub(super) project_job: Option<Task<()>>,
     pub(super) hooks: super::hooks::Hooks,
 }
 

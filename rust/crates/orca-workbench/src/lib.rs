@@ -47,6 +47,7 @@ mod remote_image;
 pub mod review;
 pub mod right_sidebar;
 pub mod right_sidebar_state;
+pub mod scripts;
 pub mod settings;
 mod source_conflicts;
 mod spinner;

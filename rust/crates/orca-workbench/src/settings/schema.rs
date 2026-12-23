@@ -339,6 +339,14 @@ pub const SECTIONS: &[Section] = &[
         title: ("settings.pages.integrations", "Integrations"),
         groups: &[],
     },
+    // Rows are per project, so `projects.rs` draws them.
+    Section {
+        title: (
+            "auto.components.settings.SettingsSidebar.5c9669ff9c",
+            "Projects",
+        ),
+        groups: &[],
+    },
 ];
 
 pub fn rows() -> impl Iterator<Item = &'static Row> {

@@ -4,6 +4,7 @@ mod apply;
 mod hooks;
 pub mod model;
 mod page;
+mod projects;
 pub mod schema;
 mod state;
 pub mod sync;

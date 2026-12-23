@@ -39,6 +39,7 @@ pub struct WorkbenchShell {
     pub agent_status: AgentStatusHub,
     pub dialog: Option<crate::palette::Dialog>,
     pub confirm: Option<crate::confirm::ConfirmDialog>,
+    pub scripts: crate::scripts::State,
     pub(crate) select: crate::sidebar::OnSelectWorkspace,
     sidebar_open: bool,
     zoom_factor: f32,
@@ -246,6 +247,7 @@ impl WorkbenchShell {
             agent_status,
             dialog: None,
             confirm: None,
+            scripts: Default::default(),
             select: on_select,
             sidebar_open: true,
             zoom_factor: 1.0,
@@ -607,6 +609,7 @@ impl Render for WorkbenchShell {
             }))
             .children(self.overlay(&theme, window, cx))
             .children(self.confirm_overlay(&theme, cx))
+            .children(self.script_overlay(&theme, cx))
     }
 }
 

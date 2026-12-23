@@ -24,6 +24,7 @@ orca-fs = { path = "../orca-fs" }
 orca-git = { path = "../orca-git" }
 orca-keymap = { path = "../orca-keymap" }
 orca-os = { path = "../orca-os" }
+orca-setup = { path = "../orca-setup" }
 orca-state = { path = "../orca-state" }
 orca-terminal = { path = "../orca-terminal" }
 orca-ssh = { path = "../orca-ssh" }
