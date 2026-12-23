@@ -42,7 +42,7 @@ pub use search::{
     MAX_SEARCH_MATCHES, MatchHighlight, SearchHighlights, SearchMatch, SearchState, find_matches,
     scroll_to_match,
 };
-pub use session::{
+pub use session::{in_workspace, 
     DEFAULT_SCROLLBACK, GridSize, StatusSink, TermEventProxy, TerminalMetadata, TerminalSession,
     TerminalSessionError,
 };

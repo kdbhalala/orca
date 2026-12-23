@@ -197,6 +197,11 @@ pub fn is_fresh_non_done_agent_status(
 /// Byte-level structural token and nesting depth check before `serde_json::from_str`.
 #[must_use]
 pub fn json_structure_within_limits(json: &str) -> bool {
+    json_within(json, JSON_MAX_STRUCTURAL_TOKENS, JSON_MAX_NESTING_DEPTH)
+}
+
+#[must_use]
+pub fn json_within(json: &str, max_tokens: usize, max_depth: usize) -> bool {
     let bytes = json.as_bytes();
     let mut i = 0usize;
     let mut depth = 0usize;
@@ -219,20 +224,20 @@ pub fn json_structure_within_limits(json: &str) -> bool {
             b'{' | b'[' => {
                 depth += 1;
                 tokens += 1;
-                if depth > JSON_MAX_NESTING_DEPTH || tokens > JSON_MAX_STRUCTURAL_TOKENS {
+                if depth > max_depth || tokens > max_tokens {
                     return false;
                 }
             }
             b'}' | b']' => {
                 depth = depth.saturating_sub(1);
                 tokens += 1;
-                if tokens > JSON_MAX_STRUCTURAL_TOKENS {
+                if tokens > max_tokens {
                     return false;
                 }
             }
             b':' | b',' => {
                 tokens += 1;
-                if tokens > JSON_MAX_STRUCTURAL_TOKENS {
+                if tokens > max_tokens {
                     return false;
                 }
             }

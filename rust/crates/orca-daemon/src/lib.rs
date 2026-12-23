@@ -66,6 +66,8 @@ struct Handle {
     desktop: bool,
     pty: Arc<PtySession>,
     requests: mpsc::Sender<Request>,
+    /// The hook identity in the shell's environment, for a client that reattaches.
+    pane_key: Option<Arc<str>>,
 }
 #[derive(Default)]
 struct Sessions {
@@ -101,6 +103,7 @@ impl Registry {
             rows: opts.rows.into(),
             scrollback,
         };
+        let pane_key = opts.env.get("ORCA_PANE_KEY").map(|k| Arc::from(k.as_str()));
         let id = {
             let mut sessions = self.0.lock().await;
             sessions.next = sessions.next.checked_add(1).ok_or(Error::Exhausted)?;
@@ -126,6 +129,7 @@ impl Registry {
                         desktop: false,
                         pty: pty.clone(),
                         requests,
+                        pane_key,
                     },
                 );
                 if send.send(Ok(id)).is_err() {
@@ -211,6 +215,9 @@ impl Registry {
             )
         })
         .await;
+    }
+    pub async fn pane_key(&self, id: SessionId) -> Result<Option<Arc<str>>> {
+        Ok(self.get(id).await?.pane_key)
     }
     pub async fn pid(&self, id: SessionId) -> Result<Option<u32>> {
         Ok(self.get(id).await?.pty.pid())

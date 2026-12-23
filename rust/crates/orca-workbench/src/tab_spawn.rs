@@ -41,9 +41,10 @@ pub(crate) fn make_split_for_dir(
     local: bool,
     cx: &mut Context<TabGroupTreeView>,
 ) -> Entity<SplitTerminalView> {
+    let workspace = ws_id.clone();
     let spawn = move |path: &Path| {
         if local {
-            spawn_shell_or_error(path)
+            orca_terminal_view::in_workspace(&workspace, || spawn_shell_or_error(path))
         } else {
             TerminalSession::in_process_shell(path, orca_terminal_view::scrollback())
                 .unwrap_or_else(|_| {
@@ -97,6 +98,7 @@ impl Startup {
             if root.join("terminal-layout.json").exists() {
                 return None;
             }
+            let workspace = source.snapshot().workspaces.first().map(|w| w.id.clone());
             let cwd = match source.snapshot().workspaces.first() {
                 Some(ws) if ws.host_kind == crate::HostKind::Local => {
                     PathBuf::from(ws.path.as_deref()?)
@@ -107,7 +109,10 @@ impl Startup {
             if !cwd.is_dir() {
                 return None;
             }
-            let session = spawn_shell_or_error(&cwd);
+            let session = match &workspace {
+                Some(id) => orca_terminal_view::in_workspace(id, || spawn_shell_or_error(&cwd)),
+                None => spawn_shell_or_error(&cwd),
+            };
             Some((cwd, session))
         });
         Self {

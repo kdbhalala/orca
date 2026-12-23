@@ -315,14 +315,17 @@ impl TabGroupTreeView {
             .iter()
             .map(|s| (*s).to_owned())
             .collect();
-        let session = match TerminalSession::spawn_program_in_dir(
-            &agent.path,
-            &args,
-            &cwd,
-            120,
-            36,
-            orca_terminal_view::scrollback(),
-        ) {
+        let spawned = orca_terminal_view::in_workspace(&ws_id_for_session, || {
+            TerminalSession::spawn_program_in_dir(
+                &agent.path,
+                &args,
+                &cwd,
+                120,
+                36,
+                orca_terminal_view::scrollback(),
+            )
+        });
+        let session = match spawned {
             Ok(s) => s,
             Err(err) => {
                 let fallback = TerminalSession::headless(120, 36, orca_terminal_view::scrollback());
@@ -341,7 +344,9 @@ impl TabGroupTreeView {
         let split = cx.new(|cx| {
             let mut s =
                 SplitTerminalView::new(term.clone(), cx).with_session_factory(move |pane_id| {
-                    let s = spawn_shell_or_error(&split_cwd);
+                    let s = orca_terminal_view::in_workspace(&ws_id_for_session, || {
+                        spawn_shell_or_error(&split_cwd)
+                    });
                     if let Some(cb) = &on_session {
                         cb(&s, ws_id_for_session.clone(), tab_id, pane_id);
                     }

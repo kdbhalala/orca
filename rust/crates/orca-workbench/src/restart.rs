@@ -366,14 +366,16 @@ impl TabGroupTreeView {
             };
             let mut views = std::collections::HashMap::new();
             for (id, p) in &t.panes {
-                let session = TerminalSession::restore_shell(
-                    &p.cwd,
-                    120,
-                    36,
-                    orca_terminal_view::scrollback(),
-                    p.instance.as_deref().zip(p.session),
-                )
-                .unwrap_or_else(|_| spawn_shell_or_error(&default_shell_dir()));
+                let session = orca_terminal_view::in_workspace(&key, || {
+                    TerminalSession::restore_shell(
+                        &p.cwd,
+                        120,
+                        36,
+                        orca_terminal_view::scrollback(),
+                        p.instance.as_deref().zip(p.session),
+                    )
+                    .unwrap_or_else(|_| spawn_shell_or_error(&default_shell_dir()))
+                });
                 if let Some(cb) = &self.on_terminal_session {
                     cb(&session, key.clone(), t.id, *id);
                 }
@@ -387,7 +389,7 @@ impl TabGroupTreeView {
             let workspace = key.clone();
             let split = cx.new(|cx| {
                 let mut split = SplitTerminalView::new(first, cx).with_session_factory(move |id| {
-                    let s = spawn_shell_or_error(&cwd);
+                    let s = orca_terminal_view::in_workspace(&workspace, || spawn_shell_or_error(&cwd));
                     if let Some(cb) = &cb {
                         cb(&s, workspace.clone(), t.id, id);
                     }
