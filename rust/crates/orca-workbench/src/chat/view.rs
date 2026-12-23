@@ -250,6 +250,10 @@ impl ChatView {
                 Event::Lost => {
                     self.connection = Connection::Lost;
                     self.asks.replace(&Value::Null);
+                    // An answer that never arrived must be possible again.
+                    for draft in self.drafts.values_mut() {
+                        draft.sent = false;
+                    }
                     items = true;
                 }
                 Event::Sent => {
