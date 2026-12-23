@@ -276,10 +276,12 @@ pub fn subscribe(
                         tx.send(gap).await.ok()?;
                     }
                     Read::Records(batch) if batch.is_empty() => {
-                        if log.snapshot().ended {
+                        let now = log.snapshot();
+                        if !now.ended {
+                            changed.changed().await.ok()?;
+                        } else if from.max(now.first) >= now.next {
                             return Some(());
-                        }
-                        changed.changed().await.ok()?;
+                        } // Else the last records arrived after the read.
                     }
                     Read::Records(batch) => {
                         let events = records(&batch);

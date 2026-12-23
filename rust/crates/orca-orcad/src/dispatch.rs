@@ -146,38 +146,31 @@ impl Orcad {
         rx
     }
 
-    /// Chat subscriptions end only for their owner, so other methods never match them.
-    fn remove_subscription(&self, p: &Value, chat_owner: Option<&str>) -> bool {
-        let sub_id = p.get("subscriptionId").and_then(Value::as_str);
-        let req_id = p.get("requestId").and_then(Value::as_str);
+    /// A connection ends only its own subscriptions: request and client ids come from clients.
+    fn remove_subscription(&self, p: &Value, connection_id: &str) -> bool {
         let Ok(mut subs) = self.subscriptions.lock() else {
             return false;
         };
-        let allowed = |key: &str, entry: &ActiveSubscription| {
-            let chat = key.starts_with("claude-chat-");
-            chat_owner.map_or(!chat, |c| chat && entry.connection_id == c)
+        let owned = |e: &ActiveSubscription| e.connection_id == connection_id;
+        let key = if let Some(req) = p["requestId"].as_str() {
+            subs.iter()
+                .find(|(_, e)| owned(e) && e.request_id == req)
+                .map(|(k, _)| k.clone())
+        } else {
+            // Phones without a requestId name the terminal and the client separately.
+            p["subscriptionId"].as_str().and_then(|id| {
+                let client = p["client"]["id"].as_str();
+                [Some(id.to_owned()), client.map(|c| format!("{id}:{c}"))]
+                    .into_iter()
+                    .flatten()
+                    .find(|k| subs.get(k).is_some_and(owned))
+            })
         };
-        if let Some(req) = req_id {
-            let key = subs
-                .iter()
-                .find(|(k, entry)| entry.request_id == req && allowed(k, entry))
-                .map(|(k, _)| k.clone());
-            if let Some(k) = key
-                && let Some(entry) = subs.remove(&k)
-            {
-                let _ = entry.cancel.send(());
-                return true;
-            }
+        let Some(entry) = key.and_then(|k| subs.remove(&k)) else {
             return false;
-        }
-        if let Some(id) = sub_id
-            && subs.get(id).is_some_and(|entry| allowed(id, entry))
-            && let Some(entry) = subs.remove(id)
-        {
-            let _ = entry.cancel.send(());
-            return true;
-        }
-        false
+        };
+        let _ = entry.cancel.send(());
+        true
     }
 }
 
@@ -598,9 +591,6 @@ impl Orcad {
                 self.sessions.kill(id).await.map_err(failure)?;
                 Ok(json!({"handle": handle(id), "closed": true}))
             }
-            "terminal.unsubscribe" => {
-                Ok(json!({"unsubscribed": self.remove_subscription(p, None)}))
-            }
             "terminal.setDisplayMode" | "terminal.getDisplayMode" => {
                 let id = parse_handle(p)?;
                 if !self.sessions.list().await.contains(&id) {
@@ -693,12 +683,10 @@ impl Dispatch for Orcad {
             "pairing.registerDeviceKey" => {
                 crate::mobile::register_device_key(self.pairing.as_deref(), &params, &caller, &ctx)
             }
-            "runtime.clientEvents.unsubscribe" => {
-                Ok(json!({"unsubscribed": self.remove_subscription(&params, None)}))
-            }
-            "claudeChat.unsubscribe" => {
-                let owner = Some(ctx.connection_id.as_str());
-                Ok(json!({"unsubscribed": self.remove_subscription(&params, owner)}))
+            "terminal.unsubscribe"
+            | "runtime.clientEvents.unsubscribe"
+            | "claudeChat.unsubscribe" => {
+                Ok(json!({"unsubscribed": self.remove_subscription(&params, &ctx.connection_id)}))
             }
             m if m.starts_with("claudeChat.") => crate::chat::call(&self.chats, m, params).await,
             m if m.starts_with("terminal.") || m.starts_with("session.tabs.") => {

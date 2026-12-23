@@ -99,6 +99,8 @@ else:
         send(type="control_cancel_request",request_id="cancel")
         prompt("large",data="x"*8388608)
         assert read()=={"type":"control_response","response":{"subtype":"error","request_id":"large","error":"Request refused"}}
+        prompt("unshowable",data="x"*1100000)
+        assert read()=={"type":"control_response","response":{"subtype":"error","request_id":"unshowable","error":"Request refused"}}
         prompt("lost")
         r=read()
         assert r["request"]==dict(subtype="interrupt")

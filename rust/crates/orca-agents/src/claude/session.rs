@@ -1,6 +1,7 @@
 //! The daemon retains the command handle and drains the receiver into the replay log.
 use super::{
     Decoder, Error, Launch, MAX_LINE, Mode, Record,
+    log::MAX_RECORD,
     process::{Process, classify},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -569,6 +570,11 @@ impl Driver {
         };
         if let Some(response) = declined {
             return self.write(&json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":response}})).await;
+        }
+        // The log record carries the input and the raw frame: nobody may allow what it cannot hold.
+        if request["subtype"] == "can_use_tool" && v.to_string().len() > (MAX_RECORD - 1024) / 2 {
+            self.refuse(id).await?;
+            return self.emit(Event::Oversized).await;
         }
         if request["subtype"] != "can_use_tool"
             || valid_id(&request["tool_name"]).is_none()

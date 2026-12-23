@@ -39,3 +39,52 @@ fn create_request_refuses_values_that_cannot_spawn() {
         assert!(shell_request(&bad).is_err(), "{bad}");
     }
 }
+
+#[tokio::test]
+async fn only_the_owning_connection_ends_a_subscription() {
+    let orcad = Orcad::new("test".into(), "0", None, None).await;
+    let subscribe = async || {
+        let mut stream = orcad
+            .subscribe(
+                "runtime.clientEvents.subscribe",
+                json!({}),
+                Caller::LocalCli,
+                "owner",
+                "r1",
+            )
+            .await
+            .expect("subscribe");
+        let id = stream.recv().await.expect("ready")["subscriptionId"].clone();
+        (stream, id)
+    };
+    for method in [
+        "terminal.unsubscribe",
+        "runtime.clientEvents.unsubscribe",
+        "claudeChat.unsubscribe",
+    ] {
+        let (_stream, id) = subscribe().await;
+        for params in [json!({"requestId": "r1"}), json!({"subscriptionId": id})] {
+            let call = async |connection: &str| {
+                let ctx = CallContext {
+                    connection_id: connection.into(),
+                    ..Default::default()
+                };
+                orcad
+                    .call_with_context(method, params.clone(), Caller::LocalCli, ctx)
+                    .await
+                    .expect("unsubscribe")["unsubscribed"]
+                    .clone()
+            };
+            assert_eq!(call("other").await, false, "{method} {params}");
+        }
+        let ctx = CallContext {
+            connection_id: "owner".into(),
+            ..Default::default()
+        };
+        let reply = orcad
+            .call_with_context(method, json!({"requestId": "r1"}), Caller::LocalCli, ctx)
+            .await
+            .expect("unsubscribe");
+        assert_eq!(reply["unsubscribed"], true, "{method}");
+    }
+}

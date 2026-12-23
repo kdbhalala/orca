@@ -209,6 +209,8 @@ async fn exercise(case: &str, root: &Path) {
                 lost(&mut rx, cancel).await;
                 assert_eq!(s.answer(cancel, Answer::Allow).await, Err(Error::Expired));
                 assert!(matches!(event(&mut rx).await, Event::Oversized));
+                // Fits a line but not a log record.
+                assert!(matches!(event(&mut rx).await, Event::Oversized));
                 let unanswered = prompt(&mut rx).await;
                 s.interrupt().await.unwrap();
                 lost(&mut rx, unanswered).await;

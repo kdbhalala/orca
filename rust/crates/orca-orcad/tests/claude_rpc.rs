@@ -121,11 +121,6 @@ async fn replay_gap_shared_ask_and_slow_client() {
             .await
             .unwrap();
         assert_eq!(stolen["unsubscribed"], false);
-        let sibling = rpc
-            .call("terminal.unsubscribe", json!({"requestId":"s"}))
-            .await
-            .unwrap();
-        assert_eq!(sibling["unsubscribed"], false);
         let mut second = subscribe(root, &session, 1).await;
         let ready = frame(&mut second).await;
         assert_eq!(ready["openAsks"][0]["askKey"], ask["askKey"]);

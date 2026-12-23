@@ -65,7 +65,7 @@ One session adds 80 KiB of RSS to orcad. Its two helpers add 6.9 MiB RSS, 3.2 Mi
 
 `orca-agents/src/claude/events.rs` turns wire frames into `ChatEvent`: init, user, text and thinking deltas and finals, tool use and result, compaction, turn end (reason, usage, cost), rate limit, error, ask, answered, not answered, oversized, ended and frame. Subagent events carry their parent. A final block has `differs:true` when it disagrees with its deltas; the final text wins. The first event of each frame keeps the raw frame for T47.
 
-`claude/log.rs` numbers one stream per session. It holds at most 4 MiB and 4096 events. A record over 2 MiB becomes a `truncated` stub, which hides an ask's input. Open asks live outside the buffer, so a new reader always gets them. The daemon always drains the CLI into the log, so no client can block or end a session. A sequence number that is gone returns `gap`.
+`claude/log.rs` numbers one stream per session. It holds at most 4 MiB and 4096 events. A record over 2 MiB becomes a `truncated` stub. The driver refuses a permission request whose log record could pass 2 MiB (a frame over about 1 MiB), and reports it as oversized. So no ask is ever truncated. Open asks live outside the buffer, so a new reader always gets them. The daemon always drains the CLI into the log, so no client can block or end a session. A sequence number that is gone returns `gap`.
 
 ## RPC
 
@@ -75,7 +75,7 @@ All methods are private `claudeChat.*`: start, send, interrupt, answer, setModel
 
 The client cannot choose the executable, arguments or environment. `cwd` must be an existing absolute folder. `bypassPermissions` needs that explicit value. Error texts are fixed strings.
 
-Subscribe frames are `chat.ready`, `chat.events` (256 KiB batches), `chat.gap` and `end`. The local socket streams `claudeChat.*` on a dedicated connection. Over WebSocket, chat frames are never evicted. Only the owning connection can unsubscribe. On the local socket, close the connection instead.
+Subscribe frames are `chat.ready`, `chat.events` (256 KiB batches), `chat.gap` and `end`. The local socket streams `claudeChat.*` on a dedicated connection. Over WebSocket, chat frames are never evicted. `terminal.unsubscribe`, `runtime.clientEvents.unsubscribe` and `claudeChat.unsubscribe` end only subscriptions of the calling connection, as the TypeScript runtime does. On the local socket, close the stream connection instead.
 
 Limits: a request is at most 1 MiB, which limits images. The local socket takes 48 clients, and each stream holds one. During a long replay, WebSocket output can starve inbound frames. Runtime clients reach streaming only through E2EE.
 
