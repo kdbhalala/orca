@@ -102,7 +102,11 @@ impl Gate {
         Ok(())
     }
 
-    fn click_at(&self, position: Point<gpui::Pixels>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    pub(super) fn click_at(
+        &self,
+        position: Point<gpui::Pixels>,
+        cx: &mut AsyncApp,
+    ) -> anyhow::Result<()> {
         self.drag(position, position, cx)
     }
     fn drag(

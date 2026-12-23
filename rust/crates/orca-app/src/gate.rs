@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod chat_perf;
 mod diff;
 mod journeys;
 mod markdown;
@@ -191,6 +192,11 @@ impl Gate {
         self.frame(cx)?;
         mark("ready");
         match mode {
+            "chat-seed" | "chat-perf" => {
+                self.chat_perf(mode == "chat-seed", cx).await?;
+                cx.update(|cx| cx.quit());
+                return Ok(());
+            }
             "md-perf" | "md-shots" => {
                 self.markdown(mode == "md-shots", cx).await?;
                 cx.update(|cx| cx.quit());

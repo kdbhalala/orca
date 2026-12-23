@@ -57,7 +57,21 @@ def chat():
         turn += 1
         mid = "%s-%d" % (msg["uuid"], turn)
         words = msg["message"]["content"][0]["text"]
-        if "stream" in words:
+        if words.startswith("fill "):
+            # Items for the measurements: one assistant message each.
+            for n in range(int(words.split()[1])):
+                say("%s-%d" % (mid, n), "Message %d of a long chat, with `code` and a [link](http://a.test)." % n)
+        elif words == "flood":
+            # 500 small tokens a second, as fast models stream.
+            delta(mid, "Start. ", start=True)
+            full, begin = "Start. ", time.monotonic()
+            for n in range(3000):
+                chunk = "word%d " % n + ("\n\n" if n % 40 == 39 else "")
+                delta(mid, chunk)
+                full += chunk
+                time.sleep(max(0, begin + (n+1)/500 - time.monotonic()))
+            say(mid, full)
+        elif "stream" in words:
             first = "## Plan\n\nFirst part of the answer.\n\n"
             rest = "```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\n- one\n- two\n"
             delta(mid, first, start=True)

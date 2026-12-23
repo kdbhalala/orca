@@ -274,6 +274,8 @@ impl Driver {
         self.emit(Event::Running(self.running));
         if self.running {
             self.apply_mode(client, session).await?;
+        }
+        if self.running {
             let frames = client
                 .subscribe("claudeChat.subscribe", json!({"sessionId": session}))
                 .await
@@ -283,15 +285,45 @@ impl Driver {
         Ok(())
     }
 
-    async fn apply_mode(&self, client: &Client, session: &str) -> Result<(), Refusal> {
-        let params = json!({"sessionId": session, "mode": self.mode});
-        match client
-            .request("claudeChat.setPermissionMode", params, CALL)
-            .await
-        {
-            Ok(_) => Ok(()),
+    /// Every choice is answered with the mode that holds, so an older answer
+    /// never stays on screen over a newer one.
+    async fn set_mode(&mut self, client: &Client, mode: String) -> Result<(), Refusal> {
+        let mut result = Ok(());
+        if self.running {
+            let params = json!({"sessionId": self.session, "mode": mode});
+            result = client
+                .request("claudeChat.setPermissionMode", params, CALL)
+                .await
+                .map(drop);
+        }
+        // An unanswered choice may have arrived: keep it, and apply it again on reconnect.
+        if !matches!(&result, Err(e) if e.code != "transport") {
+            self.mode = mode;
+        }
+        self.emit(Event::Mode(self.mode.clone()));
+        match result {
+            Ok(()) => Ok(()),
             Err(e) => self.refused(e),
         }
+    }
+
+    /// Holds a CLI found running to the shown mode, or ends it.
+    async fn apply_mode(&mut self, client: &Client, session: &str) -> Result<(), Refusal> {
+        let params = json!({"sessionId": session, "mode": self.mode});
+        let Err(e) = client
+            .request("claudeChat.setPermissionMode", params, CALL)
+            .await
+        else {
+            return Ok(());
+        };
+        if e.code != "transport" {
+            // It may have more access than the person sees. The next message resumes.
+            let params = json!({"sessionId": session});
+            client.request("claudeChat.close", params, CALL).await?;
+            self.running = false;
+            self.emit(Event::Running(false));
+        }
+        self.refused(e)
     }
 
     async fn command(
@@ -330,20 +362,7 @@ impl Driver {
                 "claudeChat.setModel",
                 json!({"sessionId": session, "model": model}),
             ),
-            Command::SetMode(mode) => {
-                if self.running {
-                    let params = json!({"sessionId": session, "mode": mode});
-                    if let Err(e) = client
-                        .request("claudeChat.setPermissionMode", params, CALL)
-                        .await
-                    {
-                        self.emit(Event::Mode(self.mode.clone()));
-                        return self.refused(e);
-                    }
-                }
-                self.mode = mode;
-                return Ok(());
-            }
+            Command::SetMode(mode) => return self.set_mode(client, mode).await,
             Command::Open(_) => return Ok(()),
         };
         // Without a CLI these have nothing to act on; the next start carries the choices.
