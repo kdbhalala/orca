@@ -74,6 +74,11 @@ async fn big(gate: &Gate, wt: &Path, cx: &mut AsyncApp) -> anyhow::Result<()> {
         "conflict_open {:.1}",
         started.elapsed().as_secs_f64() * 1000.0
     );
+    // Every key re-reads all 100 blocks.
+    gate.click_center(cx)?;
+    let (mut keys, _) = gate.type_keys(false, cx).await?;
+    keys.sort_by(f64::total_cmp);
+    println!("conflict_typing p99 {:.2} median {:.2}", keys[98], keys[49]);
     Ok(())
 }
 pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
@@ -89,8 +94,11 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     }
     let git = |args: &[&str]| git_output(&wt, args);
     let file = wt.join("rules.txt");
-    let gap = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
-    let contents = |label: &str| format!("first {label}\n{gap}last {label}\n");
+    // Both conflicts sit far apart and below the first screen, so scrolling is observable.
+    let gap = (1..=100)
+        .map(|n| format!("shared {n}\n"))
+        .collect::<String>();
+    let contents = |label: &str| format!("{gap}first {label}\n{gap}last {label}\n");
     let png = wt.join("cover.png");
     for label in ["base", "incoming", "current"] {
         if label == "incoming" {
@@ -101,9 +109,11 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
         }
         fs::write(&file, contents(label))?;
         if label == "current" {
-            fs::remove_file(wt.join("notes.txt"))?
+            fs::remove_file(wt.join("notes.txt"))?;
+            fs::remove_file(wt.join("kept.txt"))?
         } else {
-            fs::write(wt.join("notes.txt"), contents(label))?
+            fs::write(wt.join("notes.txt"), contents(label))?;
+            fs::write(wt.join("kept.txt"), contents(label))?
         }
         if label == "base" {
             image::RgbImage::from_pixel(4000, 3000, image::Rgb([41, 96, 145])).save(&png)?;
@@ -115,6 +125,13 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     image::RgbImage::from_pixel(4000, 3000, image::Rgb([79, 148, 120])).save(&png)?;
     image::RgbImage::from_pixel(640, 480, image::Rgb([169, 102, 84])).save(wt.join("added.png"))?;
     gate.click("rsb-tab-Git", cx).await?;
+    gate.wait_for(
+        "changed image row",
+        |_| gate_bounds::get("sc-open-u-cover.png").is_some(),
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
     gate.click("all-diff", cx).await?;
     gate.pause(Duration::from_millis(250), cx).await;
     shots(gate, "skipped", cx).await?;
@@ -141,14 +158,26 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     .await?;
     shots(gate, "conflicts", cx).await?;
     let e = editor(cx).ok_or_else(|| anyhow::anyhow!("no editor"))?;
+    let top = |cx: &mut AsyncApp| e.read_with(cx, |e, _| e.viewport().1);
+    anyhow::ensure!(top(cx) > 50, "opening did not reveal the first conflict");
     gate.click("tab-body-1", cx).await?;
+    gate.press_spec("cmd-down", cx)?;
+    gate.frame(cx)?;
+    gate.type_text("tail", cx).await?;
+    gate.frame(cx)?;
+    anyhow::ensure!(
+        top(cx) > 150,
+        "typing scrolled away from the caret: {}",
+        top(cx)
+    );
+    shots(gate, "typed-far", cx).await?;
     e.update(cx, |e, cx| e.choose(Choice::Current, cx));
     e.update(cx, |e, cx| e.choose(Choice::Both, cx));
     gate.press_spec("cmd-z", cx)?;
     anyhow::ensure!(e.read_with(cx, |e, _| e.text().is_some_and(|t| t.contains("<<<<<<<"))));
     gate.press_spec("cmd-shift-z", cx)?;
     gate.press_spec("cmd-s", cx)?;
-    let expected = format!("first current\n{gap}last current\nlast incoming\n");
+    let expected = format!("{gap}first current\n{gap}last current\nlast incoming\ntail");
     gate.wait_for(
         "saved bytes",
         |_| fs::read(&file).is_ok_and(|b| b == expected.as_bytes()),
@@ -179,6 +208,19 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     shots(gate, "abort-confirm", cx).await?;
     gate.press_spec("escape", cx)?;
     anyhow::ensure!(git(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok());
+    gate.click("resolve-kept.txt", cx).await?;
+    gate.wait_for(
+        "kept file",
+        |_| {
+            wt.join("kept.txt").exists()
+                && git(&["ls-files", "-u", "--", "kept.txt"]).is_ok_and(|s| s.is_empty())
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    // "Keep file" stages a file with no markers, so no dialog stands in the way of the next click.
+    gate.pause(Duration::from_millis(250), cx).await;
     gate.click("delete-notes.txt", cx).await?;
     gate.wait_for(
         "kept deletion",

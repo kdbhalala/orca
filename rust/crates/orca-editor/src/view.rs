@@ -190,6 +190,9 @@ impl Editor {
                         this.parsed = None;
                         this.marked = None;
                         this.changed(cx);
+                        if before.is_none() {
+                            this.reveal_block()
+                        }
                         // Editable SVG shows the picture of what was just read.
                         if picture::supported(&this.ext) {
                             this.load_picture(cx)

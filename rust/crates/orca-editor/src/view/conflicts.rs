@@ -1,5 +1,6 @@
 use super::*;
-pub use orca_git::source_control::conflict::{Choice, blocks};
+pub use orca_git::source_control::conflict::Choice;
+use orca_git::source_control::conflict::{Part, blocks, scan};
 use std::rc::Rc;
 
 /// Opens another conflicted file of the same review.
@@ -16,6 +17,10 @@ pub(super) struct Review {
     width: Option<usize>,
     index: usize,
     count: usize,
+    /// Blocks with markers but no unambiguous split.
+    manual: usize,
+    /// Document byte of each highlighted line, in order.
+    lines: Vec<(usize, Part)>,
     list: ConflictFiles,
 }
 
@@ -30,10 +35,13 @@ impl Editor {
             width,
             index: 0,
             count: 0,
+            manual: 0,
+            lines: Vec::new(),
             list,
         });
         self.rendered = false;
         self.refresh_blocks();
+        self.reveal_block();
         cx.notify()
     }
     /// Drops resolved paths from the review; no paths means the whole operation ended.
@@ -66,13 +74,41 @@ impl Editor {
             return;
         };
         let text = buffer.text().to_string();
-        let parsed = blocks(text.as_bytes(), review.width);
+        let (parsed, manual) = scan(text.as_bytes(), review.width);
         review.count = parsed.len();
+        review.manual = manual;
         review.index = review.index.min(review.count.saturating_sub(1));
-        if let Some(block) = parsed.get(review.index) {
+        review.lines.clear();
+        for block in &parsed {
+            let mut at = block.range.start;
+            for line in text[block.range.clone()].split_inclusive('\n') {
+                review.lines.push((at, block.part(at)));
+                at += line.len();
+            }
+        }
+    }
+    /// Scrolls to the current block. Typing must not, or each key would jump back to it.
+    pub(super) fn reveal_block(&mut self) {
+        let (Some(review), Some(buffer)) = (&self.review, &self.buffer) else {
+            return;
+        };
+        let text = buffer.text().to_string();
+        if let Some(block) = blocks(text.as_bytes(), review.width).get(review.index) {
             let pos = buffer.text().byte_to_char(block.range.start);
             self.reveal = Some((pos, true));
         }
+    }
+    /// The highlight of the line starting at document byte `at`.
+    pub(super) fn conflict_color(&self, at: usize, theme: &OrcaTheme) -> Option<Hsla> {
+        let lines = &self.review.as_ref()?.lines;
+        let i = lines.binary_search_by_key(&at, |(start, _)| *start).ok()?;
+        // Same tints as `.orca-conflict-*-line` in the desktop app.
+        Some(match lines[i].1 {
+            Part::Marker => theme.destructive().opacity(0.12),
+            Part::Current => theme.git_modified().opacity(0.12),
+            Part::Base => theme.muted_foreground().opacity(0.07),
+            Part::Incoming => theme.git_renamed().opacity(0.11),
+        })
     }
     fn navigate_conflict(&mut self, next: bool, cx: &mut Context<Self>) {
         let Some(review) = &mut self.review else {
@@ -82,7 +118,7 @@ impl Editor {
             return;
         }
         review.index = (review.index + if next { 1 } else { review.count - 1 }) % review.count;
-        self.refresh_blocks();
+        self.reveal_block();
         cx.notify()
     }
     pub fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
@@ -101,7 +137,8 @@ impl Editor {
         };
         buffer.select_one(start..start);
         buffer.apply(&[(start..end, replacement)], false);
-        self.edited(cx)
+        self.edited(cx);
+        self.reveal_block()
     }
     pub(super) fn conflict_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let review = self.review.as_ref()?;
@@ -141,6 +178,12 @@ impl Editor {
                 )
             }
         }
+        if review.manual > 0 {
+            bar = bar.child(match review.manual {
+                1 => "1 block has ambiguous markers. Edit it by hand.".to_owned(),
+                n => format!("{n} blocks have ambiguous markers. Edit them by hand."),
+            });
+        }
         let mut files = div()
             .flex()
             .flex_wrap()
@@ -166,6 +209,13 @@ impl Editor {
                     .on_click(move |_, w, cx| open(target.clone(), w, cx)),
             );
         }
-        Some(div().flex().flex_col().gap(px(4.)).child(bar).child(files))
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(bar)
+                .when(!list.files.is_empty(), |d| d.child(files)),
+        )
     }
 }

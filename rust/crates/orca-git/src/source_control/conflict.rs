@@ -13,9 +13,33 @@ pub struct Block<'a> {
     pub range: Range<usize>,
     current: &'a [u8],
     incoming: &'a [u8],
+    /// Byte offsets of the lines after the current side and at the separator and end markers.
+    marks: [usize; 3],
+}
+
+/// What a line inside a block is, for highlighting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Marker,
+    Current,
+    Base,
+    Incoming,
 }
 
 impl Block<'_> {
+    /// The part of the line that starts at byte `at`, which must lie in `range`.
+    pub fn part(&self, at: usize) -> Part {
+        let [base, divider, end] = self.marks;
+        if at == self.range.start || at == base || at == divider || at == end {
+            Part::Marker
+        } else if at < base {
+            Part::Current
+        } else if at < divider {
+            Part::Base
+        } else {
+            Part::Incoming
+        }
+    }
     pub fn replacement(&self, choice: Choice) -> Vec<u8> {
         match choice {
             Choice::Current => self.current.to_vec(),
@@ -43,16 +67,28 @@ fn marker(line: &[u8], width: usize) -> Option<u8> {
 
 /// Supply the conflict-marker-size attribute from Git, or None for the default.
 pub fn blocks(bytes: &[u8], git_width: Option<usize>) -> Vec<Block<'_>> {
+    scan(bytes, git_width).0
+}
+
+/// The blocks that can be chosen from, and how many start-to-end spans are too ambiguous for that.
+pub fn scan(bytes: &[u8], git_width: Option<usize>) -> (Vec<Block<'_>>, usize) {
     let width = git_width.filter(|&n| n > 0).unwrap_or(7);
     let mut result = Vec::new();
     let mut offset = 0;
     let mut open = None;
     let mut base = None;
     let mut divider = None;
+    let (mut started, mut spans) = (false, 0);
     for line in bytes.split_inclusive(|&b| b == b'\n') {
         let start = offset;
         offset += line.len();
-        match marker(line, width) {
+        let found = marker(line, width);
+        started |= found == Some(b'<');
+        if started && found == Some(b'>') {
+            started = false;
+            spans += 1;
+        }
+        match found {
             None => continue,
             Some(b'<') => {
                 open = Some((start, offset));
@@ -67,13 +103,15 @@ pub fn blocks(bytes: &[u8], git_width: Option<usize>) -> Vec<Block<'_>> {
                         range: begin..offset,
                         current: &bytes[left..base.unwrap_or(middle)],
                         incoming: &bytes[right..start],
+                        marks: [base.unwrap_or(middle), middle, start],
                     });
                 }
             }
             _ => open = None,
         }
     }
-    result
+    let ambiguous = spans - result.len();
+    (result, ambiguous)
 }
 
 #[cfg(test)]
@@ -93,6 +131,13 @@ mod tests {
             out.splice(block.range.clone(), block.replacement(choice));
             assert_eq!(out, expected);
         }
+    }
+
+    #[test]
+    fn a_second_separator_offers_no_choice_but_is_still_counted() {
+        let (blocks, ambiguous) = scan(b"<<<<<<< a\nTitle\n=======\n=======\nb\n>>>>>>> b\n", None);
+        assert!(blocks.is_empty());
+        assert_eq!(ambiguous, 1);
     }
 
     #[test]

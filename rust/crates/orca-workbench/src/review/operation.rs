@@ -206,4 +206,53 @@ mod tests {
             assert_eq!(std::fs::read(&file).unwrap(), b"main\n");
         }
     }
+
+    #[test]
+    fn continuing_a_rebase_stops_on_the_next_conflict_and_then_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let file = dir.path().join("f");
+        assert!(git(&["init", "-q", "-b", "main"]));
+        for (key, value) in [
+            ("user.name", "Fixture"),
+            ("user.email", "test@example.invalid"),
+            ("commit.gpgsign", "false"),
+        ] {
+            assert!(git(&["config", key, value]));
+        }
+        let commit = |line: &str| {
+            std::fs::write(&file, line).unwrap();
+            assert!(git(&["add", "f"]) && git(&["commit", "-qm", line]));
+        };
+        commit("base\n");
+        assert!(git(&["checkout", "-qb", "other"]));
+        commit("other\n");
+        assert!(git(&["checkout", "-q", "main"]));
+        commit("first\n");
+        commit("second\n");
+        let target = Target {
+            root: dir.path().to_str().unwrap().to_owned(),
+            ..Default::default()
+        };
+        assert!(!git(&["rebase", "other"]));
+        let resolve = |line: &str| {
+            std::fs::write(&file, line).unwrap();
+            assert!(git(&["add", "f"]));
+            target.operate(Operation::Rebase, false, &target.head().unwrap())
+        };
+        let stopped = resolve("one\n").unwrap_err();
+        assert!(stopped.contains("CONFLICT"), "{stopped}");
+        assert_eq!(target.paused().unwrap(), Some(Operation::Rebase));
+        resolve("two\n").unwrap();
+        assert_eq!(target.paused().unwrap(), None);
+        assert_eq!(std::fs::read(&file).unwrap(), b"two\n");
+    }
 }

@@ -289,10 +289,13 @@ impl WorkbenchShell {
             ConfirmDialog::Stage(_, marked, _) => {
                 let title = "Stage unresolved conflicts?".to_owned();
                 let body = div()
-                    .child(format!(
-                        "{} files still contain conflict markers. Staging marks them as resolved.",
-                        marked.len()
-                    ))
+                    .child(match marked.len() {
+                        1 => "1 file still contains conflict markers. Staging marks it as resolved."
+                            .to_owned(),
+                        n => format!(
+                            "{n} files still contain conflict markers. Staging marks them as resolved."
+                        ),
+                    })
                     .into_any_element();
                 let el = div()
                     .id("confirm-accept")

@@ -95,6 +95,8 @@ impl RightSidebarView {
         let mut list = div().flex().flex_col().gap(px(4.)).child(
             div()
                 .px(px(8.))
+                .text_size(px(theme.fonts().xs2.px))
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.git_modified())
                 .child(format!("Conflicts ({})", conflicts.len())),
         );

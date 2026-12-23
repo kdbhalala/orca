@@ -634,7 +634,10 @@ impl Render for Review {
                         .flex()
                         .gap(px(10.))
                         .px(px(8.))
-                        .child(format!("Skipped {} conflicted files", conflicts.len()))
+                        .child(match conflicts.len() {
+                            1 => "Skipped 1 conflicted file".to_owned(),
+                            n => format!("Skipped {n} conflicted files"),
+                        })
                         .child(
                             div()
                                 .id("review-conflicts")

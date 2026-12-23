@@ -19,6 +19,12 @@ pub(super) fn supported(path: &str) -> bool {
         .is_some_and(|s| picture::supported(&s.to_ascii_lowercase()))
 }
 impl Target {
+    /// Whether a side has no copy of the file, as opposed to one that cannot be read.
+    /// `query` lists the path when it is absent if `lists_absent`, else when it is present.
+    fn absent(&self, query: &[&str], lists_absent: bool, path: &str) -> bool {
+        self.git(&[query, &["-z", "--", path]].concat())
+            .is_ok_and(|out| out.is_empty() != lists_absent)
+    }
     fn blob(&self, spec: String) -> Option<Vec<u8>> {
         let rt = crate::catalog::runtime().ok()?;
         if self.host.is_some() {
@@ -33,8 +39,14 @@ impl Target {
         (out.success() && !out.truncated).then_some(out.stdout)
     }
 }
-fn decode(bytes: Option<Vec<u8>>) -> Pane {
-    let bytes = bytes.ok_or("No preview")?;
+fn decode(bytes: Option<Vec<u8>>, absent: impl FnOnce() -> bool) -> Pane {
+    let Some(bytes) = bytes else {
+        return Err(if absent() {
+            "Not in this version"
+        } else {
+            "Image preview unavailable"
+        });
+    };
     if bytes.starts_with(b"version https://git-lfs.github.com/spec/v1") {
         return Err("Git LFS pointer");
     }
@@ -103,12 +115,24 @@ impl Review {
         };
         let target = self.target.clone();
         let job = cx.background_spawn(async move {
-            let old = decode(target.blob(format!("{}:{path}", if staged { "HEAD" } else { "" })));
-            let new = decode(if staged {
-                target.blob(format!(":{path}"))
-            } else {
-                target.snapshot(&path).ok()
+            let spec = format!("{}:{path}", if staged { "HEAD" } else { "" });
+            let old = decode(target.blob(spec), || {
+                if staged {
+                    let added = ["diff", "--cached", "--diff-filter=A", "--name-only"];
+                    target.absent(&added, true, &path)
+                } else {
+                    target.absent(&["ls-files"], false, &path)
+                }
             });
+            let new = if staged {
+                decode(target.blob(format!(":{path}")), || {
+                    target.absent(&["ls-files"], false, &path)
+                })
+            } else {
+                decode(target.snapshot(&path).ok(), || {
+                    target.absent(&["ls-files", "--deleted"], true, &path)
+                })
+            };
             [old, new]
         });
         self.images.task = Some(cx.spawn(async move |weak, cx| {

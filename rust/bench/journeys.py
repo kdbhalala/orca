@@ -404,7 +404,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 if line.startswith("mark ready "):
                     at = float(line.split()[2])
                     startup_ms = (at - launched_wall) * 1000.0
-                elif line.startswith(("image ", "conflict_open ")):
+                elif line.startswith(("image ", "conflict_open ", "conflict_typing ")):
                     print(line, flush=True)
                 elif line == f"journey_ok {journey}":
                     ok = True

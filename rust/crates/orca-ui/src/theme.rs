@@ -576,6 +576,14 @@ impl OrcaTheme {
     }
 
     #[must_use]
+    pub fn git_renamed(&self) -> Hsla {
+        orca_rgba_to_hsla(self.resolved(
+            self.tokens.colors.git_decoration_renamed,
+            self.rgba_foreground(),
+        ))
+    }
+
+    #[must_use]
     pub fn git_deleted(&self) -> Hsla {
         orca_rgba_to_hsla(self.resolved(
             self.tokens.colors.git_decoration_deleted,

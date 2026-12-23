@@ -2,7 +2,7 @@ use super::*;
 use crate::{WorkbenchShell, catalog, right_sidebar::ScAction};
 use orca_git::{
     GitCommand, GitRunner,
-    source_control::{SourceControl, conflict::blocks},
+    source_control::{SourceControl, conflict::scan},
 };
 use orca_ssh::exec_wrap::quote_posix_shell as quote;
 use std::path::Path;
@@ -67,13 +67,14 @@ impl Target {
                 continue;
             }
             let bytes = self.snapshot(path)?;
-            if !bytes.contains(&0)
-                && !blocks(
-                    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
-                    self.width(path)?,
-                )
-                .is_empty()
-            {
+            if bytes.contains(&0) {
+                continue;
+            }
+            let (blocks, ambiguous) = scan(
+                bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
+                self.width(path)?,
+            );
+            if !blocks.is_empty() || ambiguous > 0 {
                 marked.push((path.clone(), bytes))
             }
         }
@@ -349,6 +350,9 @@ mod tests {
         );
         std::fs::write(&file, [markers.as_slice(), b"edited"].concat()).unwrap();
         assert!(!target.stage(&consent).unwrap().is_empty());
+        // No choice can be offered for two separators, but staging still asks.
+        std::fs::write(&file, b"<<<<<<< a\n=======\n=======\nb\n>>>>>>> b\n").unwrap();
+        assert!(!target.stage(&[]).unwrap().is_empty());
         assert_eq!(
             git(&["status", "--porcelain"]).stdout,
             b"UU \"a b\"\n?? normal\n"
