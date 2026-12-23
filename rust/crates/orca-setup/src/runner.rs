@@ -149,9 +149,14 @@ pub fn runner_file(script: &str) -> (&'static str, String) {
 #[must_use]
 pub fn launch_line(runner: &str, windows: bool) -> Option<String> {
     if windows {
-        // PowerShell reads curly double quotes as quotes; `orca-pty` guards the rest of the path.
-        (!runner.contains(['"', '\u{201c}', '\u{201d}', '\u{201e}', '\r', '\n']))
-            .then(|| setup_runner_command(runner, PaneShell::Windows))
+        // Only a batch file on a drive: other paths get POSIX quoting, which cmd does not read.
+        // PowerShell reads curly double quotes as quotes; `orca-pty` guards the rest.
+        let b = runner.as_bytes();
+        let drive = b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+        (drive
+            && runner.ends_with(".cmd")
+            && !runner.contains(['"', '\u{201c}', '\u{201d}', '\u{201e}', '\r', '\n']))
+        .then(|| setup_runner_command(runner, PaneShell::Windows))
     } else {
         let quoted = runner.replace('\'', "'\\''");
         Some(format!(
@@ -170,7 +175,14 @@ mod tests {
             let line = launch_line(path, true).expect("quotable");
             assert!(line.starts_with("powershell.exe -NoProfile") && !line.contains("calc"));
         }
-        assert_eq!(launch_line("C:\\a\u{201d};calc\\s.cmd", true), None);
+        for path in [
+            "C:\\a\u{201d};calc\\s.cmd",
+            r"\\wsl.localhost\U\a&calc\s.cmd",
+            "/a&calc/s.cmd",
+            r"C:\a&calc\s.sh",
+        ] {
+            assert_eq!(launch_line(path, true), None, "{path}");
+        }
     }
 
     #[test]
