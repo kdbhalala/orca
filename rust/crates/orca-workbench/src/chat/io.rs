@@ -139,7 +139,6 @@ impl Driver {
     }
 
     async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
-        let mut queued = None;
         let mut lost = false;
         loop {
             let Some(client) = connect().await else {
@@ -150,7 +149,7 @@ impl Driver {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             };
-            match self.serve(&client, &mut commands, &mut queued).await {
+            match self.serve(&client, &mut commands).await {
                 End::Closed => return,
                 End::Switch => {}
                 End::Lost => {
@@ -167,7 +166,6 @@ impl Driver {
         &mut self,
         client: &Client,
         commands: &mut mpsc::UnboundedReceiver<Command>,
-        queued: &mut Option<Command>,
     ) -> End {
         let mut streams = JoinSet::new();
         self.following = false;
@@ -176,21 +174,18 @@ impl Driver {
         }
         self.emit(Event::Connected);
         loop {
-            let command = match queued.take() {
-                Some(command) => command,
-                None => tokio::select! {
-                    command = commands.recv() => match command {
-                        Some(command) => command,
-                        None => return End::Closed,
-                    },
-                    // A subscription that stops without its end frame means orcad is gone.
-                    Some(done) = streams.join_next() => {
-                        if done.is_ok_and(|ended| ended) {
-                            continue;
-                        }
-                        return End::Lost;
-                    }
+            let command = tokio::select! {
+                command = commands.recv() => match command {
+                    Some(command) => command,
+                    None => return End::Closed,
                 },
+                // A subscription that stops without its end frame means orcad is gone.
+                Some(done) = streams.join_next() => {
+                    if done.is_ok_and(|ended| ended) {
+                        continue;
+                    }
+                    return End::Lost;
+                }
             };
             if let Command::Open(session) = command {
                 self.session = Some(session.clone());
