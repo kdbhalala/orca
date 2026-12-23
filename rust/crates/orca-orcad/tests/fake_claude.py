@@ -64,6 +64,9 @@ if scenario=="resume":
     assert read()["priority"]=="next"
 else:
     assert "--session-id="+msg["session_id"] in sys.argv
+    if scenario=="permissions":
+        send(type="control_request",request_id="form",request=dict(subtype="elicitation"))
+        assert read()["response"]["response"]=={"action":"decline"}
     prompt("first",command="original")
     if scenario=="crash":
         prompt("unanswered")
@@ -87,6 +90,7 @@ else:
         prompt("cancel")
         send(type="control_cancel_request",request_id="cancel")
         prompt("large",data="x"*8388608)
+        assert read()=={"type":"control_response","response":{"subtype":"error","request_id":"large","error":"Request refused"}}
         prompt("lost")
         r=read()
         assert r["request"]==dict(subtype="interrupt")

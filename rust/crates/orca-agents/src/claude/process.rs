@@ -57,6 +57,46 @@ impl Mode {
     }
 }
 
+/// Parent-session stamps and Orca's own credentials (`parent-agent-session-env.ts`), plus
+/// inherited launch selectors. Keys set below are re-added.
+const STRIPPED_ENV: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_HOST_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_DESKTOP_APP_VERSION",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+    "CODEX_THREAD_ID",
+    "CODEX_SESSION_ID",
+    "CODEX_TOOL_CALL_ID",
+    "CODEX_VERSION",
+    "CODEX_CI",
+    "CODEX_PERMISSION_PROFILE",
+    "CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS",
+    "CODEX_PLUGIN_METRICS_OUTPUT",
+    "CODEX_WINDOWS_REGISTERED_CORE",
+    "ORCA_AZURE_DEVOPS_TOKEN",
+    "ORCA_AZURE_DEVOPS_PAT",
+    "ORCA_AZURE_DEVOPS_ACCESS_TOKEN",
+    "ORCA_GITEA_TOKEN",
+    "ORCA_BITBUCKET_ACCESS_TOKEN",
+    "ORCA_BITBUCKET_API_TOKEN",
+    "CLAUDE_CONFIG_DIR",
+    "ORCA_CLAUDE_PROFILE_POINTER",
+    "ORCA_CLAUDE_INJECTED_CONFIG_DIR",
+    "ORCA_CLAUDE_USER_CONFIG_DIR",
+    "ORCA_CHAT_SCRATCH_DIR",
+    "ORCA_CHAT_VISUALS_DIR",
+    "NODE_OPTIONS",
+    "DEBUG",
+];
+
 /// Trusted daemon configuration. Never derive invocation options from provider records.
 pub struct Launch {
     pub cwd: PathBuf,
@@ -139,35 +179,12 @@ impl Launch {
         if self.chrome && std::env::var_os("CLAUDE_CODE_ENABLE_CFC").is_none() {
             cmd.arg("--chrome");
         }
-        for key in [
-            "ANTHROPIC_API_KEY",
-            "ANTHROPIC_AUTH_TOKEN",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "AWS_BEARER_TOKEN_BEDROCK",
-            "CLAUDE_CONFIG_DIR",
-            "ORCA_CLAUDE_PROFILE_POINTER",
-            "ORCA_CLAUDE_INJECTED_CONFIG_DIR",
-            "ORCA_CLAUDE_USER_CONFIG_DIR",
-            "ORCA_CHAT_SCRATCH_DIR",
-            "ORCA_CHAT_VISUALS_DIR",
-            "NODE_OPTIONS",
-            "DEBUG",
-            "CLAUDECODE",
-        ] {
+        // Ambient Anthropic auth stays, as today. Accounts that replace it are a later slice.
+        for key in STRIPPED_ENV {
             cmd.env_remove(key);
-        }
-        if let Some(headers) = std::env::var_os("ANTHROPIC_CUSTOM_HEADERS") {
-            let headers = headers.to_string_lossy().to_ascii_lowercase();
-            if ["authorization", "api-key", "bearer"]
-                .iter()
-                .any(|s| headers.contains(s))
-            {
-                cmd.env_remove("ANTHROPIC_CUSTOM_HEADERS");
-            }
         }
         for (key, value) in [
             ("CLAUDE_CODE_ENABLE_BG_SHELL_PRESSURE_REAP", "1"),
-            ("CLAUDE_AGENT_SDK_VERSION", "0.3.346"),
             ("CLAUDE_CODE_SDK_READS_SESSION_STATE", "1"),
         ] {
             if std::env::var_os(key).is_none() {
@@ -180,6 +197,7 @@ impl Launch {
             cmd.env("BUN_ENABLE_CRASH_REPORTING", "0");
         }
         cmd.env("CLAUDE_CODE_ENTRYPOINT", "orca")
+            .env("CLAUDE_AGENT_SDK_VERSION", "0.3.346")
             .env("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1")
             .env("PATH", path)
             .current_dir(&self.cwd)
@@ -314,8 +332,8 @@ impl Process {
                     break;
                 }
                 tail.extend_from_slice(&buf[..n]);
-                if tail.len() > 16384 {
-                    tail.drain(..tail.len() - 16384);
+                if tail.len() > 8192 {
+                    tail.drain(..tail.len() - 8192);
                 }
             }
             classify(&String::from_utf8_lossy(&tail))

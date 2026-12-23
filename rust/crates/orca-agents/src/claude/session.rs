@@ -5,9 +5,9 @@ use super::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{Notify, mpsc, oneshot},
     time::{Instant, timeout},
 };
 use uuid::Uuid;
@@ -46,6 +46,7 @@ enum Action {
 #[derive(Clone)]
 pub struct Session {
     tx: mpsc::Sender<(Action, Reply)>,
+    closing: Arc<Notify>,
     pub id: Uuid,
 }
 
@@ -60,6 +61,8 @@ impl Session {
         let (tx, rx) = mpsc::channel(8);
         let (events, stream) = mpsc::channel(CAPACITY);
         let (ready, wait) = oneshot::channel();
+        let closing = Arc::new(Notify::new());
+        let stopping = closing.clone();
         let end = events
             .clone()
             .reserve_owned()
@@ -75,6 +78,8 @@ impl Session {
                 ready: Some(ready),
                 init: Uuid::new_v4().to_string(),
                 close: None,
+                stopping,
+                discard: false,
                 active: false,
                 compacting: false,
                 next: false,
@@ -100,7 +105,7 @@ impl Session {
             end.send(Event::Ended(result));
         });
         wait.await.map_err(|_| Error::Startup)??;
-        Ok((Self { tx, id }, stream))
+        Ok((Self { tx, closing, id }, stream))
     }
 
     pub fn is_closed(&self) -> bool {
@@ -170,6 +175,8 @@ impl Session {
         self.call(Action::Answer(key, answer)).await
     }
     pub async fn close(&self) -> Result<(), Error> {
+        // A full event stream must not delay the close.
+        self.closing.notify_one();
         self.call(Action::Close).await
     }
 }
@@ -241,6 +248,8 @@ struct Driver {
     ready: Option<Reply>,
     init: String,
     close: Option<Reply>,
+    stopping: Arc<Notify>,
+    discard: bool,
     active: bool,
     compacting: bool,
     next: bool,
@@ -261,15 +270,23 @@ impl Driver {
             p.expire()
         }
     }
-    async fn emit(&self, event: Event) -> Result<(), Error> {
+    async fn emit(&mut self, event: Event) -> Result<(), Error> {
+        if self.discard {
+            return Ok(());
+        }
         if self.ready.is_some() {
             // No consumer can drain the stream until the initialization handshake finishes.
             return self.events.try_send(event).map_err(|_| Error::Startup);
         }
-        timeout(WAIT, self.events.send(event))
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Closed)
+        tokio::select! {
+            sent = timeout(WAIT, self.events.send(event)) => sent
+                .map_err(|_| Error::Timeout)?
+                .map_err(|_| Error::Closed),
+            _ = self.stopping.notified() => {
+                self.discard = true;
+                Ok(())
+            }
+        }
     }
     async fn write(&mut self, value: &Value) -> Result<(), Error> {
         timeout(WAIT, super::send(&mut self.process.input, value))
@@ -322,10 +339,7 @@ impl Driver {
                     }
                     for record in records {
                         match record {
-                            Record::Oversized { .. } => {
-                                self.expire_all();
-                                self.emit(Event::Oversized).await?;
-                            }
+                            Record::Oversized { prefix } => self.oversized(&prefix).await?,
                             Record::Message(v) => self.frame(v).await?,
                         }
                     }
@@ -404,6 +418,25 @@ impl Driver {
             p.sent = true
         }
         Ok(())
+    }
+
+    async fn refuse(&mut self, id: &str) -> Result<(), Error> {
+        self.write(&json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Request refused"}})).await
+    }
+
+    /// An oversized request is refused by id. Without an id Claude would wait forever.
+    async fn oversized(&mut self, prefix: &[u8]) -> Result<(), Error> {
+        let head = String::from_utf8_lossy(prefix).replace(' ', "");
+        if head.contains(r#""type":"control_request""#) {
+            let id = head
+                .split_once(r#""request_id":""#)
+                .and_then(|(_, rest)| rest.split_once('"'))
+                .map(|(id, _)| id)
+                .filter(|id| !id.is_empty() && id.len() <= 256 && !id.contains('\\'))
+                .ok_or(Error::Invalid)?;
+            self.refuse(id).await?;
+        }
+        self.emit(Event::Oversized).await
     }
 
     async fn frame(&mut self, v: Value) -> Result<(), Error> {
@@ -513,21 +546,34 @@ impl Driver {
             return Ok(());
         };
         let request = &v["request"];
-        if let Some(previous) = self.pending.remove(id) {
-            previous.expire();
-            return Ok(());
+        if let Some(previous) = self.pending.get(id) {
+            // A redelivery is ignored; a reused id with other content voids both.
+            if previous.request == *request {
+                return Ok(());
+            }
+            if let Some(previous) = self.pending.remove(id) {
+                previous.expire();
+            }
+            return self.refuse(id).await;
+        }
+        // No card can show an MCP form or a dialog yet: answer as a decline.
+        let declined = match request["subtype"].as_str() {
+            Some("elicitation") => Some(json!({"action":"decline"})),
+            Some("request_user_dialog") => Some(json!({"behavior":"cancelled"})),
+            _ => None,
+        };
+        if let Some(response) = declined {
+            return self.write(&json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":response}})).await;
         }
         if request["subtype"] != "can_use_tool"
             || valid_id(&request["tool_name"]).is_none()
             || valid_id(&request["tool_use_id"]).is_none()
             || !request["input"].is_object()
+            || self.pending.len() >= CAPACITY / 2
         {
-            return self.write(&json!({"type":"control_response","response":{"subtype":"error","request_id":id,"error":"Unsupported request"}})).await;
+            return self.refuse(id).await;
         }
         let key = Uuid::new_v4();
-        if self.pending.len() >= CAPACITY / 2 {
-            return Err(Error::Rejected);
-        }
         let events = self.events.clone();
         let lost = if self.ready.is_some() {
             events.try_reserve_owned().map_err(|_| Error::Startup)?

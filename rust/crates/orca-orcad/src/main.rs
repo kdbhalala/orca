@@ -48,7 +48,7 @@ struct ServeArgs {
     no_pairing: bool,
     #[arg(long)]
     desktop: bool,
-    #[cfg(all(unix, feature = "chat-fixture"))]
+    #[cfg(all(unix, any(debug_assertions, feature = "chat-fixture")))]
     #[arg(long,hide=true,value_parser=clap::value_parser!(u8).range(0..=5))]
     fixture_chats: Option<u8>,
 }
@@ -122,7 +122,7 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
         .with_shell_wrappers(root.join("shell-wrappers"));
     let sessions = dispatcher.sessions.clone();
     let chats = dispatcher.chats.clone();
-    #[cfg(all(unix, feature = "chat-fixture"))]
+    #[cfg(all(unix, any(debug_assertions, feature = "chat-fixture")))]
     if let Some(count) = args.fixture_chats {
         let home = std::env::var_os("HOME").ok_or_else(|| config(&"Missing fixture home"))?;
         if std::env::var_os("PATH").as_ref() != Some(&home)

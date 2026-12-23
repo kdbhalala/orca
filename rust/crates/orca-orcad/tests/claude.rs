@@ -200,7 +200,7 @@ async fn exercise(case: &str, root: &Path) {
     s.close().await.unwrap();
 }
 
-#[cfg(feature = "chat-fixture")]
+#[cfg(debug_assertions)]
 #[test]
 fn kill_daemon_with_detached_tool() {
     use std::{
