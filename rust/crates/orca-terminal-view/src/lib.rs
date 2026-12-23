@@ -44,7 +44,7 @@ pub use search::{
 };
 pub use session::{
     DEFAULT_SCROLLBACK, GridSize, StatusSink, TermEventProxy, TerminalMetadata, TerminalSession,
-    TerminalSessionError,
+    TerminalSessionError, in_workspace,
 };
 pub use split::{FocusDirection, PaneId, SplitAxis, SplitLayout, SplitNode, SplitTerminalView};
 pub use view::{RemoteHost, TerminalView, Uploaded};

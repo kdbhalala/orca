@@ -5,6 +5,8 @@
 
 use orca_terminal::OscEvent;
 
+use crate::hooks::{HookEvent, HookPane, HookResult};
+
 use super::contracts::{
     AGENT_STATUS_STALE_AFTER_MS, AgentStatusState, AgentTurnOutcome, ParsedAgentStatusPayload,
     parse_agent_status_payload,
@@ -28,6 +30,8 @@ const MAX_MESSAGE_CHARS: usize = 200;
 const MAX_CLASSIFIED_TITLE_CHARS: usize = 1024;
 /// A repeated non-done report is re-emitted this often so the consumer's freshness deadline moves.
 const FRESHNESS_REFRESH_MS: i64 = 60_000;
+/// Long tool calls are hook-silent; only sustained disagreement lets terminal reports take over.
+const HOOK_SILENCE_BEFORE_PROGRAM_STATUS_MS: i64 = 2 * 60 * 1000;
 
 /// Aggregated status state suitable for sidebar rows, tabs, status bar, and notifications.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -134,6 +138,12 @@ pub struct TerminalStatusMachine {
     /// An OSC 9999/7501 report owns the status, so title heuristics stay quiet.
     payload_owned: bool,
     refreshed_at_ms: i64,
+    hooks: HookPane,
+    /// When the last hook set the row; `None` once terminal evidence owns it.
+    hook_at_ms: Option<i64>,
+    /// When the terminal's reports last turned to `working`.
+    program_working_since_ms: Option<i64>,
+    program_state: Option<AgentStatusState>,
 }
 
 impl Default for TerminalStatusMachine {
@@ -162,7 +172,17 @@ impl TerminalStatusMachine {
             has_active_program: false,
             payload_owned: false,
             refreshed_at_ms: 0,
+            hooks: HookPane::default(),
+            hook_at_ms: None,
+            program_working_since_ms: None,
+            program_state: None,
         }
+    }
+
+    /// Whether this terminal's agent reports through hooks.
+    #[must_use]
+    pub const fn hooks_seen(&self) -> bool {
+        self.hooks.seen()
     }
 
     #[must_use]
@@ -225,6 +245,11 @@ impl TerminalStatusMachine {
         self.has_active_program = false;
         self.payload_owned = false;
         self.refreshed_at_ms = 0;
+        self.hook_at_ms = None;
+        self.program_working_since_ms = None;
+        self.program_state = None;
+        // A late hook from the agent that left must not bring the row back.
+        self.hooks.end();
         TerminalStatusUpdate {
             display_changed: had_state,
             transition: None,
@@ -238,7 +263,28 @@ impl TerminalStatusMachine {
 
     /// Processes a single event already extracted by `orca_terminal::OscScanner`.
     pub fn handle_osc_event(&mut self, event: &OscEvent, now_ms: i64) -> TerminalStatusUpdate {
-        let mut update = self.apply_osc_event(event, now_ms);
+        let update = self.apply_osc_event(event, now_ms);
+        self.describe(update)
+    }
+
+    /// Applies one hook event. Hooks outrank terminal evidence.
+    pub fn handle_hook_event(&mut self, event: &HookEvent, now_ms: i64) -> TerminalStatusUpdate {
+        let update = match self.hooks.apply(event, now_ms) {
+            HookResult::Ignored => self.noop_update(),
+            HookResult::Ended => self.clear(),
+            HookResult::Status(payload) => {
+                // The hook payload is the whole row, so nothing older survives it.
+                self.tool_name.clear();
+                self.tool_input.clear();
+                self.message.clear();
+                self.hook_at_ms = Some(now_ms);
+                self.apply_explicit_payload(*payload, now_ms)
+            }
+        };
+        self.describe(update)
+    }
+
+    fn describe(&mut self, mut update: TerminalStatusUpdate) -> TerminalStatusUpdate {
         if update.transition.is_some() {
             update.agent_label = self.agent_label();
             update.title.clone_from(&self.title);
@@ -273,7 +319,7 @@ impl TerminalStatusMachine {
                 let Some(payload) = parse_agent_status_payload(text) else {
                     return self.noop_update();
                 };
-                self.apply_explicit_payload(payload, now_ms)
+                self.apply_terminal_payload(payload, now_ms)
             }
             OscEvent::ProgramStatus(raw) => {
                 let Ok(text) = std::str::from_utf8(raw) else {
@@ -283,6 +329,8 @@ impl TerminalStatusMachine {
                 self.apply_program_update(update, now_ms)
             }
             OscEvent::PromptStart => {
+                self.hooks.end();
+                self.hook_at_ms = None;
                 let update = self.projector.on_prompt_start(0, now_ms);
                 let mut res = self.apply_program_update(update, now_ms);
                 // The shell is back at its prompt, so an unfinished turn has no agent behind it.
@@ -312,18 +360,22 @@ impl TerminalStatusMachine {
         let mut combined = self.noop_update();
         for change in update.activity {
             let edges = self.tracker.handle_program_activity(change.activity);
-            if update.payloads.is_empty() {
+            // A hook-owned row ignores activity that carries no report to weigh.
+            if update.payloads.is_empty() && self.hook_at_ms.is_none() {
                 self.fold_tracker_edges(&edges, now_ms, &mut combined);
             }
         }
         for item in update.payloads {
             if item.removes_row {
+                if self.hook_at_ms.is_some() {
+                    continue;
+                }
                 let cleared = self.clear();
                 combined.display_changed |= cleared.display_changed;
                 combined.cleared |= cleared.cleared;
                 continue;
             }
-            let next = self.apply_explicit_payload(item.payload, now_ms);
+            let next = self.apply_terminal_payload(item.payload, now_ms);
             combined.display_changed |= next.display_changed;
             combined.refreshed |= next.refreshed;
             combined.state = next.state;
@@ -334,6 +386,65 @@ impl TerminalStatusMachine {
             }
         }
         combined
+    }
+
+    /// A terminal report (OSC 9999/7501): yields to a hook-owned row as `hook-precedence.ts` does.
+    fn apply_terminal_payload(
+        &mut self,
+        payload: ParsedAgentStatusPayload,
+        now_ms: i64,
+    ) -> TerminalStatusUpdate {
+        if payload.state != AgentStatusState::Working {
+            self.program_working_since_ms = None;
+        } else if self.program_state != Some(AgentStatusState::Working) {
+            self.program_working_since_ms = Some(now_ms);
+        }
+        self.program_state = Some(payload.state);
+        if let (Some(hook_at), Some(hook_state)) = (self.hook_at_ms, self.explicit_state) {
+            if !self.hook_yields(&payload, hook_state, hook_at, now_ms) {
+                return self.noop_update();
+            }
+            self.hook_at_ms = None;
+        }
+        self.apply_explicit_payload(payload, now_ms)
+    }
+
+    fn hook_yields(
+        &self,
+        payload: &ParsedAgentStatusPayload,
+        hook_state: AgentStatusState,
+        hook_at: i64,
+        now_ms: i64,
+    ) -> bool {
+        use AgentStatusState::{Blocked, Done, Waiting, Working};
+        let same_agent = payload
+            .agent_type
+            .as_ref()
+            .is_none_or(|a| self.agent_type.as_ref() == Some(a));
+        if !same_agent && hook_state == Done {
+            return true;
+        }
+        if payload.state == hook_state {
+            return false;
+        }
+        let silent = now_ms.saturating_sub(hook_at) >= HOOK_SILENCE_BEFORE_PROGRAM_STATUS_MS;
+        // A settled turn yields only to work begun after it.
+        if hook_state == Done && matches!(payload.state, Waiting | Working) {
+            return self
+                .program_working_since_ms
+                .is_some_and(|since| since > hook_at)
+                && (payload.state == Waiting || silent);
+        }
+        // An open question sends no hooks, so `working` begun before it proves nothing.
+        if matches!(hook_state, Waiting | Blocked)
+            && payload.state == Working
+            && self
+                .program_working_since_ms
+                .is_some_and(|since| since <= hook_at)
+        {
+            return false;
+        }
+        silent
     }
 
     fn apply_explicit_payload(

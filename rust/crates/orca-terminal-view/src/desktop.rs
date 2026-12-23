@@ -185,6 +185,7 @@ impl TerminalSession {
             && let Some(path) = ROOT.get()
             && let Ok(rt) = shared_runtime()
         {
+            hooks::start(path, rt);
             let _ = STARTED.set(Instant::now());
             std::thread::spawn(move || start_client(path, rt));
         }
@@ -238,19 +239,22 @@ async fn connect(
     }
     client.open(json!({"options":opts,"history":history})).await
 }
-pub(super) fn open(
-    opts: &mut PtyOptions,
-    history: usize,
-    saved: Option<(&str, u64)>,
-) -> Option<Result<TerminalSession, TerminalSessionError>> {
-    let root = ROOT.get()?;
-    if cfg!(windows)
+pub(super) fn is_wsl(opts: &PtyOptions) -> bool {
+    cfg!(windows)
         && opts
             .shell_path
             .rsplit(['/', '\\'])
             .next()
             .is_some_and(|n| n.eq_ignore_ascii_case("wsl.exe") || n.eq_ignore_ascii_case("wsl"))
-    {
+}
+pub(super) fn open(
+    opts: &mut PtyOptions,
+    history: usize,
+    saved: Option<(&str, u64)>,
+    hooks: Option<&hooks::PaneHooks>,
+) -> Option<Result<TerminalSession, TerminalSessionError>> {
+    let root = ROOT.get()?;
+    if is_wsl(opts) {
         return None;
     }
     for name in ["ORCA_USER_DATA", "ORCA_USER_DATA_PATH"] {
@@ -282,6 +286,9 @@ pub(super) fn open(
         stop,
     });
     session.resize_tx = Some(Resize::Remote(tx.clone()));
+    if let Some(hooks) = hooks {
+        hooks.bind(&mut session);
+    }
     let pane = Pane {
         sink: sink_for(&session),
         tx,
@@ -310,6 +317,7 @@ fn sink_for(session: &TerminalSession) -> TerminalSession {
     sink.event_proxy = session.event_proxy.clone();
     sink.metadata = session.metadata.clone();
     sink.status = session.status.clone();
+    sink.hooks = session.hooks.clone();
     sink.image_state = session.image_state.clone();
     sink.notify_tx = session.notify_tx.clone();
     sink.notify_pending = session.notify_pending.clone();
@@ -330,6 +338,10 @@ impl Pane {
         client: &Client,
         (v, socket): Connection,
     ) -> Option<tokio::io::BufReader<orca_rpc::local_client::Socket>> {
+        // A surviving shell keeps the identity it was started with.
+        if let (Some(hooks), Some(key)) = (&self.sink.hooks, v["paneKey"].as_str()) {
+            hooks.rebind(key);
+        }
         let _ = self.live.set(Live {
             pid: v["pid"].as_u64().and_then(|p| p.try_into().ok()),
             session: Some((client.instance.clone(), v["session"].as_u64()?)),
@@ -442,6 +454,10 @@ fn apply_size(sink: &TerminalSession, v: &serde_json::Value) -> Option<()> {
 }
 fn restore_status(sink: &TerminalSession, working: Option<i64>) {
     if let Ok(mut cell) = sink.status.lock() {
+        // Hook state is newer than the daemon's terminal-only reading.
+        if cell.machine.hooks_seen() {
+            return;
+        }
         let mut update = cell.machine.clear();
         if let Some(at) = working {
             update = cell.machine.handle_osc_event(

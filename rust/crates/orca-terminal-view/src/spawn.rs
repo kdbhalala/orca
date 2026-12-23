@@ -91,11 +91,17 @@ impl TerminalSession {
         scrollback: usize,
         saved: Option<(&str, u64)>,
     ) -> Result<Self, TerminalSessionError> {
-        if let Some(result) = desktop::open(&mut opts, scrollback, saved) {
+        // WSL hooks need the guest relay, which is not ported.
+        let wsl = desktop::is_wsl(&opts);
+        let hooks = if wsl { None } else { hooks::prepare(&mut opts) };
+        if let Some(result) = desktop::open(&mut opts, scrollback, saved, hooks.as_ref()) {
             return result;
         }
         let cwd = opts.cwd.clone();
         let mut session = Self::spawn_in_process(opts, scrollback)?;
+        if let Some(hooks) = &hooks {
+            hooks.bind(&mut session);
+        }
         session.initial_cwd = Some(cwd);
         desktop::warn_once(&session);
         Ok(session)

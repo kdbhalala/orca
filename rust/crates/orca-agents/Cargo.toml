@@ -10,7 +10,13 @@ workspace = true
 
 [dependencies]
 base64 = "0.22.1"
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
 orca-terminal = { path = "../orca-terminal" }
 regex = "1.13.2"
 serde = { workspace = true }
 serde_json = { workspace = true }
+subtle = "2.6.1"
+tokio = { workspace = true }
+uuid = { workspace = true }

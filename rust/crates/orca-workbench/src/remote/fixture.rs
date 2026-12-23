@@ -98,6 +98,8 @@ impl server::Handler for Server {
         spec.env = vec![
             ("PATH".into(), format!("{root}:/usr/bin:/bin")),
             ("HOME".into(), root),
+            // Empty, or /bin/sh fills it in and the script puts the host PATH before the fakes.
+            ("SHELL".into(), String::new()),
         ];
         spec.stdin = Some(input);
         spec.new_session = true;

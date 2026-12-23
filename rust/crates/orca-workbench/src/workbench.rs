@@ -258,6 +258,7 @@ impl WorkbenchShell {
     pub fn shutdown_all_terminals(&self, cx: &App) {
         self.tab_groups.read(cx).terminate_all_terminals(cx);
         orca_terminal_view::TerminalSession::finish_retirements();
+        orca_terminal_view::TerminalSession::stop_hooks();
     }
 
     pub fn bind_window_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -28,9 +28,12 @@ use crate::images::{
 
 #[path = "desktop.rs"]
 mod desktop;
+#[path = "hooks.rs"]
+mod hooks;
 #[path = "spawn.rs"]
 mod spawn;
 use desktop::{Desktop, Resize};
+pub use hooks::in_workspace;
 pub const DEFAULT_SCROLLBACK: usize = 5_000;
 const MIN_COLS: usize = 2;
 const MAX_COLS: usize = 1024;
@@ -290,6 +293,7 @@ pub struct TerminalSession {
     event_proxy: TermEventProxy,
     metadata: Arc<Mutex<TerminalMetadata>>,
     status: Arc<Mutex<StatusCell>>,
+    hooks: Option<hooks::PaneHooks>,
     write_tx: Option<tokio_mpsc::UnboundedSender<Vec<u8>>>,
     desktop: Option<Desktop>,
     pub initial_cwd: Option<std::path::PathBuf>,
@@ -324,6 +328,7 @@ impl TerminalSession {
             event_proxy,
             metadata: Arc::new(Mutex::new(TerminalMetadata::default())),
             status: Arc::new(Mutex::new(StatusCell::default())),
+            hooks: None,
             write_tx: None,
             desktop: None,
             initial_cwd: None,

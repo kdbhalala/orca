@@ -329,6 +329,9 @@ pub(super) async fn worktree_remove_dirty(gate: &Gate, cx: &mut AsyncApp) -> any
 pub(super) async fn agent_status(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     use orca_workbench::data_source::AgentStatus;
 
+    if std::env::var_os("GATE_FIRST").is_none() {
+        return super::hook_journey::after_restart(gate, cx).await;
+    }
     let base = std::env::current_dir()?;
     let dir_a = base.join("ws-status-a");
     let dir_b = base.join("ws-status-b");
@@ -535,5 +538,5 @@ pub(super) async fn agent_status(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Resu
             .any(|g| g.tabs.iter().any(|t| t.has_activity));
         assert!(!any_activity, "tab activity should be clear after exit");
     })?;
-    Ok(())
+    super::hook_journey::before_restart(gate, &term_a, (&id_a, &id_b), cx).await
 }
