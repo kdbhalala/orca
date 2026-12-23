@@ -301,24 +301,6 @@ impl<D: Dispatch> State<D> {
         }
     }
 
-    async fn request(
-        &self,
-        bytes: &[u8],
-        binding: Option<&mut Option<String>>,
-        out: &mpsc::Sender<String>,
-    ) -> String {
-        match self.request_ws(bytes, binding, out, "local", false).await {
-            DispatchOutcome::Reply(line) => line,
-            DispatchOutcome::Stream { id, .. } => self.finalize_reply(
-                &id,
-                Err(RpcError::new(
-                    "method_not_supported",
-                    "Method requires a streaming transport",
-                )),
-            ),
-        }
-    }
-
     async fn request_ws(
         &self,
         bytes: &[u8],
@@ -461,7 +443,8 @@ impl<D: Dispatch> State<D> {
             RpcError::new("method_not_found", format!("Unknown method: {method}"))
         })?;
         let is_stream = rule.4;
-        if is_stream && !ws {
+        // Only chat streams run on the local transport; the desktop app has its own for terminals.
+        if is_stream && !ws && !method.starts_with("claudeChat.") {
             return Err(RpcError::new(
                 "method_not_supported",
                 format!("Method {method} requires a streaming transport"),

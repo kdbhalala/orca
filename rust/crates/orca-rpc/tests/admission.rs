@@ -100,3 +100,31 @@ async fn local_frames_require_bearer_and_reject_overflow() {
     );
     assert!(lines.next_line().await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn claude_chat_is_refused_to_mobile_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let devices = Arc::new(MemoryRegistry::default());
+    let (_, mobile) = devices.pair(Scope::Mobile).unwrap();
+    let scope = Scope::Runtime {
+        desktop_control: false,
+    };
+    let (_, runtime) = devices.pair(scope).unwrap();
+    let _server = Server::start(dir.path(), "fixture".into(), Some(0), Echo, devices)
+        .await
+        .unwrap();
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("orca-runtime.json")).unwrap())
+            .unwrap();
+    for (token, allowed) in [(mobile, false), (runtime, true)] {
+        let url = meta["transports"][1]["endpoint"].as_str().unwrap();
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        for method in ["claudeChat.start", "claudeChat.answer", "claudeChat.list"] {
+            let request = json!({"id":"i","method":method,"deviceToken":token});
+            ws.send(Message::text(request.to_string())).await.unwrap();
+            let v: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(v["ok"], allowed, "{method}");
+        }
+    }
+}
