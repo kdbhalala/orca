@@ -18,6 +18,8 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
+#[cfg(windows)]
+pub use tree::TreeHandle;
 pub use tree::{KillVerdict, kill_process_tree};
 
 pub const DEFAULT_OUTPUT_CAP: usize = 16 * 1024 * 1024;

@@ -11,9 +11,12 @@ path = "src/main.rs"
 
 [features]
 default = []
+# Release-build access to the hidden `--fixture-chats` flag (debug builds always have it).
+chat-fixture = []
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]
+orca-agents = { path = "../orca-agents" }
 orca-health = { path = "../orca-health" }
 orca-core = { path = "../orca-core" }
 orca-daemon = { path = "../orca-daemon" }
@@ -45,3 +48,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [lints]
 workspace = true
+
+[build-dependencies]
+cc = "1.2.67"
