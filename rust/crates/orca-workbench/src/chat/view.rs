@@ -91,6 +91,8 @@ pub struct ChatView {
     pub(super) chats: Vec<Value>,
     pub(super) model: usize,
     pub(super) mode: usize,
+    /// Mode choices orcad has not answered yet; only the last answer is shown.
+    unanswered_modes: usize,
     pub(super) picker: Option<Picker>,
     pub(super) loading_older: bool,
     pub(super) focus: FocusHandle,
@@ -176,6 +178,7 @@ impl ChatView {
             chats: Vec::new(),
             model: 0,
             mode: 0,
+            unanswered_modes: 0,
             picker: None,
             loading_older: false,
             focus: cx.focus_handle(),
@@ -221,7 +224,10 @@ impl ChatView {
                     items = true;
                 }
                 Event::Mode(mode) => {
-                    self.mode = MODES.iter().position(|(m, _)| *m == mode).unwrap_or(0);
+                    self.unanswered_modes = self.unanswered_modes.saturating_sub(1);
+                    if self.unanswered_modes == 0 {
+                        self.mode = MODES.iter().position(|(m, _)| *m == mode).unwrap_or(0);
+                    }
                 }
                 Event::Running(running) => {
                     if running {
