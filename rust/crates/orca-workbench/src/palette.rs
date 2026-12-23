@@ -211,9 +211,7 @@ impl WorkbenchShell {
             return;
         }
         if self.scripts.prompt.is_some() {
-            if k.key == "escape" {
-                self.answer_script_prompt(crate::scripts::prompt::Choice::Cancel, w, cx);
-            }
+            self.script_prompt_key(e, w, cx);
             cx.stop_propagation();
             return;
         }
@@ -397,13 +395,19 @@ impl WorkbenchShell {
                     });
                 });
                 if let (Some(record), Some(answer), Ok(data)) = (created, answer, data) {
-                    let id = record.id.clone();
-                    let launch = scripts::flow::after_create(&weak, cx, data, record, answer).await;
+                    let launch =
+                        scripts::flow::after_create(&weak, cx, data, record.clone(), answer).await;
                     let _ = cx.update(|w, cx| {
                         let _ = weak.update(cx, |shell, cx| match launch {
-                            Ok(launch) => shell
-                                .tab_groups
-                                .update(cx, |tabs, cx| tabs.open_launch(&id, &launch, w, cx)),
+                            Ok(launch) => {
+                                let opened = shell.tab_groups.update(cx, |tabs, cx| {
+                                    tabs.open_launch(&record, &launch, w, cx)
+                                });
+                                if !opened {
+                                    let gone = "Its tabs are not open.".to_owned();
+                                    shell.scripts_failed(gone, w, cx);
+                                }
+                            }
                             Err(e) => shell.scripts_failed(e, w, cx),
                         });
                     });

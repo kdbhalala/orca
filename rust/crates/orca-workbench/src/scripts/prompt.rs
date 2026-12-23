@@ -1,8 +1,9 @@
 //! The approval question. It shows the whole text, with anything invisible made visible.
 
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, px,
 };
 use orca_ui::OrcaTheme;
 use orca_ui::primitives::{Button, ButtonVariant, Dialog as Surface, DialogSurface};
@@ -37,6 +38,21 @@ pub struct Prompt {
     /// Who had the keyboard before the question.
     pub(crate) return_focus: Option<FocusHandle>,
     pub(crate) scroll: ScrollHandle,
+    /// The button with the keyboard. The first one never approves anything.
+    pub(crate) focused: usize,
+}
+
+/// Where a key moves the script text to, from `at` (0 at the top, negative further down).
+fn scrolled(key: &str, at: f32, max: f32) -> Option<f32> {
+    const PAGE: f32 = 240.0;
+    let to = match key {
+        "pageup" => at + PAGE,
+        "pagedown" => at - PAGE,
+        "home" => 0.0,
+        "end" => -max,
+        _ => return None,
+    };
+    Some(to.clamp(-max, 0.0))
 }
 
 /// Characters that are drawn as nothing or reorder the text around them.
@@ -96,6 +112,43 @@ impl WorkbenchShell {
         cx.notify();
     }
 
+    pub(crate) fn script_prompt_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        let Some(prompt) = self.scripts.prompt.as_mut() else {
+            return;
+        };
+        let count = prompt.buttons.len();
+        let back = key.modifiers.shift;
+        match key.key.as_str() {
+            "escape" => self.answer_script_prompt(Choice::Cancel, window, cx),
+            "tab" | "left" | "right" | "up" | "down" => {
+                let back = matches!(key.key.as_str(), "left" | "up") || (key.key == "tab" && back);
+                let step = if back { count - 1 } else { 1 };
+                prompt.focused = (prompt.focused + step) % count;
+                cx.notify();
+            }
+            // A held Enter is the one that submitted the dialog below; it answers nothing.
+            "enter" | "space" if !event.is_held => {
+                if let Some(choice) = prompt.buttons.get(prompt.focused).map(|b| b.0) {
+                    self.answer_script_prompt(choice, window, cx);
+                }
+            }
+            name => {
+                let offset = prompt.scroll.offset();
+                let max = f32::from(prompt.scroll.max_offset().y);
+                if let Some(y) = scrolled(name, f32::from(offset.y), max) {
+                    prompt.scroll.set_offset(gpui::point(offset.x, px(y)));
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     pub(crate) fn script_overlay(
         &self,
         t: &OrcaTheme,
@@ -139,7 +192,7 @@ impl WorkbenchShell {
             );
         }
         let mut footer = div().flex().justify_end().items_center().gap_2();
-        for (choice, label) in &prompt.buttons {
+        for (index, (choice, label)) in prompt.buttons.iter().enumerate() {
             let choice = *choice;
             let (id, variant) = match choice {
                 Choice::Cancel => ("script-cancel", ButtonVariant::Ghost),
@@ -150,6 +203,13 @@ impl WorkbenchShell {
             let button = div()
                 .id(id)
                 .relative()
+                .rounded(px(t.radii().md))
+                .border_2()
+                .border_color(if index == prompt.focused {
+                    t.ring()
+                } else {
+                    gpui::transparent_black()
+                })
                 .child(Button::new(id, label.clone()).variant(variant).build(t))
                 .on_click(cx.listener(move |s, _, w, cx| s.answer_script_prompt(choice, w, cx)));
             #[cfg(feature = "gate")]

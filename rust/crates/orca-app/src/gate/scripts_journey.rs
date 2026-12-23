@@ -1,7 +1,7 @@
 //! `orca.yaml` scripts: approve once, ask again after a change, and a failed archive keeps the folder.
 
 use super::{Gate, WAIT_TIMEOUT, git_output, repo_env};
-use gpui::AsyncApp;
+use gpui::{AnyWindowHandle, AsyncApp, KeyDownEvent, Keystroke, PlatformInput};
 use orca_workbench::gate_bounds;
 use std::path::Path;
 
@@ -27,10 +27,59 @@ async fn wait_element(gate: &Gate, id: &str, cx: &mut AsyncApp) -> anyhow::Resul
         .await
 }
 
+/// The active workspace's tabs.
 fn tabs(gate: &Gate, cx: &mut AsyncApp) -> Vec<(String, String)> {
+    let id = active(gate, cx).map(|(_, id)| id).unwrap_or_default();
+    tabs_of(gate, &id, cx)
+}
+
+fn tabs_of(gate: &Gate, id: &str, cx: &mut AsyncApp) -> Vec<(String, String)> {
     gate.window
-        .update(cx, |shell, _, cx| shell.gate_tab_texts(cx))
+        .update(cx, |shell, _, cx| shell.gate_tab_texts(id, cx))
         .unwrap_or_default()
+}
+
+fn prompt_open(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<bool> {
+    gate.window
+        .update(cx, |shell, _, _| shell.scripts.prompt.is_some())
+}
+
+/// The key repeat of an Enter that is still held down.
+fn held_enter(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let event = PlatformInput::KeyDown(KeyDownEvent {
+        keystroke: Keystroke::parse("enter").map_err(|e| anyhow::anyhow!("{e}"))?,
+        is_held: true,
+        prefer_character_input: false,
+    });
+    AnyWindowHandle::from(gate.window).update(cx, |_, w, cx| {
+        w.dispatch_event(event, cx);
+    })
+}
+
+fn press(gate: &Gate, keys: &[&'static str], cx: &mut AsyncApp) -> anyhow::Result<()> {
+    for key in keys {
+        gate.press_spec(key, cx)?;
+        gate.frame(cx)?;
+    }
+    Ok(())
+}
+
+fn projects(gate: &Gate, cx: &mut AsyncApp) -> String {
+    gate.window
+        .update(cx, |shell, _, _| shell.gate_projects())
+        .unwrap_or_default()
+}
+
+async fn wait_projects(gate: &Gate, needle: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let found = gate
+        .wait_for(
+            needle,
+            |cx| projects(gate, cx).contains(needle),
+            WAIT_TIMEOUT,
+            cx,
+        )
+        .await;
+    found.map_err(|e| anyhow::anyhow!("{e}: {}", projects(gate, cx)))
 }
 
 /// Waits until the workspace is active and the tab named `title` shows `needle`.
@@ -95,12 +144,48 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
         "The workspace was created before the answer"
     );
     shots(gate, "prompt", cx)?;
-    gate.click("script-run", cx).await?;
+    held_enter(gate, cx)?;
+    anyhow::ensure!(prompt_open(gate, cx)?, "A held Enter answered the question");
+    // Cancel has the keyboard first; three steps on is Run.
+    press(gate, &["tab", "right", "tab", "shift-tab", "right"], cx)?;
+    shots(gate, "prompt-run-focused", cx)?;
+    press(gate, &["enter"], cx)?;
     let first = wait_tab(gate, "scripts-one", "Setup", "SETUP-v1 scripts-one", cx).await?;
     wait_tab(gate, "scripts-one", "Dev", "TAB-OK", cx).await?;
 
+    // Switch away between the create and its setup: the setup still runs where it was made.
+    let release = gate
+        .window
+        .update(cx, |shell, _, _| shell.gate_hold_launch())?;
     submit_create(gate, &repo, "scripts-two", cx).await?;
-    wait_tab(gate, "scripts-two", "Setup", "SETUP-v1 scripts-two", cx).await?;
+    gate.wait_for(
+        "scripts-two selected",
+        |cx| active(gate, cx).is_some_and(|(n, _)| n == "scripts-two"),
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    let second = active(gate, cx).map(|(_, id)| id).unwrap_or_default();
+    gate.click(&format!("ws-row-{first}"), cx).await?;
+    anyhow::ensure!(release.send(()).is_ok(), "The launch was not held");
+    gate.wait_for(
+        "setup output in the hidden workspace",
+        |cx| {
+            let tabs = tabs_of(gate, &second, cx);
+            let has = |title: &str, needle: &str| {
+                tabs.iter()
+                    .any(|(t, text)| t == title && text.contains(needle))
+            };
+            has("Setup", "SETUP-v1 scripts-two") && has("Dev", "TAB-OK")
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    anyhow::ensure!(
+        active(gate, cx).is_some_and(|(n, _)| n == "scripts-one"),
+        "The setup took the user back to the new workspace"
+    );
 
     let yaml = std::fs::read_to_string(repo.join("orca.yaml"))?;
     std::fs::write(repo.join("orca.yaml"), yaml.replace("SETUP-v1", "SETUP-v2"))?;
@@ -135,13 +220,29 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
     );
     gate.click("confirm-cancel", cx).await?;
 
-    gate.press_spec("cmd-,", cx)?;
-    for _ in 0..5 {
-        gate.press_spec("down", cx)?;
-    }
-    wait_element(gate, "project-forget", cx).await?;
+    // Projects settings by keyboard only.
+    press(gate, &["cmd-,", "down", "down", "down", "down", "down"], cx)?;
+    wait_projects(gate, "approved=true", cx).await?;
+    press(gate, &["enter"], cx)?;
+    wait_projects(gate, "focus=Source", cx).await?;
+    press(gate, &["right"], cx)?;
+    wait_projects(gate, "source=local-only", cx).await?;
+    press(gate, &["left", "down", "down", "enter"], cx)?;
+    wait_projects(gate, "focus=Setup", cx).await?;
+    gate.type_text("echo mine", cx).await?;
+    press(gate, &["tab", "down"], cx)?;
+    wait_projects(gate, "focus=Save", cx).await?;
     shots(gate, "settings", cx)?;
-    gate.click("project-forget", cx).await?;
-    gate.press_spec("escape", cx)?;
+    press(gate, &["enter", "escape", "cmd-,"], cx)?;
+    press(gate, &["down", "down", "down", "down", "down"], cx)?;
+    wait_projects(gate, "source=shared-only;setup=echo mine", cx).await?;
+    press(gate, &["cmd-f"], cx)?;
+    gate.type_text("remove approval", cx).await?;
+    wait_projects(gate, "shown=Forget;", cx).await?;
+    press(gate, &["tab", "tab", "tab", "tab", "tab", "tab", "tab"], cx)?;
+    wait_projects(gate, "focus=Forget", cx).await?;
+    press(gate, &["enter"], cx)?;
+    wait_projects(gate, "approved=false", cx).await?;
+    press(gate, &["escape"], cx)?;
     Ok(())
 }

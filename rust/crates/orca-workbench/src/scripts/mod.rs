@@ -15,4 +15,6 @@ pub struct State {
     pub(crate) archive_cancel: Option<tokio::sync::oneshot::Sender<()>>,
     /// The archive script failed, so removal asks again. Holds the removal's `force`.
     pub(crate) archive_failed: Option<bool>,
+    #[cfg(feature = "gate")]
+    pub(crate) launch_hold: Option<tokio::sync::oneshot::Receiver<()>>,
 }

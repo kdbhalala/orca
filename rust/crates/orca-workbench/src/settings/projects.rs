@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    KeyDownEvent, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
+    px,
 };
 use orca_setup::policy::{RunPolicy, Source};
 use orca_ui::primitives::{Button, ButtonVariant, SettingsGroup, SettingsRow};
@@ -30,6 +31,40 @@ struct Entry {
     archive: Entity<TextField>,
 }
 
+/// One keyboard stop of a project's card, in the order drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Control {
+    Source,
+    Run,
+    Setup,
+    Archive,
+    Save,
+    Forget,
+}
+
+const CONTROLS: [Control; 6] = [
+    Control::Source,
+    Control::Run,
+    Control::Setup,
+    Control::Archive,
+    Control::Save,
+    Control::Forget,
+];
+
+impl Control {
+    /// What the settings search matches, lower case.
+    fn words(self) -> &'static str {
+        match self {
+            Self::Source => "command source orca.yaml only local only run both",
+            Self::Run => "when to run setup ask every time run by default skip by default",
+            Self::Setup => "setup script",
+            Self::Archive => "archive script",
+            Self::Save => "local scripts save scripts",
+            Self::Forget => "orca.yaml approval remove approval trust",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     entries: Vec<Entry>,
@@ -37,6 +72,42 @@ pub(super) struct State {
 }
 
 impl State {
+    #[cfg(feature = "gate")]
+    pub(super) fn gate_stored(&self) -> String {
+        self.entries
+            .iter()
+            .map(|e| {
+                let s = &e.listed.project.settings;
+                let source = source_of(s).stored();
+                format!(
+                    "source={source};setup={};approved={}",
+                    s.setup, e.listed.approved
+                )
+            })
+            .collect()
+    }
+
+    /// The controls on screen. A search finds them by row text, project name or "Projects".
+    pub(super) fn controls(&self, needle: &str, in_section: bool) -> Vec<(usize, Control)> {
+        let section = !needle.is_empty() && "projects".contains(needle);
+        let mut shown = Vec::new();
+        for (index, entry) in self.entries.iter().enumerate() {
+            let name = entry.listed.project.name.to_lowercase();
+            let all = section || (!needle.is_empty() && name.contains(needle));
+            shown.extend(
+                CONTROLS
+                    .into_iter()
+                    .filter(|c| *c != Control::Forget || entry.listed.approved)
+                    .filter(|c| match needle.is_empty() {
+                        true => in_section,
+                        false => all || c.words().contains(needle),
+                    })
+                    .map(|c| (index, c)),
+            );
+        }
+        shown
+    }
+
     /// A script field has the keyboard, so the page's arrow and Enter keys stay out.
     pub(super) fn typing(&self, window: &Window, cx: &gpui::App) -> bool {
         self.entries.iter().any(|e| {
@@ -66,6 +137,13 @@ enum Change {
 }
 
 impl WorkbenchShell {
+    fn focus_project(&mut self, at: (usize, Control), cx: &mut Context<Self>) {
+        if let Some(page) = self.settings.page.as_mut() {
+            page.focus_project(at);
+            cx.notify();
+        }
+    }
+
     /// Reads the projects for the page that just opened.
     pub(super) fn load_projects(&mut self, cx: &mut Context<Self>) {
         let Ok(data) = self.catalog_path.clone() else {
@@ -139,6 +217,72 @@ impl WorkbenchShell {
         cx.notify();
     }
 
+    /// Keys for a focused project control. `false` leaves the key to the page.
+    pub(super) fn project_key(
+        &mut self,
+        (index, control): (usize, Control),
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = &event.keystroke;
+        let Some(entry) = self
+            .settings
+            .page
+            .as_ref()
+            .and_then(|p| p.projects.entries.get(index))
+        else {
+            return false;
+        };
+        let field = match control {
+            Control::Setup => Some(entry.setup.clone()),
+            Control::Archive => Some(entry.archive.clone()),
+            _ => None,
+        };
+        let settings = &entry.listed.project.settings;
+        let (source, run) = (
+            source_of(settings),
+            RunPolicy::resolve(settings.run.as_deref()),
+        );
+        let step = match key.key.as_str() {
+            "left" => Some(2),
+            "right" | "enter" | "space" => Some(1),
+            _ => None,
+        };
+        let activate = matches!(key.key.as_str(), "enter" | "space");
+        match (control, field) {
+            (_, Some(field)) if activate => orca_ui::text_field::focus_field(&field, window, cx),
+            (_, Some(field)) => {
+                let Some(typed) = key.key_char.clone() else {
+                    return false;
+                };
+                if matches!(key.key.as_str(), "tab" | "escape") {
+                    return false;
+                }
+                orca_ui::text_field::focus_field(&field, window, cx);
+                field.update(cx, |f, cx| f.insert_text(&typed, false, cx));
+            }
+            (Control::Source, None) => {
+                let Some(step) = step else { return false };
+                self.change_project(index, Change::Source(next(&SOURCES, source, step)), cx);
+            }
+            (Control::Run, None) => {
+                let Some(step) = step else { return false };
+                self.change_project(index, Change::Run(next(&RUNS, run, step)), cx);
+            }
+            (Control::Save, None) if activate && !event.is_held => {
+                self.change_project(index, Change::Scripts, cx);
+            }
+            (Control::Forget, None) if activate && !event.is_held => {
+                self.change_project(index, Change::Forget, cx);
+            }
+            _ => return false,
+        }
+        cx.stop_propagation();
+        cx.notify();
+        true
+    }
+
     fn choice_row<T: Copy + PartialEq + 'static>(
         &self,
         id: (&'static str, usize),
@@ -147,7 +291,7 @@ impl WorkbenchShell {
         change: fn(T) -> Change,
         theme: &OrcaTheme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> gpui::Div {
         let mut row = div().flex().flex_shrink_0().gap(px(4.0));
         for (n, (value, label)) in options.iter().enumerate() {
             let (value, index) = (*value, id.1);
@@ -165,7 +309,7 @@ impl WorkbenchShell {
                     })),
             );
         }
-        row.into_any_element()
+        row
     }
 
     fn button(
@@ -175,7 +319,7 @@ impl WorkbenchShell {
         change: Change,
         theme: &OrcaTheme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> gpui::Div {
         let index = id.1;
         let el = div()
             .id(id)
@@ -190,66 +334,66 @@ impl WorkbenchShell {
             }));
         #[cfg(feature = "gate")]
         let el = el.child(crate::gate_bounds::probe(id.0));
-        el.into_any_element()
+        div().child(el)
     }
 
+    /// One card per project that has a control on screen.
     pub(super) fn project_cards(
         &self,
         state: &State,
+        shown: &[(usize, Control)],
+        focused: Option<(usize, Control)>,
         theme: &OrcaTheme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut column = div().flex().flex_col().gap(px(24.0)).w_full();
-        if let Some(failure) = &state.failure {
-            column = column.child(div().text_color(theme.destructive()).child(failure.clone()));
-        }
-        if state.entries.is_empty() {
-            column = column.child(
-                div()
-                    .text_color(theme.muted_foreground())
-                    .child("No local git projects yet."),
-            );
-        }
+    ) -> Vec<AnyElement> {
+        let mut cards = Vec::new();
         for (index, entry) in state.entries.iter().enumerate() {
             let settings = &entry.listed.project.settings;
-            let source = Source::resolve(
-                settings.source.as_deref(),
-                !(settings.setup.trim().is_empty() && settings.archive.trim().is_empty()),
-            );
-            let run = RunPolicy::resolve(settings.run.as_deref());
-            let field = |f: &Entity<TextField>| div().w(px(320.0)).child(f.clone());
-            let mut card = SettingsGroup::new()
-                .title(entry.listed.project.name.clone())
-                .row(SettingsRow::new(
-                    "Command source",
-                    self.choice_row(
-                        ("source", index),
-                        &SOURCES,
-                        source,
-                        Change::Source,
-                        theme,
-                        cx,
+            let mut card = SettingsGroup::new().title(entry.listed.project.name.clone());
+            let mut rows = 0;
+            for &(_, control) in shown.iter().filter(|(i, _)| *i == index) {
+                let (label, element) = match control {
+                    Control::Source => (
+                        "Command source",
+                        self.choice_row(
+                            ("source", index),
+                            &SOURCES,
+                            source_of(settings),
+                            Change::Source,
+                            theme,
+                            cx,
+                        ),
                     ),
-                ))
-                .row(SettingsRow::new(
-                    "When to run setup",
-                    self.choice_row(("run", index), &RUNS, run, Change::Run, theme, cx),
-                ))
-                .row(SettingsRow::new("Setup script", field(&entry.setup)))
-                .row(SettingsRow::new("Archive script", field(&entry.archive)))
-                .row(SettingsRow::new(
-                    "Local scripts",
-                    self.button(
-                        ("project-save", index),
-                        "Save scripts",
-                        Change::Scripts,
-                        theme,
-                        cx,
+                    Control::Run => (
+                        "When to run setup",
+                        self.choice_row(
+                            ("run", index),
+                            &RUNS,
+                            RunPolicy::resolve(settings.run.as_deref()),
+                            Change::Run,
+                            theme,
+                            cx,
+                        ),
                     ),
-                ));
-            if entry.listed.approved {
-                card = card.row(
-                    SettingsRow::new(
+                    Control::Setup => (
+                        "Setup script",
+                        div().w(px(320.0)).child(entry.setup.clone()),
+                    ),
+                    Control::Archive => (
+                        "Archive script",
+                        div().w(px(320.0)).child(entry.archive.clone()),
+                    ),
+                    Control::Save => (
+                        "Local scripts",
+                        self.button(
+                            ("project-save", index),
+                            "Save scripts",
+                            Change::Scripts,
+                            theme,
+                            cx,
+                        ),
+                    ),
+                    Control::Forget => (
                         "orca.yaml approval",
                         self.button(
                             ("project-forget", index),
@@ -258,14 +402,63 @@ impl WorkbenchShell {
                             theme,
                             cx,
                         ),
-                    )
-                    .description("Approved scripts run without asking."),
-                );
+                    ),
+                };
+                let ring = element
+                    .id(("project-control", index * 10 + control as usize))
+                    .rounded(px(theme.radii().md))
+                    .border_2()
+                    .border_color(if focused == Some((index, control)) {
+                        theme.ring()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |shell, _, _, cx| {
+                            shell.focus_project((index, control), cx);
+                        }),
+                    );
+                let row = SettingsRow::new(label, ring);
+                card = card.row(if control == Control::Forget {
+                    row.description("Approved scripts run without asking.")
+                } else {
+                    row
+                });
+                rows += 1;
             }
-            column = column.child(card.build(theme));
+            if rows > 0 {
+                cards.push(card.build(theme));
+            }
         }
-        column.into_any_element()
+        cards
     }
+
+    /// The message above the cards: a load or save failure, or that there is nothing to show.
+    pub(super) fn project_notice(state: &State, theme: &OrcaTheme) -> Option<AnyElement> {
+        let (text, color) = match &state.failure {
+            Some(failure) => (failure.clone(), theme.destructive()),
+            None if state.entries.is_empty() => (
+                "No local git projects yet.".to_owned(),
+                theme.muted_foreground(),
+            ),
+            None => return None,
+        };
+        Some(div().text_color(color).child(text).into_any_element())
+    }
+}
+
+fn source_of(settings: &orca_setup::policy::Settings) -> Source {
+    Source::resolve(
+        settings.source.as_deref(),
+        !(settings.setup.trim().is_empty() && settings.archive.trim().is_empty()),
+    )
+}
+
+/// The option `step` places after `current`, wrapping.
+fn next<T: Copy + PartialEq>(options: &[(T, &str); 3], current: T, step: usize) -> T {
+    let at = options.iter().position(|o| o.0 == current).unwrap_or(0);
+    options[(at + step) % options.len()].0
 }
 
 fn write(data: PathBuf, project: &project::Project, change: Change) -> Result<(), String> {

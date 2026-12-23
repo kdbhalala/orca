@@ -78,6 +78,7 @@ async fn ask(
                 focus,
                 return_focus,
                 scroll: ScrollHandle::new(),
+                focused: 0,
             });
             cx.notify();
         })
@@ -203,6 +204,10 @@ pub(crate) async fn after_create(
     record: WorkspaceRecord,
     mut answer: Answer,
 ) -> Result<Launch, String> {
+    #[cfg(feature = "gate")]
+    if let Ok(Some(hold)) = shell.update(cx, |shell, _| shell.scripts.launch_hold.take()) {
+        let _ = hold.await;
+    }
     let Some(plan) = answer.plan.take() else {
         return Ok(Launch::default());
     };
@@ -261,6 +266,14 @@ pub(crate) enum Archived {
 }
 
 impl WorkbenchShell {
+    /// Holds the next create between its selection and its setup, so a journey can switch away.
+    #[cfg(feature = "gate")]
+    pub fn gate_hold_launch(&mut self) -> oneshot::Sender<()> {
+        let (release, hold) = oneshot::channel();
+        self.scripts.launch_hold = Some(hold);
+        release
+    }
+
     /// The workspace exists, but its scripts could not be prepared.
     pub(crate) fn scripts_failed(
         &mut self,
@@ -280,6 +293,7 @@ impl WorkbenchShell {
             focus,
             return_focus,
             scroll: ScrollHandle::new(),
+            focused: 0,
         });
         cx.notify();
     }
