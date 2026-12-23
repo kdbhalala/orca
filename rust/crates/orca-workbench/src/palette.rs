@@ -1,3 +1,4 @@
+use crate::scripts;
 use crate::*;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
@@ -209,6 +210,13 @@ impl WorkbenchShell {
             cx.stop_propagation();
             return;
         }
+        if self.scripts.prompt.is_some() {
+            if k.key == "escape" {
+                self.answer_script_prompt(crate::scripts::prompt::Choice::Cancel, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.dialog.is_none() && self.confirm.is_none() && self.settings.page.is_some() {
             self.settings_key(e, w, cx);
             return;
@@ -282,16 +290,53 @@ impl WorkbenchShell {
             let (path, base, name, git) = (d.query.clone(), d.base.clone(), d.name.clone(), d.git);
             let root = self.catalog_path.clone();
             let alias = d.host.checked_sub(1).and_then(|i| d.hosts.get(i)).cloned();
-            let job = cx.background_spawn(async move {
-                let git = git.then_some((base.as_str(), name.as_str()));
-                let root = root?;
-                match alias {
-                    Some(a) => crate::remote::create(&root, &a, &path, git),
-                    None => catalog::create(&root, &path, git),
-                }
-            });
             cx.spawn_in(w, async move |weak, cx| {
-                let result = job.await;
+                let data = root.clone();
+                // A local worktree's scripts are agreed before anything is created.
+                let planned = match (&data, git && alias.is_none()) {
+                    (Ok(data), true) => {
+                        let (data, path, base) = (data.clone(), path.clone(), base.clone());
+                        cx.background_executor()
+                            .spawn(async move { scripts::create::plan(&data, &path, &base) })
+                            .await
+                    }
+                    _ => Ok(None),
+                };
+                let answered = match (planned, &data) {
+                    (Ok(plan), Ok(data)) => {
+                        scripts::flow::before_create(&weak, cx, data.clone(), plan).await
+                    }
+                    (Ok(_), Err(e)) => Err(e.clone()),
+                    (Err(e), _) => Err(e),
+                };
+                let (result, answer) = match answered {
+                    Ok(Some(answer)) => {
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let git = git.then_some((base.as_str(), name.as_str()));
+                                let root = root?;
+                                match alias {
+                                    Some(a) => crate::remote::create(&root, &a, &path, git),
+                                    None => catalog::create(&root, &path, git),
+                                }
+                            })
+                            .await;
+                        (result, Some(answer))
+                    }
+                    Ok(None) => {
+                        let _ = weak.update(cx, |shell, cx| {
+                            if let Some(d) = shell.dialog.as_mut() {
+                                d.busy = false;
+                                d.focus_pending = Some(d.field);
+                                cx.notify();
+                            }
+                        });
+                        return;
+                    }
+                    Err(e) => (Err(e), None),
+                };
+                let created = result.as_ref().ok().cloned();
                 let _ = cx.update(|w, cx| {
                     let _ = weak.update(cx, |shell, cx| {
                         cx.notify();
@@ -350,6 +395,19 @@ impl WorkbenchShell {
                         shell.restore_focus(None, w, cx);
                     });
                 });
+                if let (Some(record), Some(answer), Ok(data)) = (created, answer, data) {
+                    let id = record.id.clone();
+                    let launch =
+                        scripts::flow::after_create(&weak, cx, data, record, answer).await;
+                    let _ = cx.update(|w, cx| {
+                        let _ = weak.update(cx, |shell, cx| match launch {
+                            Ok(launch) => shell
+                                .tab_groups
+                                .update(cx, |tabs, cx| tabs.open_launch(&id, &launch, w, cx)),
+                            Err(e) => shell.scripts_failed(e, w, cx),
+                        });
+                    });
+                }
             })
             .detach();
             cx.notify();

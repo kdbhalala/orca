@@ -44,6 +44,7 @@ pub mod gate_bounds;
 pub mod palette;
 mod remote;
 mod remote_image;
+pub mod scripts;
 pub mod review;
 pub mod right_sidebar;
 pub mod right_sidebar_state;

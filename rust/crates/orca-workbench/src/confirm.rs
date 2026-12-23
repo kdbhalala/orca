@@ -10,12 +10,18 @@ use orca_ui::primitives::{Button, ButtonVariant, Dialog as Surface};
 
 use crate::catalog::{self, WorktreeRemovalCheck};
 use crate::data_source::WorkspaceRecord;
+use crate::scripts::{self, flow::Archived};
 use crate::workbench::WorkbenchShell;
 use crate::workspace_tabs::PendingCloseTab;
 
 #[cfg(feature = "gate")]
 fn clear_confirm_probes() {
-    for id in ["confirm-accept", "confirm-force", "confirm-cancel"] {
+    for id in [
+        "confirm-accept",
+        "confirm-force",
+        "confirm-anyway",
+        "confirm-cancel",
+    ] {
         crate::gate_bounds::remove(id);
     }
 }
@@ -104,6 +110,7 @@ impl WorkbenchShell {
             .tab_groups
             .read(cx)
             .dirty_editor_count(ws_id.as_ref(), cx);
+        self.scripts.archive_failed = None;
         let ws_for_check = record.clone();
         self.confirm = Some(ConfirmDialog::RemoveWorkspace {
             record,
@@ -170,10 +177,42 @@ impl WorkbenchShell {
         *busy = true;
         let ws = record.clone();
         let root = self.catalog_path.clone();
+        // "Delete anyway" skips the script that just failed.
+        let skip_archive = self.scripts.archive_failed.take().is_some();
         // Keep tabs and terminals alive until catalog::remove succeeds!
-        let job = cx.background_spawn(async move { catalog::remove(&root?, &ws, force) });
         cx.spawn_in(window, async move |weak, cx| {
-            let result = job.await;
+            let result = match root {
+                Ok(root) => {
+                    let archived = if skip_archive {
+                        Archived::Proceed
+                    } else {
+                        scripts::flow::archive(&weak, cx, root.clone(), ws.clone()).await
+                    };
+                    match archived {
+                        Archived::Proceed => {
+                            cx.background_executor()
+                                .spawn(async move { catalog::remove(&root, &ws, force) })
+                                .await
+                        }
+                        Archived::Failed(reason) => {
+                            let _ = weak.update(cx, |shell, _| {
+                                shell.scripts.archive_failed = Some(force);
+                            });
+                            Err(reason)
+                        }
+                        Archived::Abandon => {
+                            let _ = weak.update(cx, |shell, cx| {
+                                #[cfg(feature = "gate")]
+                                clear_confirm_probes();
+                                shell.confirm = None;
+                                cx.notify();
+                            });
+                            return;
+                        }
+                    }
+                }
+                Err(e) => Err(e),
+            };
             let _ = cx.update(|w, cx| {
                 let _ = weak.update(cx, |shell, cx| {
                     let ws_id = match shell.confirm.as_ref() {
@@ -252,6 +291,8 @@ impl WorkbenchShell {
                         clear_confirm_probes();
                         s.confirm = None;
                         cx.notify();
+                    } else {
+                        s.cancel_archive();
                     }
                 }));
             #[cfg(feature = "gate")]
@@ -502,7 +543,30 @@ impl WorkbenchShell {
                             .child(err.clone()),
                     );
                 }
-                let action = if can_force {
+                if *busy && self.scripts.archive_cancel.is_some() {
+                    col = col.child(
+                        div()
+                            .text_size(px(t.styleguide.subtext_font_px))
+                            .text_color(t.muted_foreground())
+                            .child("Running the archive script. Cancel stops it."),
+                    );
+                }
+                let action = if let Some(force) = self.scripts.archive_failed.filter(|_| !*busy) {
+                    let el = div()
+                        .id("confirm-anyway")
+                        .relative()
+                        .child(
+                            Button::new("confirm-anyway-btn", "Delete anyway")
+                                .variant(ButtonVariant::Destructive)
+                                .build(t),
+                        )
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.confirm_remove_workspace(force, w, cx);
+                        }));
+                    #[cfg(feature = "gate")]
+                    let el = el.child(crate::gate_bounds::probe("confirm-anyway"));
+                    Some(el)
+                } else if can_force {
                     let el = div()
                         .id("confirm-force")
                         .relative()

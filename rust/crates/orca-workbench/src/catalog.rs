@@ -70,8 +70,13 @@ pub fn create(
             let oid = repo.base(base).await.map_err(err)?;
             let dst = repo.create(parent, name, None, &oid).await.map_err(err)?;
             rollback = Some((dst.clone(), branch.clone(), oid));
+            // An imported project keeps its own id, so its settings and approvals still apply.
+            let repo_id = crate::scripts::project::repo_id_for_path(&catalog, &path);
             let id = orca_core::ids::WorktreeId::compose(
-                path.to_str().ok_or("Invalid repository path")?,
+                &repo_id.map_or_else(
+                    || path.to_str().map(str::to_owned).ok_or("Invalid repository path"),
+                    Ok,
+                )?,
                 dst.to_str().ok_or("Invalid worktree path")?,
             )
             .as_str()
@@ -162,7 +167,7 @@ pub fn check_removal(ws: &WorkspaceRecord) -> Result<WorktreeRemovalCheck, Strin
     if !wt_path.exists() {
         return Ok(WorktreeRemovalCheck::Missing);
     }
-    let repo_root = Path::new(&parsed.repo_id);
+    let repo_root = &crate::scripts::project::repo_root(&parsed.repo_id);
     runtime()?.block_on(async {
         let runner = orca_git::GitRunner::default();
         let Some(repo) = orca_git::worktrees::Worktrees::open(&runner, Some(repo_root))
@@ -222,7 +227,7 @@ pub fn remove(root: &Path, ws: &WorkspaceRecord, force: bool) -> Result<(), Stri
         if ws.kind == WorkspaceEntryKind::GitWorktree && ws.host_kind == HostKind::Local {
             let parsed = orca_core::ids::WorktreeId::split_raw(ws.id.as_ref())
                 .ok_or("Invalid worktree ID")?;
-            let repo_root = Path::new(&parsed.repo_id);
+            let repo_root = &crate::scripts::project::repo_root_in(root, &parsed.repo_id).await;
             let wt_path = Path::new(&parsed.worktree_path);
             if wt_path.exists() {
                 let runner = orca_git::GitRunner::default();
