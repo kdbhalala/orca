@@ -51,6 +51,8 @@ A crash loses at most the last 75 ms of streamed text. At the next open, running
 
 ## RPC
 
+A reply cuts long strings in an item over 256 KiB and marks it `truncated`. If the item is still over 256 KiB, a note replaces its body.
+
 `agentSession.*` is not served. Its history, state and list replies (`shared/agent-session/agent-session-wire*.ts`) need session records, submissions, queue state and capabilities that orcad does not store. A partial reply would not be exact.
 
 - `claudeChat.chats {workspaceId?}`: newest first.
