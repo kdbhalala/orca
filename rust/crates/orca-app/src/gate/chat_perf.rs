@@ -124,6 +124,7 @@ impl Gate {
         self.frame(cx)?;
         self.pause(Duration::from_secs(1), cx).await;
         let before = rss_mib()?;
+        eprintln!("step open");
         self.open_earlier(1, cx).await?;
         self.pause(Duration::from_secs(1), cx).await;
         println!("rss_1000 {}", rss_mib()? - before);
@@ -131,6 +132,7 @@ impl Gate {
         self.pause(Duration::from_secs(1), cx).await;
         self.shot("chat-5000", cx)?;
 
+        eprintln!("step scroll");
         let size = self.window.update(cx, |_, w, _| w.viewport_size())?;
         let middle = point(size.width / 2., size.height / 3.);
         let mut scroll = vec![];
@@ -141,6 +143,7 @@ impl Gate {
         }
         println!("scroll_frames {scroll:?}");
 
+        eprintln!("step keys");
         self.new_chat(cx).await?;
         let mut keys = vec![];
         for _ in 0..200 {
@@ -154,6 +157,15 @@ impl Gate {
 
         self.open_earlier(0, cx).await?;
         self.pause(Duration::from_secs(1), cx).await;
+        // Opening from the list leaves the keyboard outside the composer.
+        gate_bounds::clear();
+        self.window.update(cx, |_, w, _| w.refresh())?;
+        self.frame(cx)?;
+        let composer =
+            gate_bounds::get("chat-composer").ok_or_else(|| anyhow::anyhow!("No composer"))?;
+        let at = composer.origin + point(px(20.), composer.size.height / 2.);
+        self.click_at(at, cx)?;
+        eprintln!("step flood");
         for ch in "flood".chars() {
             let mut key = Keystroke::parse("a").map_err(|e| anyhow::anyhow!("{e}"))?;
             key.key = ch.to_string();
