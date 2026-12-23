@@ -324,6 +324,23 @@ impl ChatView {
             })
             .map(|(i, _)| i)
             .collect();
+        // Rows added above leave the list's index where it was: hold the row in view instead.
+        let prepended = self
+            .rows
+            .first()
+            .is_some_and(|f| rows.iter().position(|r| r.key == f.key) > Some(0));
+        let top = self.list.logical_scroll_top();
+        let held = self
+            .rows
+            .get(top.item_ix)
+            .filter(|_| prepended)
+            .and_then(|row| {
+                let ix = rows.iter().position(|r| r.key == row.key)?;
+                Some(ListOffset {
+                    item_ix: ix,
+                    offset_in_item: top.offset_in_item,
+                })
+            });
         if self.rows.is_empty() {
             self.list.reset(rows.len());
             self.list.set_follow_mode(FollowMode::Tail);
@@ -332,6 +349,9 @@ impl ChatView {
         }
         for i in remeasure {
             self.list.remeasure_items(i..i + 1);
+        }
+        if let Some(held) = held {
+            self.list.scroll_to(held);
         }
         self.rows = rows;
         cx.notify();
