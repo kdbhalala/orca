@@ -28,6 +28,8 @@ const CHILD_LIMIT: usize = 20;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Host {
     pub subfolder: Option<String>,
+    /// The port `glab` has for the host. A remote's own port is never sent a request.
+    pub port: Option<u16>,
 }
 
 /// Looks `repo`'s host up in `glab auth status` output. A configured host with a port matches only
@@ -59,9 +61,12 @@ pub fn glab_host(status: &str, repo: &RemoteRepo) -> Option<Host> {
                 host.subfolder = (!folder.is_empty()).then(|| folder.to_owned());
             }
         } else {
-            inside = matches(detail.trim_end_matches(':'));
+            let known = detail.trim_end_matches(':');
+            inside = matches(known);
             if inside {
-                found.get_or_insert_default();
+                let port = known.rsplit_once(':').and_then(|(_, p)| p.parse().ok());
+                let host = found.get_or_insert_default();
+                host.port = host.port.or(port);
             }
         }
     }
@@ -69,9 +74,11 @@ pub fn glab_host(status: &str, repo: &RemoteRepo) -> Option<Host> {
 }
 
 impl Host {
-    /// An `http(s)` clone URL includes the mount; the API project path starts after it.
+    /// `repo` as the API sees it: on the port `glab` is configured for, and below the mount an
+    /// `http(s)` clone URL includes.
     #[must_use]
-    pub fn strip(&self, mut repo: RemoteRepo) -> RemoteRepo {
+    pub fn apply(&self, mut repo: RemoteRepo) -> RemoteRepo {
+        repo.port = self.port;
         if let Some(folder) = &self.subfolder
             && repo.http
             && let Some(rest) = repo.owner.strip_prefix(&format!("{folder}/"))

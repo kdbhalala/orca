@@ -4,8 +4,8 @@ use gpui::{
     div, px,
 };
 use orca_git::review::{
-    Branch, BranchReview, CheckStatus, Decision, LocalError, Mergeable, Review, ReviewError,
-    ReviewState,
+    Branch, BranchReview, CheckStatus, Decision, LocalError, Mergeable, Provider, Review,
+    ReviewError, ReviewState,
 };
 use orca_os::desktop::DesktopPermit;
 use orca_ui::primitives::{Badge, BadgeVariant, Button, ButtonSize, ButtonVariant};
@@ -118,14 +118,6 @@ impl ChecksPanel {
             Target::Local(_) => {}
         }
         match &self.loaded {
-            None if self.rate_limited() => vec![
-                state(
-                    "Rate limited",
-                    ReviewError::RateLimited { resets_at: None }.to_string(),
-                    theme,
-                )
-                .into_any_element(),
-            ],
             None => vec![note("Loading…", theme.muted_foreground(), theme).into_any_element()],
             Some(Loaded::Local(error)) => {
                 let title = match error {
@@ -136,8 +128,11 @@ impl ChecksPanel {
                 };
                 vec![state(title, error.to_string(), theme).into_any_element()]
             }
-            Some(Loaded::Failed(error)) => {
+            Some(Loaded::Failed(error, provider)) => {
                 let title = match error {
+                    ReviewError::CliMissing if *provider == Provider::GitLab => {
+                        "GitLab CLI not found"
+                    }
                     ReviewError::CliMissing => "GitHub CLI not found",
                     ReviewError::SignedOut => "Signed out",
                     ReviewError::RateLimited { .. } => "Rate limited",
@@ -145,12 +140,12 @@ impl ChecksPanel {
                     ReviewError::Unsupported => "Not supported yet",
                     _ => "Could not load checks",
                 };
-                vec![state(title, error.to_string(), theme).into_any_element()]
+                vec![state(title, error.message(*provider), theme).into_any_element()]
             }
-            Some(Loaded::Review(branch, data)) => match (&self.form, &data.review) {
-                (Some(_), _) => self.form_view(branch, theme, cx),
+            Some(Loaded::Review(branch, data, provider)) => match (&self.form, &data.review) {
+                (Some(_), _) => self.form_view(branch, *provider, theme, cx),
                 (None, Some(review)) => self.review_view(branch, data, review, theme, cx),
-                (None, None) => self.empty_view(branch, data, theme, cx),
+                (None, None) => self.empty_view(branch, data, *provider, theme, cx),
             },
         }
     }
@@ -189,6 +184,7 @@ impl ChecksPanel {
         &self,
         branch: &Branch,
         data: &BranchReview,
+        provider: Provider,
         theme: &OrcaTheme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -198,14 +194,14 @@ impl ChecksPanel {
             if default {
                 "This is the default branch.".to_owned()
             } else {
-                format!("No pull request for {}.", branch.head)
+                format!("No {} for {}.", provider.noun(), branch.head)
             },
             theme,
         );
         if !default && branch.pushed {
             card = card.child(action(
                 "checks-new",
-                "Create pull request",
+                format!("Create {}", provider.noun()),
                 ButtonVariant::Default,
                 theme,
                 cx,
@@ -222,6 +218,7 @@ impl ChecksPanel {
     fn form_view(
         &self,
         branch: &Branch,
+        provider: Provider,
         theme: &OrcaTheme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -230,7 +227,7 @@ impl ChecksPanel {
         };
         let mut out = vec![
             note(
-                format!("New pull request from {}", branch.head),
+                format!("New {} from {}", provider.noun(), branch.head),
                 theme.foreground(),
                 theme,
             )
@@ -314,7 +311,8 @@ impl ChecksPanel {
                     theme,
                     cx,
                     move |panel, _, cx| {
-                        panel.write(Write::Create(create_branch.clone(), new.clone()), cx);
+                        let write = Write::Create(create_branch.clone(), new.clone(), provider);
+                        panel.write(write, cx);
                     },
                 ))
                 .into_any_element(),
@@ -348,7 +346,7 @@ impl ChecksPanel {
             .items_center()
             .gap(px(6.0))
             .child(
-                Badge::new(format!("#{}", review.number))
+                Badge::new(review.label())
                     .variant(BadgeVariant::CompactMuted)
                     .build(theme),
             )
@@ -393,11 +391,16 @@ impl ChecksPanel {
                 move |panel, _, cx| panel.write(Write::Ready(ready.clone()), cx),
             ));
         }
+        let gitlab = review.provider == Provider::GitLab;
         if review.state == ReviewState::Open && review.has_rerunnable_checks() {
             let rerun = review.clone();
             actions = actions.child(action(
                 "checks-rerun",
-                "Rerun failed checks",
+                if gitlab {
+                    "Retry failed jobs"
+                } else {
+                    "Rerun failed checks"
+                },
                 ButtonVariant::Outline,
                 theme,
                 cx,
@@ -431,6 +434,7 @@ impl ChecksPanel {
                 CheckStatus::Cancelled => (LucideIcon::Minus, theme.destructive()),
                 CheckStatus::ActionRequired => (LucideIcon::AlertTriangle, theme.git_modified()),
                 CheckStatus::Pending => (LucideIcon::Loader2, theme.git_modified()),
+                CheckStatus::Warning => (LucideIcon::AlertTriangle, theme.git_modified()),
                 CheckStatus::Passed => (LucideIcon::Check, theme.status_success()),
                 CheckStatus::Skipped => (LucideIcon::Minus, theme.muted_foreground()),
             };
@@ -439,6 +443,7 @@ impl ChecksPanel {
                 CheckStatus::Cancelled => "Cancelled",
                 CheckStatus::ActionRequired => "Needs action",
                 CheckStatus::Pending => "Running",
+                CheckStatus::Warning => "Failed, allowed",
                 CheckStatus::Passed => "Passed",
                 CheckStatus::Skipped => "Skipped",
             };
@@ -477,14 +482,18 @@ impl ChecksPanel {
             );
         }
         if review.checks.is_empty() {
-            out.push(
-                note("No checks reported.", theme.muted_foreground(), theme).into_any_element(),
-            );
+            let text = if gitlab {
+                "No pipeline jobs reported."
+            } else {
+                "No checks reported."
+            };
+            out.push(note(text, theme.muted_foreground(), theme).into_any_element());
         }
         if review.checks_truncated {
+            let what = if gitlab { "jobs" } else { "checks" };
             out.push(
                 note(
-                    "More checks exist. Open in browser to see all.",
+                    format!("More {what} exist. Open in browser to see all."),
                     theme.muted_foreground(),
                     theme,
                 )

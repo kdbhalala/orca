@@ -303,6 +303,7 @@ pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::R
         "golden-preflight" => settings::preflight(gate, cx).await,
         "golden-settings-persist" => settings::run(gate, cx).await,
         "golden-review-checks" => checks::run(gate, cx).await,
+        "golden-gitlab-checks" => checks::run_gitlab(gate, cx).await,
         "golden-fresh-profile-terminal" => fresh_profile_terminal(gate, cx).await,
         "golden-shell-command" => shell_command(gate, cx).await,
         "golden-agent-tui-launch" => agent_tui_launch(gate, cx).await,

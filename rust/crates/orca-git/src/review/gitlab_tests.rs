@@ -52,7 +52,12 @@ fn nested_groups_ports_and_hosts_glab_knows() {
         "git.corp.example:8443\n  x Failed\n  ✓ Subfolder: gitlab\nother.example\n  Logged in\n";
     let https = repo("https://git.corp.example:8443/gitlab/group/app.git");
     let host = glab_host(status, &https).expect("same port");
-    assert_eq!(host.strip(https).path(), "group/app");
+    let applied = host.apply(https);
+    assert_eq!(applied.path(), "group/app");
+    assert_eq!(applied.web_host(), "git.corp.example:8443");
+    let hostile = repo("https://git.corp.example:9999/group/app.git");
+    let portless = glab_host("git.corp.example\n", &hostile).expect("any port");
+    assert_eq!(portless.apply(hostile).web_host(), "git.corp.example");
     assert_eq!(
         glab_host(status, &repo("https://git.corp.example:9/g/a")),
         None

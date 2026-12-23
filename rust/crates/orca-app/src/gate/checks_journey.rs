@@ -1,5 +1,5 @@
 //! See a review with its failed check first, rerun it, then merge through the confirm dialog.
-//! `gh` is the fake script `bench/journeys.py` puts on PATH; nothing real is called.
+//! `gh` and `glab` are fake scripts `bench/journeys.py` puts on PATH; nothing real is called.
 
 use std::path::PathBuf;
 
@@ -168,6 +168,100 @@ pub(super) async fn run(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
         println!("idle_ready");
         gate.pause(std::time::Duration::from_secs(70), cx).await;
     }
+    Ok(())
+}
+
+/// A self-managed GitLab with a nested group: the failed job first, retry it, then merge through
+/// the confirm dialog. `glab` is the fake script `bench/journeys.py` puts on PATH.
+pub(super) async fn run_gitlab(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
+    let state = PathBuf::from(
+        std::env::var_os("GATE_GLAB_STATE")
+            .ok_or_else(|| anyhow::anyhow!("Missing GATE_GLAB_STATE"))?,
+    );
+    let calls = || std::fs::read_to_string(state.join("calls")).unwrap_or_default();
+    let repo = repo_env()?;
+    gate.create_worktree_via_ui(&repo, "main", "topic", cx)
+        .await?;
+    let worktree = repo
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("no parent"))?
+        .join("topic");
+    let branch = git_output(&worktree, &["symbolic-ref", "--short", "HEAD"])?;
+    git_output(
+        &worktree,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@git.corp.example:acme/platform/widgets.git",
+        ],
+    )?;
+    git_output(
+        &worktree,
+        &[
+            "update-ref",
+            &format!("refs/remotes/origin/{}", branch.trim()),
+            "HEAD",
+        ],
+    )?;
+    anyhow::ensure!(calls().is_empty(), "glab ran while the tab was hidden");
+    gate.window.update(cx, |shell, _, cx| {
+        shell
+            .checks
+            .update(cx, |panel, cx| panel.set_window_active(true, cx));
+    })?;
+    gate.click("rsb-tab-Checks", cx).await?;
+    let text = expect(gate, "check Failed lint", cx).await?;
+    anyhow::ensure!(
+        text.contains("!12")
+            && text.find("check Failed lint") < text.find("check Warning audit")
+            && text.find("check Warning audit") < text.find("check Passed build"),
+        "Wrong order:\n{text}"
+    );
+
+    for theme in ["dark", "light"] {
+        if theme == "light" {
+            settings::theme(gate, "up", cx)?;
+        }
+        for (mode, needle) in [
+            ("mixed", "check Failed lint"),
+            ("none", "no review"),
+            ("signedout", "is signed out"),
+        ] {
+            show(gate, &state, mode, needle, cx).await?;
+            gate.shot(&format!("gitlab-{mode}-{theme}"), cx)?;
+            if mode == "none" {
+                gate.click("checks-new", cx).await?;
+                gate.frame(cx)?;
+                gate.shot(&format!("gitlab-create-{theme}"), cx)?;
+                gate.click("checks-cancel", cx).await?;
+            }
+        }
+    }
+    settings::theme(gate, "down", cx)?;
+    show(gate, &state, "mixed", "check Failed lint", cx).await?;
+
+    gate.click("checks-rerun", cx).await?;
+    expect(gate, "check Passed lint", cx).await?;
+    // The failed job and the allowed failure, once each, as GitLab's own retry does.
+    for job in ["/jobs/2/retry", "/jobs/4/retry"] {
+        anyhow::ensure!(calls().matches(job).count() == 1, "{}", calls());
+    }
+
+    gate.click("checks-merge", cx).await?;
+    gate.frame(cx)?;
+    anyhow::ensure!(!calls().contains("-X PUT"), "Merged without confirming");
+    gate.shot("gitlab-confirm", cx)?;
+    gate.click("confirm-accept", cx).await?;
+    expect(gate, "Merged", cx).await?;
+    let calls = calls();
+    anyhow::ensure!(calls.matches("-X PUT").count() == 1, "{calls}");
+    let body = std::fs::read_to_string(state.join("merge-body"))?;
+    let head = git_output(&worktree, &["rev-parse", "HEAD"])?;
+    anyhow::ensure!(
+        body.contains(head.trim()) && body.contains("\"squash\":false"),
+        "{body}"
+    );
     Ok(())
 }
 

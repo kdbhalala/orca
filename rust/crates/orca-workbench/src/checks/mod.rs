@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Subscription, Task};
 use orca_git::GitRunner;
 use orca_git::review::{
-    Branch, BranchReview, Client, LocalError, MergeMethod, NewReview, Provider, Review,
+    Branch, BranchReview, Client, Host, LocalError, MergeMethod, NewReview, Provider, Review,
     ReviewError, Schedule, Ticket, provider_for_host, read_branch,
 };
 use orca_git::source_control::{Action, SourceControl};
@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 pub enum Target {
     #[default]
     Folder,
-    /// A host `gh` cannot be run on yet; never queried with this computer's account.
+    /// A host neither CLI can be run on yet; never queried with this computer's account.
     Remote(&'static str),
     Local(PathBuf),
 }
@@ -33,8 +33,18 @@ pub enum Target {
 pub(crate) enum Loaded {
     Local(LocalError),
     /// The repository read failed; the branch is known.
-    Failed(ReviewError),
-    Review(Box<Branch>, Box<BranchReview>),
+    Failed(ReviewError, Provider),
+    Review(Box<Branch>, Box<BranchReview>, Provider),
+}
+
+/// What a custom host turned out to be.
+type Detected = (Provider, Host);
+
+/// Epoch seconds until which GitHub and GitLab, in that order, refuse reads.
+type Limits = [u64; 2];
+
+fn slot(provider: Provider) -> usize {
+    usize::from(provider == Provider::GitLab)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +75,7 @@ impl Field {
 
 #[derive(Clone)]
 pub(crate) enum Write {
-    Create(Branch, NewReview),
+    Create(Branch, NewReview, Provider),
     Ready(Review),
     Rerun(Review),
     Merge(Review, MergeMethod),
@@ -102,8 +112,9 @@ pub struct ChecksPanel {
     pub(crate) focus: Option<FocusHandle>,
     schedule: Schedule,
     seen: HashMap<PathBuf, (Duration, Loaded)>,
-    /// Custom hosts `gh` was asked about.
-    hosts: HashMap<String, bool>,
+    /// Custom hosts the CLIs were asked about.
+    hosts: HashMap<String, Detected>,
+    limits: Limits,
     tab_open: bool,
     covered: bool,
     window_active: bool,
@@ -127,6 +138,7 @@ impl Default for ChecksPanel {
             schedule: Schedule::default(),
             seen: HashMap::new(),
             hosts: HashMap::new(),
+            limits: Limits::default(),
             tab_open: false,
             covered: false,
             window_active: false,
@@ -144,7 +156,7 @@ fn epoch() -> u64 {
         .as_secs()
 }
 
-/// Git and `gh` run off the UI thread, on a runtime that lives for one job.
+/// Git and the CLIs run off the UI thread, on a runtime that lives for one job.
 fn block<T>(job: impl Future<Output = T>) -> Result<T, String> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -160,6 +172,7 @@ impl ChecksPanel {
         }
         self.cancel.cancel();
         self.schedule.reset();
+        self.schedule.unblock();
         self.form = None;
         self.notice = None;
         self.stale = None;
@@ -227,15 +240,12 @@ impl ChecksPanel {
         }
     }
 
-    pub(crate) fn rate_limited(&self) -> bool {
-        !self.schedule.blocked(epoch()).is_zero()
-    }
-
     /// The refresh button: skips the interval, never the rate limit.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.notice = None;
         // The user may have signed in to a custom host since it was last asked about.
-        self.hosts.retain(|_, known| *known);
+        self.hosts
+            .retain(|_, (provider, _)| *provider != Provider::Unsupported);
         if self.busy.is_none() {
             self.cancel.cancel();
             self.schedule.invalidate();
@@ -254,8 +264,9 @@ impl ChecksPanel {
         self.cancel = CancellationToken::new();
         let cancel = self.cancel.clone();
         let hosts = self.hosts.clone();
+        let limits = self.limits;
         let cwd = root.clone();
-        let job = cx.background_spawn(async move { block(load(cwd, hosts, cancel)) });
+        let job = cx.background_spawn(async move { block(load(cwd, hosts, limits, cancel)) });
         cx.spawn(async move |this, cx| {
             let done = job.await;
             let _ = this.update(cx, |panel, cx| panel.finish(ticket, root, done, cx));
@@ -268,35 +279,45 @@ impl ChecksPanel {
         &mut self,
         ticket: Ticket,
         root: PathBuf,
-        done: Result<(Loaded, Option<(String, bool)>), String>,
+        done: Result<(Loaded, Option<(String, Detected)>), String>,
         cx: &mut Context<Self>,
     ) {
         let (loaded, host) = done.unwrap_or_else(|_| {
             let error = ReviewError::Failed("Could not start the read.".into());
-            (Loaded::Failed(error), None)
+            (Loaded::Failed(error, Provider::GitHub), None)
         });
         self.hosts.extend(host);
         let result = match &loaded {
-            Loaded::Failed(error) => Err(error.clone()),
+            Loaded::Failed(error, _) => Err(error.clone()),
             other => Ok(pending(other)),
         };
         let quota = match &loaded {
-            Loaded::Review(_, data) => data.quota_resets_at,
+            Loaded::Review(_, data, _) => data.quota_resets_at,
             _ => None,
         };
+        match &loaded {
+            Loaded::Review(_, _, provider) => self.limits[slot(*provider)] = quota.unwrap_or(0),
+            Loaded::Failed(ReviewError::RateLimited { resets_at }, provider) => {
+                // GitLab does not say when; wait as long as the schedule does.
+                self.limits[slot(*provider)] = resets_at.unwrap_or_else(|| epoch() + 15 * 60);
+            }
+            _ => {}
+        }
         let now = self.started.elapsed();
         if !self.schedule.finish(ticket, now, epoch(), &result, quota) {
             return;
         }
         // A passing failure keeps the last review on screen, with the error above it.
-        let shown = matches!(&self.loaded, Some(Loaded::Review(_, data)) if data.review.is_some());
+        let shown =
+            matches!(&self.loaded, Some(Loaded::Review(_, data, _)) if data.review.is_some());
         match &loaded {
             Loaded::Failed(
                 error @ (ReviewError::Offline
                 | ReviewError::TimedOut
                 | ReviewError::RateLimited { .. }
                 | ReviewError::Failed(_)),
-            ) if shown => self.stale = Some(error.to_string()),
+                provider,
+            ) if shown => self.stale = Some(error.message(*provider)),
             _ => {
                 self.stale = None;
                 self.seen.insert(root, (now, loaded.clone()));
@@ -352,7 +373,7 @@ impl ChecksPanel {
         warnings: &[String],
         cx: &mut Context<Self>,
     ) {
-        let current = matches!(&self.loaded, Some(Loaded::Review(branch, data))
+        let current = matches!(&self.loaded, Some(Loaded::Review(branch, data, _))
             if data.review.as_ref().is_some_and(|r| r.number == review.number
                 && r.repo == review.repo
                 && r.head_oid == review.head_oid
@@ -409,7 +430,7 @@ impl ChecksPanel {
     }
 
     pub(crate) fn open_form(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        if let Some(Loaded::Review(branch, data)) = &self.loaded {
+        if let Some(Loaded::Review(branch, data, _)) = &self.loaded {
             let review = NewReview {
                 title: branch.subject.clone(),
                 body: String::new(),
@@ -485,12 +506,12 @@ impl ChecksPanel {
         match &self.loaded {
             None => out.push_str("loading\n"),
             Some(Loaded::Local(e)) => out.push_str(&format!("{e}\n")),
-            Some(Loaded::Failed(e)) => out.push_str(&format!("{e}\n")),
-            Some(Loaded::Review(branch, data)) => match &data.review {
+            Some(Loaded::Failed(e, p)) => out.push_str(&format!("{}\n", e.message(*p))),
+            Some(Loaded::Review(branch, data, _)) => match &data.review {
                 None => out.push_str("no review\n"),
                 Some(r) => {
                     out.push_str(&format!("pushed={}\n", branch.pushed));
-                    out.push_str(&format!("#{} {} {:?}\n", r.number, r.title, r.state));
+                    out.push_str(&format!("{} {} {:?}\n", r.label(), r.title, r.state));
                     for check in &r.checks {
                         out.push_str(&format!("check {:?} {}\n", check.status, check.name));
                     }
@@ -504,52 +525,99 @@ impl ChecksPanel {
 // Input sanitization is now shared via `orca_ui::sanitize_input`.
 
 fn pending(loaded: &Loaded) -> bool {
-    matches!(loaded, Loaded::Review(_, data)
+    matches!(loaded, Loaded::Review(_, data, _)
         if data.review.as_ref().is_some_and(Review::checks_pending))
+}
+
+/// Asks `gh`, then `glab`, whether it is configured for the branch's custom host.
+async fn detect(
+    runner: &GitRunner,
+    root: &std::path::Path,
+    branch: &Branch,
+    cancel: &CancellationToken,
+) -> Result<Detected, (ReviewError, Provider)> {
+    let mut client = Client::new(runner, root);
+    client.cancel = cancel.clone();
+    let gh_missing = match client.knows_host(&branch.head_repo.host).await {
+        Ok(true) => return Ok((Provider::GitHub, Host::default())),
+        Ok(false) => false,
+        Err(ReviewError::CliMissing) => true,
+        Err(error) => return Err((error, Provider::GitHub)),
+    };
+    let client = client.for_provider(Provider::GitLab);
+    match client.gitlab_host(&branch.head_repo).await {
+        Ok(Some(host)) => Ok((Provider::GitLab, host)),
+        Ok(None) | Err(ReviewError::CliMissing) if gh_missing => {
+            Err((ReviewError::CliMissing, Provider::GitHub))
+        }
+        Ok(None) | Err(ReviewError::CliMissing) => Ok((Provider::Unsupported, Host::default())),
+        Err(error) => Err((error, Provider::GitLab)),
+    }
 }
 
 async fn load(
     root: PathBuf,
-    hosts: HashMap<String, bool>,
+    hosts: HashMap<String, Detected>,
+    limits: Limits,
     cancel: CancellationToken,
-) -> (Loaded, Option<(String, bool)>) {
+) -> (Loaded, Option<(String, Detected)>) {
     let runner = GitRunner::default();
-    let branch = match read_branch(&runner, &root).await {
+    let mut branch = match read_branch(&runner, &root).await {
         Ok(branch) => branch,
         Err(error) => return (Loaded::Local(error), None),
     };
-    let mut client = Client::new(&runner, &root);
-    client.cancel = cancel;
-    let host = branch.head_repo.host.clone();
+    let key = branch.head_repo.web_host();
     let mut asked = None;
-    let github = match provider_for_host(&host) {
-        Provider::GitHub => true,
-        Provider::Unsupported => false,
-        Provider::AskCli => match hosts.get(&host) {
-            Some(known) => *known,
-            None => match client.knows_host(&host).await {
-                Ok(known) => {
-                    asked = Some((host, known));
-                    known
+    let (provider, host) = match provider_for_host(&branch.head_repo.host) {
+        Provider::AskCli => match hosts.get(&key) {
+            Some(known) => known.clone(),
+            None => match detect(&runner, &root, &branch, &cancel).await {
+                Ok(found) => {
+                    asked = Some((key, found.clone()));
+                    found
                 }
-                Err(error) => return (Loaded::Failed(error), None),
+                Err((error, provider)) => return (Loaded::Failed(error, provider), None),
             },
         },
+        provider => (provider, Host::default()),
     };
-    if !github {
-        return (Loaded::Failed(ReviewError::Unsupported), asked);
+    if provider == Provider::Unsupported {
+        return (Loaded::Failed(ReviewError::Unsupported, provider), asked);
     }
+    let resets_at = limits[slot(provider)];
+    if resets_at > epoch() {
+        let error = ReviewError::RateLimited {
+            resets_at: Some(resets_at),
+        };
+        return (Loaded::Failed(error, provider), asked);
+    }
+    // GitHub ignores ports: `gh` is addressed by host name.
+    if provider == Provider::GitLab {
+        branch.head_repo = host.apply(branch.head_repo);
+        branch.candidates = branch
+            .candidates
+            .into_iter()
+            .map(|repo| host.apply(repo))
+            .collect();
+    }
+    let mut client = Client::new(&runner, &root).for_provider(provider);
+    client.cancel = cancel;
     match client.read(&branch).await {
-        Ok(data) => (Loaded::Review(branch.into(), data.into()), asked),
-        Err(error) => (Loaded::Failed(error), asked),
+        Ok(data) => (Loaded::Review(branch.into(), data.into(), provider), asked),
+        Err(error) => (Loaded::Failed(error, provider), asked),
     }
 }
 
 async fn perform(root: PathBuf, write: Write) -> Result<(), String> {
     let runner = GitRunner::default();
-    let client = Client::new(&runner, &root);
+    let provider = match &write {
+        Write::Create(_, _, provider) => *provider,
+        Write::Ready(review) | Write::Rerun(review) | Write::Merge(review, _) => review.provider,
+        Write::Push(_) => Provider::GitHub,
+    };
+    let client = Client::new(&runner, &root).for_provider(provider);
     let result = match &write {
-        Write::Create(branch, new) => client.create(branch, new).await,
+        Write::Create(branch, new, _) => client.create(branch, new).await,
         Write::Ready(review) => client.mark_ready(review).await,
         Write::Rerun(review) => client.rerun_failed(review).await,
         Write::Merge(review, method) => client.merge(review, *method).await,
@@ -565,10 +633,15 @@ async fn perform(root: PathBuf, write: Write) -> Result<(), String> {
         }
     };
     result.map_err(|error| match error {
-        ReviewError::TimedOut => {
-            "GitHub did not answer. The state was read again; check it before retrying.".into()
-        }
-        other => other.to_string(),
+        ReviewError::TimedOut => format!(
+            "{} did not answer. The state was read again; check it before retrying.",
+            if provider == Provider::GitLab {
+                "GitLab"
+            } else {
+                "GitHub"
+            }
+        ),
+        other => other.message(provider),
     })
 }
 
