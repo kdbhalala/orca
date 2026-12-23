@@ -58,6 +58,7 @@ async fn ask(
     let (reply, answer) = oneshot::channel();
     let shown = cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
+            let return_focus = window.focused(cx);
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
             shell.scripts.prompt = Some(Prompt {
@@ -75,6 +76,7 @@ async fn ask(
                     .collect(),
                 reply: Some(reply),
                 focus,
+                return_focus,
                 scroll: ScrollHandle::new(),
             });
             cx.notify();
@@ -264,6 +266,7 @@ impl WorkbenchShell {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        let return_focus = window.focused(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.scripts.prompt = Some(Prompt {
@@ -273,6 +276,7 @@ impl WorkbenchShell {
             buttons: vec![(Choice::Cancel, "Close".into())],
             reply: None,
             focus,
+            return_focus,
             scroll: ScrollHandle::new(),
         });
         cx.notify();
@@ -288,8 +292,10 @@ impl WorkbenchShell {
 
 /// The last lines of a failed script, safe to show.
 fn tail(output: &str) -> String {
-    let start = output.char_indices().rev().nth(600).map_or(0, |(i, _)| i);
-    visible(&output[start..])
+    let lines: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
+    let text = lines.join("\n");
+    let start = text.char_indices().rev().nth(600).map_or(0, |(i, _)| i);
+    visible(&text[start..])
 }
 
 /// Runs a workspace's archive script before it is removed.

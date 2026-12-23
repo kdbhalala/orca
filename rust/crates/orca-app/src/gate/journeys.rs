@@ -297,6 +297,8 @@ impl Gate {
 mod agent_hooks;
 #[path = "conflict_journey.rs"]
 mod conflicts;
+#[path = "scripts_journey.rs"]
+mod scripts;
 pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
     match name {
         "golden-agent-hooks" => agent_hooks::run(gate, cx).await,
@@ -319,6 +321,7 @@ pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::R
         "golden-tab-bar-new-and-agent" => tab_bar_new_and_agent(gate, cx).await,
         "golden-worktree-remove-dirty" => worktree_remove_dirty(gate, cx).await,
         "golden-agent-status" => agent_status(gate, cx).await,
+        "golden-workspace-scripts" => scripts::run(gate, cx).await,
         other => anyhow::bail!("Unknown journey: {other}"),
     }
 }

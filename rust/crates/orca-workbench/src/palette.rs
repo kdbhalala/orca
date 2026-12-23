@@ -212,7 +212,7 @@ impl WorkbenchShell {
         }
         if self.scripts.prompt.is_some() {
             if k.key == "escape" {
-                self.answer_script_prompt(crate::scripts::prompt::Choice::Cancel, cx);
+                self.answer_script_prompt(crate::scripts::prompt::Choice::Cancel, w, cx);
             }
             cx.stop_propagation();
             return;

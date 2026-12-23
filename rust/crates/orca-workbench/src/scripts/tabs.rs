@@ -127,3 +127,24 @@ impl TabGroupTreeView {
         self.terminal_views.insert(tab_id, split);
     }
 }
+
+#[cfg(feature = "gate")]
+impl crate::WorkbenchShell {
+    /// `(title, visible text)` of the active workspace's terminal tabs, in tab order.
+    #[must_use]
+    pub fn gate_tab_texts(&self, cx: &gpui::App) -> Vec<(String, String)> {
+        let tabs = self.tab_groups.read(cx);
+        let Some(group) = tabs.layout.groups.get(&tabs.layout.focused_group_id) else {
+            return Vec::new();
+        };
+        group
+            .tabs
+            .iter()
+            .filter(|t| Some(t.workspace_id.as_ref()) == tabs.active_workspace.as_deref())
+            .filter_map(|t| {
+                let view = tabs.terminal_views.get(&t.id)?.read(cx).active_view()?;
+                Some((t.title.to_string(), view.read(cx).session().visible_text()))
+            })
+            .collect()
+    }
+}

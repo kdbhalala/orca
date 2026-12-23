@@ -2,13 +2,21 @@
 
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, div, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use orca_ui::OrcaTheme;
 use orca_ui::primitives::{Button, ButtonVariant, Dialog as Surface, DialogSurface};
 use tokio::sync::oneshot;
 
 use crate::workbench::WorkbenchShell;
+
+const MONO: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(windows) {
+    "Consolas"
+} else {
+    "DejaVu Sans Mono"
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -26,6 +34,8 @@ pub struct Prompt {
     pub buttons: Vec<(Choice, SharedString)>,
     pub(crate) reply: Option<oneshot::Sender<Choice>>,
     pub(crate) focus: FocusHandle,
+    /// Who had the keyboard before the question.
+    pub(crate) return_focus: Option<FocusHandle>,
     pub(crate) scroll: ScrollHandle,
 }
 
@@ -59,11 +69,20 @@ pub fn visible(text: &str) -> String {
 }
 
 impl WorkbenchShell {
-    pub(crate) fn answer_script_prompt(&mut self, choice: Choice, cx: &mut Context<Self>) {
-        if let Some(mut prompt) = self.scripts.prompt.take()
-            && let Some(reply) = prompt.reply.take()
-        {
-            let _ = reply.send(choice);
+    pub(crate) fn answer_script_prompt(
+        &mut self,
+        choice: Choice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(mut prompt) = self.scripts.prompt.take() {
+            match &prompt.return_focus {
+                Some(previous) => window.focus(previous, cx),
+                None => window.focus(&self.keyboard, cx),
+            }
+            if let Some(reply) = prompt.reply.take() {
+                let _ = reply.send(choice);
+            }
         }
         #[cfg(feature = "gate")]
         for id in [
@@ -112,7 +131,7 @@ impl WorkbenchShell {
                     .child(
                         div()
                             .w_full()
-                            .font_family(crate::settings::schema::default_terminal_font())
+                            .font_family(MONO)
                             .text_size(px(t.styleguide.subtext_font_px))
                             .text_color(t.security.foreground)
                             .child(text.clone()),
@@ -132,7 +151,7 @@ impl WorkbenchShell {
                 .id(id)
                 .relative()
                 .child(Button::new(id, label.clone()).variant(variant).build(t))
-                .on_click(cx.listener(move |s, _, _, cx| s.answer_script_prompt(choice, cx)));
+                .on_click(cx.listener(move |s, _, w, cx| s.answer_script_prompt(choice, w, cx)));
             #[cfg(feature = "gate")]
             let button = button.child(crate::gate_bounds::probe(id));
             footer = footer.child(button);
