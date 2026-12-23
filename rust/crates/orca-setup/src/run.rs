@@ -220,10 +220,10 @@ pub async fn run(
             _ = cancel => End::Cancel,
         }
     };
-    if !matches!(end, End::Exit(_)) {
-        if let Some(pid) = pid {
-            stop(&mut child, pid).await;
-        }
+    if !matches!(end, End::Exit(_))
+        && let Some(pid) = pid
+    {
+        stop(&mut child, pid).await;
     }
     let text = |(bytes, truncated): (Vec<u8>, bool)| {
         let text = String::from_utf8_lossy(&bytes).into_owned();

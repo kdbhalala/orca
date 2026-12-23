@@ -1,5 +1,6 @@
 //! The runner file, the command typed into the setup terminal, and the hook variables.
 
+use orca_pty::{PaneShell, setup_runner_command};
 use std::path::Path;
 
 use crate::yaml::js_trim;
@@ -144,13 +145,13 @@ pub fn runner_file(script: &str) -> (&'static str, String) {
 }
 
 /// The line typed into the setup terminal. The user's shell runs it, and a failure says its code.
-/// `None` for a path `cmd` cannot quote.
+/// `None` for a path no Windows shell can quote.
 #[must_use]
 pub fn launch_line(runner: &str, windows: bool) -> Option<String> {
     if windows {
-        // The terminal may be cmd or PowerShell, which expands `$` and backticks inside quotes.
-        (!runner.contains(['"', '%', '!', '$', '`', '\r', '\n']))
-            .then(|| format!("cmd.exe /c \"{runner}\""))
+        // PowerShell reads curly double quotes as quotes; `orca-pty` guards the rest of the path.
+        (!runner.contains(['"', '\u{201c}', '\u{201d}', '\u{201e}', '\r', '\n']))
+            .then(|| setup_runner_command(runner, PaneShell::Windows))
     } else {
         let quoted = runner.replace('\'', "'\\''");
         Some(format!(
@@ -162,6 +163,15 @@ pub fn launch_line(runner: &str, windows: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hostile_windows_path_never_reaches_shell_text() {
+        for path in [r"C:\a&calc\s.cmd", r"C:\$(calc)\s.cmd", r"C:\%x%\s.cmd"] {
+            let line = launch_line(path, true).expect("quotable");
+            assert!(line.starts_with("powershell.exe -NoProfile") && !line.contains("calc"));
+        }
+        assert_eq!(launch_line("C:\\a\u{201d};calc\\s.cmd", true), None);
+    }
 
     #[test]
     fn runner_text_matches_typescript() {

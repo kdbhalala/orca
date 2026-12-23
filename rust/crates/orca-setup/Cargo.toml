@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+orca-pty = { path = "../orca-pty" }
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
