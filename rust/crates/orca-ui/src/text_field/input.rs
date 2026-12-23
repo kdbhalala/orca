@@ -233,7 +233,19 @@ impl TextField {
                 cx.stop_propagation();
             }
             "enter" => {
-                if self.multiline {
+                if self.submit_on_enter {
+                    // Enter that ends an IME composition belongs to it; a held one does nothing.
+                    if self.marked.is_some() || (event.is_held && !m.shift) {
+                        cx.stop_propagation();
+                    } else if m.shift {
+                        self.insert_text("\n", false, cx);
+                        cx.stop_propagation();
+                    } else if !cmd {
+                        // With the command key it goes on to the host, which may steer.
+                        cx.emit(TextFieldEvent::Submit);
+                        cx.stop_propagation();
+                    }
+                } else if self.multiline {
                     if cmd {
                         cx.emit(TextFieldEvent::Submit);
                     } else {

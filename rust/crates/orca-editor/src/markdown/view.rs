@@ -49,6 +49,8 @@ pub struct MarkdownView {
     pub(super) matches: Vec<(usize, Range<usize>)>,
     pub(super) current: usize,
     anchor: Option<String>,
+    /// Growing text: the bytes before this are parsed for good, into these blocks.
+    stable: (String, Vec<Arc<Block>>),
 }
 
 impl EventEmitter<Open> for MarkdownView {}
@@ -84,7 +86,30 @@ impl MarkdownView {
             matches: Vec::new(),
             current: 0,
             anchor: None,
+            stable: Default::default(),
         }
+    }
+
+    /// Parses at once, and for text that only grew, only what follows its last finished block.
+    /// For a host that draws the blocks itself with `row`.
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if !text.starts_with(self.stable.0.as_str()) {
+            self.stable = Default::default();
+        }
+        let from = self.stable.0.len();
+        let end = from + super::settled(&text[from..]);
+        if end > from {
+            self.stable.1.extend(parse(&text[from..end]));
+            self.stable.0.push_str(&text[from..end]);
+        }
+        let mut blocks = self.stable.1.clone();
+        blocks.extend(parse(&text[end..]));
+        self.set_blocks(blocks, cx);
+    }
+
+    /// Shows blocks the host built, such as plain text or a diff.
+    pub fn set_blocks(&mut self, blocks: Vec<Arc<Block>>, cx: &mut Context<Self>) {
+        self.show(blocks, cx);
     }
 
     /// Shows `text` whose relative links start at `base`. Changes are parsed at most every 100 ms.

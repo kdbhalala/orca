@@ -56,6 +56,7 @@ pub struct TextField {
     placeholder: gpui::SharedString,
     focus_handle: FocusHandle,
     multiline: bool,
+    submit_on_enter: bool,
     max_lines: usize,
     disabled: bool,
     invalid: bool,
@@ -117,6 +118,7 @@ impl TextField {
             placeholder: placeholder.into(),
             focus_handle: cx.focus_handle(),
             multiline: false,
+            submit_on_enter: false,
             max_lines: DEFAULT_MAX_LINES,
             disabled: false,
             invalid: false,
@@ -144,6 +146,14 @@ impl TextField {
     #[must_use]
     pub fn multiline(mut self, multiline: bool) -> Self {
         self.multiline = multiline;
+        self
+    }
+
+    /// A message box: Enter submits, Shift+Enter starts a line, Cmd/Ctrl+Enter bubbles.
+    #[must_use]
+    pub fn submit_on_enter(mut self) -> Self {
+        self.multiline = true;
+        self.submit_on_enter = true;
         self
     }
 

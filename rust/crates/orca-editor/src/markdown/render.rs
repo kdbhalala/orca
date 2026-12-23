@@ -107,6 +107,27 @@ impl Render for MarkdownView {
 }
 
 impl MarkdownView {
+    /// One block with its selection and copy keys, for a host with its own list.
+    pub fn row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .w_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                // Only select-all and copy: the host owns scrolling and find.
+                if e.keystroke.modifiers.secondary(cx)
+                    && matches!(e.keystroke.key.as_str(), "a" | "c")
+                {
+                    this.key(e, w, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = false),
+            )
+            .child(self.block(i, cx))
+            .into_any_element()
+    }
+
     /// Runs for a slice of one block's text, with selection, find, link and syntax styles.
     fn runs(&self, i: usize, slice: Range<usize>, theme: &OrcaTheme) -> Vec<TextRun> {
         let block = &self.blocks[i];

@@ -119,3 +119,18 @@ fn ranges_stay_inside_their_block() {
         }
     }
 }
+
+#[test]
+fn growing_text_parsed_in_parts_equals_one_parse() {
+    let source = "# Title\n\nOne **two**.\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n\nAfter\n\n- x\n\n- y\n\nEnd.\n";
+    let mut stable = 0;
+    let mut blocks = Vec::new();
+    for end in (1..=source.len()).filter(|i| source.is_char_boundary(*i)) {
+        let next = stable + super::settled(&source[stable..end]);
+        blocks.extend(super::parse(&source[stable..next]));
+        stable = next;
+    }
+    assert!(stable > source.len() / 2);
+    blocks.extend(super::parse(&source[stable..]));
+    assert_eq!(blocks, super::parse(source));
+}
