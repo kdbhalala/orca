@@ -1,4 +1,5 @@
 //! Private `claudeChat.*` RPC. The catalog refuses it to mobile and bot-share callers.
+use crate::chat_journal::ChatJournal;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use orca_agents::claude::{Answer, Error, Image, Launch, Mode, Read, Sessions};
 use orca_rpc::{RpcError, STREAM_QUEUE_CAPACITY};
@@ -56,6 +57,8 @@ fn model(name: String) -> Result<String, RpcError> {
 struct Start {
     cwd: PathBuf,
     resume: Option<Uuid>,
+    /// Groups chats in the list. Defaults to `cwd`.
+    workspace_id: Option<String>,
     model: Option<String>,
     permission_mode: Option<String>,
 }
@@ -129,9 +132,25 @@ pub struct Subscribe {
     session_id: Uuid,
     #[serde(default)]
     from_seq: u64,
+    /// Follow the stored items after this sequence instead of the live events.
+    after_sequence: Option<i64>,
 }
 
-async fn start(chats: &Sessions, p: Start) -> Result<Value, RpcError> {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Chats {
+    workspace_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct History {
+    session_id: Uuid,
+    before: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn start(chats: &Sessions, journal: &ChatJournal, p: Start) -> Result<Value, RpcError> {
     if !p.cwd.is_absolute() || !tokio::fs::metadata(&p.cwd).await.is_ok_and(|m| m.is_dir()) {
         return Err(invalid("cwd must be an existing absolute folder"));
     }
@@ -144,13 +163,25 @@ async fn start(chats: &Sessions, p: Start) -> Result<Value, RpcError> {
     if let Some(name) = p.permission_mode {
         launch.mode = mode(&name)?;
     }
+    let cwd = launch.cwd.to_string_lossy().into_owned();
+    let workspace = p.workspace_id.unwrap_or_else(|| cwd.clone());
+    if workspace.is_empty() || workspace.len() > 4096 {
+        return Err(invalid("Invalid workspaceId"));
+    }
+    // Registered before the CLI runs, so no event goes unstored.
+    journal
+        .open()
+        .await?
+        .chat(&launch.id.to_string(), &workspace, &cwd)
+        .await
+        .map_err(crate::chat_journal::failure)?;
     let daemon = std::env::current_exe()
         .map_err(|_| RpcError::new("runtime_error", "Cannot locate orcad"))?;
     let id = chats.start(launch, daemon).await.map_err(failure)?;
     Ok(json!({"sessionId": id}))
 }
 
-async fn answer(chats: &Sessions, p: Decision) -> Result<(), RpcError> {
+async fn answer(chats: &Sessions, journal: &ChatJournal, p: Decision) -> Result<(), RpcError> {
     let (session, key, answer) = match p {
         Decision::Allow {
             session_id,
@@ -172,14 +203,35 @@ async fn answer(chats: &Sessions, p: Decision) -> Result<(), RpcError> {
             answers,
         } => (session_id, ask_key, Answer::Questions(answers)),
     };
-    let session = chats.get(session).map_err(failure)?;
-    session.answer(key, answer).await.map_err(failure)
+    let stored = match &answer {
+        Answer::Allow | Answer::Change(_) => orca_chat::Decision::Allow,
+        Answer::Deny(reason) => orca_chat::Decision::Deny(reason.clone()),
+        Answer::Questions(answers) => orca_chat::Decision::Answers(answers.clone()),
+    };
+    chats
+        .get(session)
+        .map_err(failure)?
+        .answer(key, answer)
+        .await
+        .map_err(failure)?;
+    journal
+        .open()
+        .await?
+        .resolve(&session.to_string(), key, stored)
+        .await
+        .map_err(crate::chat_journal::failure)
 }
 
-pub async fn call(chats: &Sessions, method: &str, p: Value) -> Result<Value, RpcError> {
+pub async fn call(
+    chats: &Sessions,
+    journal: &ChatJournal,
+    method: &str,
+    p: Value,
+) -> Result<Value, RpcError> {
+    use crate::chat_journal::failure as stored;
     let get = |id| chats.get(id).map_err(failure);
     match method {
-        "claudeChat.start" => return start(chats, parse(p)?).await,
+        "claudeChat.start" => return start(chats, journal, parse(p)?).await,
         "claudeChat.send" => {
             let p: Send = parse(p)?;
             let images = p
@@ -194,13 +246,52 @@ pub async fn call(chats: &Sessions, method: &str, p: Value) -> Result<Value, Rpc
                     })
                 })
                 .collect::<Result<Vec<_>, RpcError>>()?;
-            let id = get(p.session_id)?
-                .send(&p.text, &images, p.steer)
+            let session = get(p.session_id)?;
+            let (chat, id) = (p.session_id.to_string(), Uuid::new_v4());
+            let journal = journal.open().await?;
+            // On disk before the CLI sees it: a message is never lost silently.
+            journal
+                .user_message(&chat, &id.to_string(), &p.text)
                 .await
-                .map_err(failure)?;
+                .map_err(stored)?;
+            if let Err(e) = session.send_as(id, &p.text, &images, p.steer).await {
+                journal.unsent(&chat, &id.to_string());
+                return Err(failure(e));
+            }
             return Ok(json!({"messageId": id}));
         }
-        "claudeChat.answer" => answer(chats, parse(p)?).await?,
+        "claudeChat.answer" => answer(chats, journal, parse(p)?).await?,
+        "claudeChat.chats" => {
+            let p: Chats = parse(p)?;
+            return journal
+                .open()
+                .await?
+                .chats(p.workspace_id)
+                .await
+                .map_err(stored);
+        }
+        "claudeChat.history" => {
+            let p: History = parse(p)?;
+            let before = p
+                .before
+                .map(|c| c.parse().map_err(|()| invalid("Invalid cursor")))
+                .transpose()?;
+            return journal
+                .open()
+                .await?
+                .history(&p.session_id.to_string(), before, p.limit.unwrap_or(50))
+                .await
+                .map_err(stored);
+        }
+        "claudeChat.state" => {
+            let p: Target = parse(p)?;
+            return journal
+                .open()
+                .await?
+                .state(&p.session_id.to_string())
+                .await
+                .map_err(stored);
+        }
         "claudeChat.interrupt" => {
             let p: Target = parse(p)?;
             get(p.session_id)?.interrupt().await.map_err(failure)?;
@@ -251,11 +342,15 @@ fn records(records: &[std::sync::Arc<str>]) -> Vec<Value> {
 /// `chat.ready`, then `chat.events` batches. `chat.gap` says that records are gone.
 pub fn subscribe(
     chats: &Sessions,
+    journal: &ChatJournal,
     p: Value,
     subscription_id: String,
     mut cancel: oneshot::Receiver<()>,
 ) -> Result<mpsc::Receiver<Value>, RpcError> {
     let p: Subscribe = parse(p)?;
+    if let Some(after) = p.after_sequence {
+        return Ok(journal.follow(p.session_id, after, subscription_id, cancel));
+    }
     let log = chats.log(p.session_id).map_err(failure)?;
     let (tx, rx) = mpsc::channel(STREAM_QUEUE_CAPACITY);
     tokio::spawn(async move {

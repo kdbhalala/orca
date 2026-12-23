@@ -15,6 +15,7 @@ mimalloc = ["dep:mimalloc"]
 
 [dependencies]
 orca-agents = { path = "../orca-agents" }
+orca-chat = { path = "../orca-chat" }
 orca-health = { path = "../orca-health" }
 orca-core = { path = "../orca-core" }
 orca-daemon = { path = "../orca-daemon" }

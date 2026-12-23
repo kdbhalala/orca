@@ -43,6 +43,7 @@ pub struct Orcad {
     version: &'static str,
     pub(crate) sessions: Registry,
     pub(crate) chats: orca_agents::claude::Sessions,
+    pub(crate) journal: crate::chat_journal::ChatJournal,
     methods: MethodRouter,
     catalog: WorkspaceCatalog,
     wrapper_dir: Option<PathBuf>,
@@ -82,6 +83,7 @@ impl Orcad {
             version,
             sessions: Registry::default(),
             chats: Default::default(),
+            journal: Default::default(),
             methods,
             catalog,
             wrapper_dir: None,
@@ -93,6 +95,12 @@ impl Orcad {
             settings_changed: tokio::sync::broadcast::Sender::new(4),
             pairing: None,
         }
+    }
+
+    /// Where chats are stored. Without it, chats are refused.
+    pub fn with_chat_journal(mut self, root: PathBuf) -> Self {
+        self.journal = crate::chat_journal::ChatJournal::new(root, self.chats.clone());
+        self
     }
 
     pub fn with_pairing(mut self, store: Arc<PairingStore>) -> Self {
@@ -688,7 +696,9 @@ impl Dispatch for Orcad {
             | "claudeChat.unsubscribe" => {
                 Ok(json!({"unsubscribed": self.remove_subscription(&params, &ctx.connection_id)}))
             }
-            m if m.starts_with("claudeChat.") => crate::chat::call(&self.chats, m, params).await,
+            m if m.starts_with("claudeChat.") => {
+                crate::chat::call(&self.chats, &self.journal, m, params).await
+            }
             m if m.starts_with("terminal.") || m.starts_with("session.tabs.") => {
                 self.terminal(m, &params).await
             }
@@ -736,7 +746,7 @@ impl Dispatch for Orcad {
                 let seq = self.next_sub_seq.fetch_add(1, Ordering::Relaxed);
                 let sub_id = format!("claude-chat-{connection_id}-{seq}");
                 let cancel = self.track_subscription(sub_id.clone(), connection_id, request_id);
-                crate::chat::subscribe(&self.chats, params, sub_id, cancel)
+                crate::chat::subscribe(&self.chats, &self.journal, params, sub_id, cancel)
             }
             _ => Err(RpcError::new(
                 "method_not_supported",
