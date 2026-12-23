@@ -73,4 +73,17 @@ fn text_changed_after_approval_does_not_run() {
         inspect(&blind, &ws, true, &blind.approval).unwrap(),
         Created::Changed { .. }
     ));
+
+    // "Ask every time": trusting always still runs only the text that was shown.
+    std::fs::write(repo.join("orca.yaml"), "scripts:\n  setup: echo shown\n").unwrap();
+    let mut settings = blind.project.settings.clone();
+    settings.run = Some("ask".into());
+    project::save(&data, &blind.project, &settings).unwrap();
+    let asked = super::plan(&data, input).unwrap().unwrap();
+    let stored = asked.consent(Approval::Always, &asked.content);
+    let ws = crate::catalog::create(&data, input, Some(("main", "three"))).unwrap();
+    assert!(matches!(
+        inspect(&asked, &ws, true, &stored).unwrap(),
+        Created::Changed { .. }
+    ));
 }

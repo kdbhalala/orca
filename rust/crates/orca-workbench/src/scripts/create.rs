@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use orca_git::{GitCommand, GitRunner};
 use orca_setup::policy::{self, Approval, Decision, RunPolicy, Script};
 use orca_setup::runner;
-use orca_setup::trust::Kind;
+use orca_setup::trust::{self, Kind};
 use orca_setup::yaml::{self, DefaultTab, Hooks};
 use orca_state::ProfileStateStore;
 
@@ -30,6 +30,17 @@ pub struct Plan {
     pub approval: Approval,
     /// The repo's file cannot be used, so nothing from it may run.
     pub unreadable: Option<String>,
+}
+
+impl Plan {
+    /// What may run after the user answered a question that showed `shown`.
+    /// "Ask every time" allows that text only, whatever was trusted before.
+    pub(crate) fn consent(&self, stored: Approval, shown: &str) -> Approval {
+        match RunPolicy::resolve(self.project.settings.run.as_deref()) {
+            RunPolicy::Ask => Approval::Hashes(vec![trust::hash(shown)]),
+            _ => stored,
+        }
+    }
 }
 
 /// A shell tab to open in the new workspace.

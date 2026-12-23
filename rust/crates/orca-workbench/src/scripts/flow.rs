@@ -178,7 +178,7 @@ pub(crate) async fn before_create(
                 Choice::Skip => {}
                 choice => {
                     answer.run = true;
-                    answer.approval = save(
+                    let stored = save(
                         cx,
                         data,
                         plan.project.clone(),
@@ -187,6 +187,7 @@ pub(crate) async fn before_create(
                         choice,
                     )
                     .await?;
+                    answer.approval = plan.consent(stored, &plan.content);
                 }
             }
         }
@@ -235,15 +236,16 @@ pub(crate) async fn after_create(
         };
         match ask(shell, cx, question).await {
             choice @ (Choice::Run | Choice::Always) => {
-                answer.approval = save(
+                let stored = save(
                     cx,
                     data.clone(),
                     plan.project.clone(),
                     Kind::Setup,
-                    content,
+                    content.clone(),
                     choice,
                 )
                 .await?;
+                answer.approval = plan.consent(stored, &content);
             }
             _ => return Ok(fallback),
         }
