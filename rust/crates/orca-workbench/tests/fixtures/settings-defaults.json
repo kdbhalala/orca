@@ -1,6 +1,7 @@
 {
   "computerAwakeMode": "off",
   "keepScreenOn": false,
+  "agentStatusHooksEnabled": true,
   "skipCloseTerminalWithRunningProcessConfirm": false,
   "theme": "system",
   "appFontFamily": "Geist",

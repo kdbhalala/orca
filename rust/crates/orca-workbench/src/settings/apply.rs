@@ -38,6 +38,7 @@ pub struct Settings {
     pub(crate) ui_font: Option<SharedString>,
     awake: Option<AwakeGuard>,
     pub(crate) page: Option<Page>,
+    pub(super) hooks: super::hooks::Hooks,
 }
 
 impl WorkbenchShell {
@@ -213,6 +214,7 @@ impl WorkbenchShell {
         });
         let confirm = !values.flag("skipCloseTerminalWithRunningProcessConfirm");
         self.settings.ui_font = ui_font;
+        self.sync_hooks(cx);
         self.tab_groups
             .update(cx, |tabs, _| tabs.confirm_running_close = confirm);
         cx.set_global(prefs);
