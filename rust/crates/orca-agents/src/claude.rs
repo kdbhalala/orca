@@ -136,3 +136,6 @@ mod tests {
         );
     }
 }
+
+mod process;
+pub use process::{Error, Launch, Mode};

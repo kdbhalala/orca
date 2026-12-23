@@ -4,6 +4,7 @@ mod binary_terminal;
 mod dispatch;
 mod lock;
 mod mobile;
+mod provider;
 mod ready;
 
 use clap::{Parser, Subcommand};
@@ -162,8 +163,15 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+fn main() -> ExitCode {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--claude-provider")) {
+        return ExitCode::from(provider::run());
+    }
+    run()
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
-async fn main() -> ExitCode {
+async fn run() -> ExitCode {
     let cli = Cli::parse();
     if matches!(cli.command, Some(Command::Preflight)) {
         let Ok(host) = orca_health::Host::local() else {
