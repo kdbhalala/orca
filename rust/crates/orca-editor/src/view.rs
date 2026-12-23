@@ -6,6 +6,8 @@ use orca_ui::OrcaTheme;
 use orca_ui::buffer::Indent;
 use std::{ops::Range, path::Path, sync::Arc};
 mod bar;
+mod conflicts;
+pub use conflicts::{Choice, ConflictFiles, OpenConflict};
 mod find;
 mod input;
 mod layout;
@@ -26,6 +28,7 @@ pub trait Storage: Resources {
     }
 }
 pub struct Editor {
+    review: Option<conflicts::Review>,
     viewer: viewer::Viewer,
     preview: Option<Entity<MarkdownView>>,
     /// Whether the rendered view (Markdown or SVG) replaces the source.
@@ -117,6 +120,7 @@ impl Editor {
         .detach();
         Self {
             viewer: Default::default(),
+            review: None,
             preview: None,
             rendered: false,
             storage,
@@ -186,6 +190,9 @@ impl Editor {
                         this.parsed = None;
                         this.marked = None;
                         this.changed(cx);
+                        if before.is_none() {
+                            this.reveal_block()
+                        }
                         // Editable SVG shows the picture of what was just read.
                         if picture::supported(&this.ext) {
                             this.load_picture(cx)
@@ -247,6 +254,7 @@ impl Editor {
         .detach()
     }
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_blocks();
         cx.notify();
         self.update_preview(cx);
         // The source is not on screen, so its syntax tree would only hold memory.
@@ -321,6 +329,7 @@ impl Render for Editor {
             .text_size(px(theme.styleguide.subtext_font_px))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            .children(self.conflict_bar(cx))
             .when(!self.picture_only(), |d| d.child(self.bar(cx)));
         if !self.error.is_empty() {
             root = root.child(

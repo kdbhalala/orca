@@ -293,8 +293,11 @@ impl Gate {
     }
 }
 
+#[path = "conflict_journey.rs"]
+mod conflicts;
 pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
     match name {
+        "golden-conflict-review" => conflicts::run(gate, cx).await,
         "golden-markdown-preview" => markdown_journey::run(gate, cx).await,
         "golden-restart-terminals" => restart::run(gate, cx).await,
         "golden-preflight" => settings::preflight(gate, cx).await,

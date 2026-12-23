@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+orca-git = { path = "../orca-git" }
 gpui = { git = "https://github.com/zed-industries/zed", rev = "6bf2ec8c2d547ffc92451c4eb79de12b3b3b0610", default-features = false, features = ["font-kit"] }
 orca-ui = { path = "../orca-ui" }
 orca-fs = { path = "../orca-fs" }

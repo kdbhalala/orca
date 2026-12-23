@@ -142,6 +142,18 @@ impl RightSidebarView {
             );
         }
 
+        // Conflicted paths are resolved one at a time, as in today's Orca.
+        let all = unstaged.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+        if !all.is_empty() {
+            header = header.child(
+                div()
+                    .id("stage-all")
+                    .cursor_pointer()
+                    .text_size(px(theme.fonts().xs2.px))
+                    .child("Stage all")
+                    .on_click(move |_, w, cx| Self::stage(all.clone(), w, cx)),
+            );
+        }
         if let Some(open) = self.on_review.clone() {
             let paths = staged
                 .iter()
@@ -151,6 +163,8 @@ impl RightSidebarView {
             header = header.child(
                 div()
                     .id("review")
+                    .relative()
+                    .children(crate::source_conflicts::probe("all-diff".into()))
                     .cursor_pointer()
                     .flex_shrink_0()
                     .text_size(px(theme.fonts().xs2.px))
@@ -172,6 +186,9 @@ impl RightSidebarView {
             .py(px(6.0))
             .gap(px(6.0));
 
+        sections = sections
+            .children(self.render_operation(theme))
+            .children(self.render_conflicts(theme, cx));
         // Staged section with leading fold arrow per STYLEGUIDE.md.
         sections = sections.child(self.render_sc_section_header(
             "rsb-sc-staged-hdr",
@@ -387,6 +404,8 @@ impl RightSidebarView {
                                 };
                                 if let Some(cb) = &on_sc {
                                     cb(action, window, cx);
+                                } else if let ScAction::StageFile(path) = action {
+                                    Self::stage(vec![path], window, cx);
                                 } else {
                                     this.run(action, cx);
                                 }

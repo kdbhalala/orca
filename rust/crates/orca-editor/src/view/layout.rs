@@ -316,6 +316,16 @@ impl Editor {
             (r.end > base && r.start <= end)
                 .then(|| layout.range(r.start.max(base) - base..r.end.min(end + 2) - base))
         };
+        let mut y = layout.origin.y;
+        for (i, line) in lines.iter().enumerate() {
+            let height = lh * (line.wrap_boundaries.len() + 1) as f32;
+            if let Some(color) = self.conflict_color(rope.line_to_byte(self.view.top + i), &theme) {
+                let at = point(area.left(), y);
+                let size = gpui::size(area.size.width, height);
+                frame.quads.push((Bounds::new(at, size), color));
+            }
+            y += height;
+        }
         for (a, h) in b.cursors() {
             let at = rope.char_to_byte(h);
             if a == h && (base..=end).contains(&at) {

@@ -87,4 +87,5 @@ pub use language::file_key;
 mod view;
 pub use view::{Editor, Storage, text_run};
 pub mod markdown;
-mod picture;
+pub mod picture;
+pub use view::{Choice, ConflictFiles, OpenConflict};

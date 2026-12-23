@@ -5,6 +5,14 @@ impl Review {
         if self.busy {
             return;
         }
+        if let Some(i) = self.images.index {
+            self.show_image(Some(i), cx)
+        } else if self.docs.is_empty()
+            && self.target.paths.len() == 1
+            && images::supported(&self.target.paths[0].0)
+        {
+            self.show_image(Some(0), cx)
+        }
         self.pending = None;
         self.busy = true;
         let dirty = std::mem::take(&mut self.dirty);

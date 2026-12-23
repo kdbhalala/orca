@@ -185,6 +185,10 @@ impl GitRunner {
         {
             env.set.push(("PATH".into(), path));
         }
+        // `core.editor` loses to an inherited GIT_EDITOR, and there is no terminal to edit in.
+        if cmd.args.iter().any(|a| a == "--continue") {
+            env.set.push(("GIT_EDITOR".into(), "true".into()));
+        }
         let spec = self.router.route(
             &cmd.host,
             ProcessSpec {

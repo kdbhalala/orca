@@ -8,7 +8,7 @@ use orca_state::{ProfileStateStore, WorkspaceCatalogUpdate};
 use std::path::Path;
 
 #[derive(Clone, Default)]
-pub(super) struct Target {
+pub struct Target {
     pub root: String,
     pub host: Option<SharedString>,
     pub workspace: String,
@@ -29,7 +29,7 @@ impl Target {
             host: self.host.clone(),
         }
     }
-    async fn ssh(&self, cmd: &str) -> Result<Vec<u8>, String> {
+    pub(super) async fn ssh(&self, cmd: &str) -> Result<Vec<u8>, String> {
         let id = HostId::parse(self.host.as_deref().ok_or("Missing host")?)
             .map_err(err)?
             .ssh_target_id()
@@ -37,7 +37,7 @@ impl Target {
         let c = remote::editor_client(&id).await?;
         remote::run(&c, &format!("cd {} && {cmd}", quote(&self.root))).await
     }
-    fn snapshot(&self, path: &str) -> Result<Vec<u8>, String> {
+    pub(super) fn snapshot(&self, path: &str) -> Result<Vec<u8>, String> {
         let file = self.file(path);
         if self.host.is_some() {
             catalog::runtime()?.block_on(self.ssh(&format!(
@@ -115,7 +115,7 @@ impl Target {
         }
         Ok(Some(parser.finish()))
     }
-    pub fn load_slot(&self) -> Document {
+    pub(super) fn load_slot(&self) -> Document {
         let error = match self.load() {
             Ok(mut docs) => {
                 if let Some(doc) = docs.pop() {
@@ -131,7 +131,7 @@ impl Target {
         doc.error = error;
         doc
     }
-    pub fn load(&self) -> Result<Vec<Document>, String> {
+    pub(super) fn load(&self) -> Result<Vec<Document>, String> {
         let rt = catalog::runtime()?;
         let runner = GitRunner::default();
         let sc = SourceControl::new(&runner, Path::new(&self.root));
@@ -188,7 +188,7 @@ impl Target {
         }
         Ok(docs)
     }
-    pub fn change(&self, doc: &Document, h: usize, discard: bool) -> Result<(), String> {
+    pub(super) fn change(&self, doc: &Document, h: usize, discard: bool) -> Result<(), String> {
         if discard {
             if doc.staged {
                 return Err("Cannot discard staged changes".into());

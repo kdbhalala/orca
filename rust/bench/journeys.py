@@ -39,7 +39,7 @@ JOURNEYS = [
     "golden-worktree-create-switch",
     "golden-file-open-edit-save",
     "golden-source-control-commit",
-    "golden-source-control-open-diff",
+    "golden-conflict-review", "golden-source-control-open-diff",
     "golden-workspace-terminals",
     "golden-tab-bar-new-and-agent",
     "golden-worktree-remove-dirty",
@@ -352,7 +352,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 "golden-worktree-create-switch",
                 "golden-file-open-edit-save",
                 "golden-source-control-commit",
-                "golden-source-control-open-diff",
+                "golden-conflict-review", "golden-source-control-open-diff",
                 "golden-worktree-remove-dirty",
                 "golden-review-checks",
                 "golden-markdown-preview",
@@ -360,6 +360,8 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
             else None
         )
         env = minimal_env(folder, journey, shots, repo)
+        # Measurement switch for the large conflicted file.
+        env.update({k: v for k, v in os.environ.items() if k == "GATE_BIG_CONFLICT"})
         if Path(env["HOME"]).resolve() != folder / "home" or folder == REAL_HOME:
             raise RuntimeError("Journey HOME must be inside the temporary fixture")
         if journey == "golden-workspace-terminals":
@@ -402,6 +404,8 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 if line.startswith("mark ready "):
                     at = float(line.split()[2])
                     startup_ms = (at - launched_wall) * 1000.0
+                elif line.startswith(("image ", "conflict_open ", "conflict_typing ")):
+                    print(line, flush=True)
                 elif line == f"journey_ok {journey}":
                     ok = True
                 elif line == "footprint_ready":

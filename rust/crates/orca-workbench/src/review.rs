@@ -1,7 +1,10 @@
 mod backend;
 mod code_row;
 mod comments;
+mod conflicts;
+mod images;
 mod navigation;
+mod operation;
 mod refresh;
 mod selection;
 mod watch;
@@ -10,7 +13,7 @@ mod wrap;
 use gpui::prelude::FluentBuilder;
 mod rows;
 use crate::tab_bar::TabGroupTreeView;
-use backend::Target;
+pub(crate) use backend::Target;
 use code_row::{Cell, CodeRow};
 use gpui::*;
 use orca_git::source_control::diff;
@@ -23,6 +26,7 @@ use std::sync::Arc;
 const LINE: f32 = 18.;
 
 pub struct Review {
+    images: images::Images,
     target: Target,
     tabs: Option<WeakEntity<TabGroupTreeView>>,
     wrap: bool,
@@ -104,6 +108,9 @@ impl Review {
         if !self.test_copy.is_empty() {
             out.push_str(&format!("[copied:{}]", self.test_copy))
         }
+        if self.images.ready() {
+            out.push_str("[image]")
+        }
         if !self.busy {
             out.push_str("[ready]")
         }
@@ -135,7 +142,9 @@ impl Review {
         out
     }
     fn new(target: Target, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|v, cx| v.images.clear(cx)).detach();
         Self {
+            images: Default::default(),
             target,
             tabs: None,
             wrap: false,
@@ -275,6 +284,19 @@ impl Review {
                         .child(doc.path.clone()),
                 )
                 .child(format!("+{} −{}", doc.counts.0, doc.counts.1))
+                .when(images::supported(&doc.path), |bar| {
+                    bar.child(
+                        button(if self.images.index == Some(i) {
+                            "Hide image"
+                        } else {
+                            "Show image"
+                        })
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            cx.stop_propagation();
+                            v.show_image((v.images.index != Some(i)).then_some(i), cx)
+                        })),
+                    )
+                })
                 .when(doc.bytes.is_some() && !doc.staged, |b| {
                     b.child(
                         button("Open in editor").on_click(cx.listener(move |v, _, _, cx| {
@@ -293,9 +315,17 @@ impl Review {
                                 "Stage file"
                             })
                             .on_click(cx.listener(
-                                move |v, _, _, cx| {
+                                move |v, _, w, cx| {
                                     cx.stop_propagation();
-                                    v.stage_file(i, cx)
+                                    if v.docs[i].staged {
+                                        v.stage_file(i, cx)
+                                    } else {
+                                        crate::right_sidebar::RightSidebarView::stage(
+                                            vec![v.docs[i].path.clone()],
+                                            w,
+                                            cx,
+                                        )
+                                    }
                                 },
                             )),
                         )
@@ -455,6 +485,12 @@ impl Render for Review {
             self.rebuild()
         }
         let t = OrcaTheme::from_app(cx);
+        let conflicts = self
+            .panel
+            .as_ref()
+            .and_then(|p| p.upgrade())
+            .map(|p| p.read(cx).source_control.conflicts.clone())
+            .unwrap_or_default();
         let width = self.width.clone();
         let view = cx.weak_entity();
         let insert = self.draft_at();
@@ -497,6 +533,8 @@ impl Render for Review {
                     .child(
                         div()
                             .id("mode")
+                            .relative()
+                            .children(probe("diff-mode"))
                             .cursor_pointer()
                             .child(control(
                                 if self.side { "Unified" } else { "Side by side" },
@@ -590,8 +628,37 @@ impl Render for Review {
                     })
                     .child(self.message.clone()),
             )
+            .when(!conflicts.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .px(px(8.))
+                        .child(match conflicts.len() {
+                            1 => "Skipped 1 conflicted file".to_owned(),
+                            n => format!("Skipped {n} conflicted files"),
+                        })
+                        .child(
+                            div()
+                                .id("review-conflicts")
+                                .cursor_pointer()
+                                .child(control("Review conflicts", &t))
+                                .on_click(cx.listener(move |v, _, w, cx| {
+                                    if let Some(panel) = v.panel.as_ref().and_then(|p| p.upgrade())
+                                    {
+                                        panel.update(cx, |p, cx| {
+                                            p.open_conflict(&conflicts[0].path, w, cx)
+                                        })
+                                    }
+                                })),
+                        ),
+                )
+            })
             .when(self.draft.is_some() && insert.is_none(), |el| {
                 el.child(self.composer(true, cx))
+            })
+            .when(self.images.index.is_some(), |el| {
+                el.child(self.images.render(self.side))
             })
             .when(self.show_files, |el| el.child(self.files(cx)))
             .child(

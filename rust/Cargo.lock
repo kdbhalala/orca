@@ -5801,6 +5801,7 @@ dependencies = [
  "gpui",
  "image",
  "orca-fs",
+ "orca-git",
  "orca-os",
  "orca-ui",
  "percent-encoding",
