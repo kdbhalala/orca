@@ -146,7 +146,7 @@ impl Orcad {
         rx
     }
 
-    /// With `chat_owner`, only that connection's chat subscriptions match.
+    /// Chat subscriptions end only for their owner, so other methods never match them.
     fn remove_subscription(&self, p: &Value, chat_owner: Option<&str>) -> bool {
         let sub_id = p.get("subscriptionId").and_then(Value::as_str);
         let req_id = p.get("requestId").and_then(Value::as_str);
@@ -154,7 +154,8 @@ impl Orcad {
             return false;
         };
         let allowed = |key: &str, entry: &ActiveSubscription| {
-            chat_owner.is_none_or(|c| entry.connection_id == c && key.starts_with("claude-chat-"))
+            let chat = key.starts_with("claude-chat-");
+            chat_owner.map_or(!chat, |c| chat && entry.connection_id == c)
         };
         if let Some(req) = req_id {
             let key = subs
