@@ -139,3 +139,7 @@ mod tests {
 
 mod process;
 pub use process::{Error, Launch, Mode};
+mod session;
+pub use session::{Answer, Event, Image, Session};
+mod sessions;
+pub use sessions::Sessions;

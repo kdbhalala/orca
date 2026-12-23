@@ -66,6 +66,10 @@ pub struct Launch {
     pub mode: Mode,
     pub mcp_config: Option<String>,
     pub strict_mcp: bool,
+    /// Resolved by the trusted launcher only when supported by the selected CLI.
+    pub summarized_thinking: bool,
+    pub chrome: bool,
+    pub prompt_suggestions: bool,
 }
 impl Launch {
     pub fn new(cwd: PathBuf) -> Self {
@@ -77,11 +81,14 @@ impl Launch {
             mode: Mode::Ask,
             mcp_config: None,
             strict_mcp: false,
+            summarized_thinking: false,
+            chrome: false,
+            prompt_suggestions: false,
         }
     }
 
-    fn command(&self, program: PathBuf, path: OsString) -> io::Result<Command> {
-        let mut cmd = Command::new(std::env::current_exe()?);
+    fn command(&self, daemon: PathBuf, program: PathBuf, path: OsString) -> io::Result<Command> {
+        let mut cmd = Command::new(daemon);
         cmd.arg("--claude-provider");
         #[cfg(unix)]
         cmd.args([
@@ -126,6 +133,12 @@ impl Launch {
         if self.mode == Mode::FullAccess {
             cmd.arg("--dangerously-skip-permissions");
         }
+        if self.summarized_thinking {
+            cmd.args(["--thinking-display", "summarized"]);
+        }
+        if self.chrome && std::env::var_os("CLAUDE_CODE_ENABLE_CFC").is_none() {
+            cmd.arg("--chrome");
+        }
         for key in [
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",
@@ -143,8 +156,8 @@ impl Launch {
         ] {
             cmd.env_remove(key);
         }
-        if let Ok(headers) = std::env::var("ANTHROPIC_CUSTOM_HEADERS") {
-            let headers = headers.to_ascii_lowercase();
+        if let Some(headers) = std::env::var_os("ANTHROPIC_CUSTOM_HEADERS") {
+            let headers = headers.to_string_lossy().to_ascii_lowercase();
             if ["authorization", "api-key", "bearer"]
                 .iter()
                 .any(|s| headers.contains(s))
@@ -263,21 +276,19 @@ pub(super) struct Process {
 }
 
 impl Process {
-    pub async fn start(launch: &Launch) -> Result<Self, Error> {
+    pub async fn start(launch: &Launch, daemon: PathBuf) -> Result<Self, Error> {
         let (program, path) = tokio::task::spawn_blocking(resolve)
             .await
             .map_err(|_| Error::Startup)??;
-        let cmd = launch.command(program, path)?;
+        let cmd = launch.command(daemon, program, path)?;
         #[cfg(unix)]
         let (mut child, owner, outcome, input) = timeout(Duration::from_secs(10), gated(cmd))
             .await
             .map_err(|_| Error::Timeout)??;
         #[cfg(windows)]
         let (mut child, job, input) = {
-            let mut child = {
-                let mut cmd = cmd;
-                cmd.spawn()?
-            };
+            let mut cmd = cmd;
+            let mut child = cmd.spawn()?;
             let job = orca_os::process::TreeHandle::attach(&child)?;
             let mut input = child.stdin.take().ok_or(Error::Startup)?;
             input.write_all(&[1]).await?;
@@ -361,7 +372,7 @@ impl Process {
         .await;
         let diagnostic = timeout(Duration::from_secs(2), &mut self.stderr).await;
         self.stderr.abort();
-        stopped.map_err(|_| Error::Shutdown)??;
+        stopped.ok().and_then(Result::ok).ok_or(Error::Shutdown)?;
         Ok(diagnostic
             .ok()
             .and_then(Result::ok)
