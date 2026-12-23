@@ -1,14 +1,6 @@
 #!/usr/bin/python3
 """Synthetic stream-json peer. Invoked only with an isolated HOME and PATH."""
-import json, os, signal, subprocess, sys
-
-assert os.getcwd() == os.path.realpath(os.environ["HOME"])
-assert os.environ["CLAUDE_CODE_ENTRYPOINT"] == "orca"
-assert "CLAUDE_CONFIG_DIR" not in os.environ
-assert sys.argv[1:6] == ["--output-format","stream-json","--verbose","--input-format","stream-json"]
-for flag in ["--permission-prompt-tool=stdio","--setting-sources=user,project,local","--permission-mode=default","--include-partial-messages","--replay-user-messages"]:
-    assert flag in sys.argv
-scenario = os.environ["FAKE_SCENARIO"]
+import json, os, signal, subprocess, sys, time
 
 def send(**v):
     print(json.dumps(v),flush=True)
@@ -26,6 +18,86 @@ def answer(key, **expected):
     msg = read()
     assert msg == dict(type="control_response",response=dict(subtype="success",request_id=key,response=dict(toolUseID="use-"+key,**expected)))
     send(type="user",message=dict(content=[dict(type="tool_result",tool_use_id="use-"+key)]))
+
+def say(mid, text):
+    send(type="assistant",uuid=mid+"-final",parent_tool_use_id=None,message=dict(id=mid,content=[dict(type="text",text=text)]))
+
+def delta(mid, text, start=False):
+    if start:
+        send(type="stream_event",parent_tool_use_id=None,event=dict(type="message_start",message=dict(id=mid)))
+    send(type="stream_event",parent_tool_use_id=None,event=dict(type="content_block_delta",index=0,delta=dict(type="text_delta",text=text)))
+
+def decision():
+    """The next permission answer; what it said is kept for the journey to check."""
+    msg = read()
+    assert msg["type"]=="control_response"
+    body = msg["response"]["response"]
+    with open(os.path.join(os.environ["HOME"],"chat-log"),"a") as log:
+        print(json.dumps(body),file=log,flush=True)
+    return body
+
+def chat():
+    """The golden journey's CLI: the words of a message choose what the turn does."""
+    if "--version" in sys.argv:
+        print("2.1.400 (Claude Code)")
+        return
+    assert "--input-format" in sys.argv
+    ack(read(),account=dict(tokenSource="oauth"))
+    turn = 0
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg["type"]=="control_request":
+            ack(msg)
+            continue
+        assert msg["type"]=="user"
+        send(type="user",isReplay=True,uuid=msg["uuid"],session_id=msg["session_id"],parent_tool_use_id=None,message=msg["message"])
+        turn += 1
+        mid = "%s-%d" % (msg["uuid"], turn)
+        words = msg["message"]["content"][0]["text"]
+        if "stream" in words:
+            first = "## Plan\n\nFirst part of the answer.\n\n"
+            rest = "```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\n- one\n- two\n"
+            delta(mid, first, start=True)
+            # Held until the journey has seen the partial answer.
+            gate = os.path.join(os.environ["HOME"],"chat-go")
+            while not os.path.exists(gate):
+                time.sleep(0.02)
+            delta(mid, rest)
+            say(mid, first+rest)
+            send(type="assistant",uuid=mid+"-tool",parent_tool_use_id=None,message=dict(id=mid+"t",content=[dict(type="tool_use",id="t1",name="Bash",input=dict(command="ls src"))]))
+            send(type="user",parent_tool_use_id=None,message=dict(content=[dict(type="tool_result",tool_use_id="t1",content="index.ts")]))
+        elif "ask" in words:
+            for key, command in (("one","touch allowed.txt"),("two","rm -rf build")):
+                prompt(mid+key, command=command)
+                body = decision()
+                send(type="user",parent_tool_use_id=None,message=dict(content=[dict(type="tool_result",tool_use_id="use-"+mid+key,content=body["behavior"])]))
+            questions=[dict(header="Colour",question="Which colour?",options=[dict(label="Red"),dict(label="Blue",description="The calm one")])]
+            prompt(mid+"q","AskUserQuestion",questions=questions)
+            decision()
+            say(mid, "All asks are done.")
+        elif "wait" in words:
+            delta(mid, "Working on it until you stop me.", start=True)
+            request = read()
+            assert request["request"]==dict(subtype="interrupt")
+            ack(request)
+            send(type="result",subtype="error_during_execution",terminal_reason="aborted_streaming",is_error=False,duration_ms=900)
+            continue
+        else:
+            say(mid, "Again after the restart.")
+        send(type="result",subtype="success",duration_ms=1200)
+
+# The app starts this file without the test's environment; a file in HOME selects the mode.
+if os.path.exists(os.path.join(os.environ.get("HOME",""),".fake-chat")):
+    chat()
+    sys.exit(0)
+
+assert os.getcwd() == os.path.realpath(os.environ["HOME"])
+assert os.environ["CLAUDE_CODE_ENTRYPOINT"] == "orca"
+assert "CLAUDE_CONFIG_DIR" not in os.environ
+assert sys.argv[1:6] == ["--output-format","stream-json","--verbose","--input-format","stream-json"]
+for flag in ["--permission-prompt-tool=stdio","--setting-sources=user,project,local","--permission-mode=default","--include-partial-messages","--replay-user-messages"]:
+    assert flag in sys.argv
+scenario = os.environ["FAKE_SCENARIO"]
 
 if scenario=="old":
     sys.stderr.write("x"*100000+"unknown option '--input-format'")

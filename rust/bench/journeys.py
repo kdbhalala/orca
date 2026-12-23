@@ -49,6 +49,7 @@ JOURNEYS = [
     "golden-gitlab-checks",
     "golden-markdown-preview",
     "golden-workspace-scripts",
+    "golden-chat",
 ]
 
 REAL_HOME = Path.home()
@@ -193,6 +194,13 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
     if journey == "golden-workspace-scripts":
         # A fixed prompt, so screenshots carry no user or host name.
         (folder / "home" / ".zshrc").write_text("PS1='%1~ %% '\n")
+    if journey == "golden-chat":
+        tools = folder / "home" / "tools"
+        tools.mkdir()
+        shutil.copy(REPO_ROOT / "rust/crates/orca-orcad/tests/fake_claude.py", tools / "claude")
+        (tools / "claude").chmod(0o755)
+        (folder / "home" / ".fake-chat").touch()
+        path_parts.insert(0, str(tools))
     if journey == "golden-preflight":
         tools = folder / "home" / "tools"
         tools.mkdir()
@@ -492,6 +500,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 "golden-gitlab-checks",
                 "golden-markdown-preview",
                 "golden-workspace-scripts",
+                "golden-chat",
             )
             else None
         )
@@ -516,13 +525,18 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
         leaked_files: list[str] = []
         child_pids: list[int] = []
 
-        if journey in ("golden-restart-terminals", "golden-settings-persist", "golden-agent-status"):
+        if journey in (
+            "golden-restart-terminals", "golden-settings-persist", "golden-agent-status", "golden-chat",
+        ):
             try:
                 sp.run([binary], cwd=folder, env=dict(env, GATE_FIRST="1"),
-                       input="\n", text=True, check=True, timeout=20)
+                       input="\n", text=True, check=True, timeout=120 if journey == "golden-chat" else 20)
             except BaseException:
                 stop_daemon(folder, binary.with_name("orcad"))
                 raise
+            if journey == "golden-chat":
+                # The app and its daemon both restart.
+                stop_daemon(folder, binary.with_name("orcad"))
         launched_wall = time.time()
         proc = sp.Popen(
             [str(binary)],
