@@ -181,10 +181,12 @@ impl Gate {
 
     async fn run(&self, mode: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
         // These reopen with another tab in front of the first terminal.
-        if !matches!(
-            std::env::var("GATE_JOURNEY").as_deref(),
-            Ok("golden-restart-terminals" | "golden-chat")
-        ) || std::env::var_os("GATE_FIRST").is_some()
+        if mode != "chat-perf"
+            && !matches!(
+                std::env::var("GATE_JOURNEY").as_deref(),
+                Ok("golden-restart-terminals" | "golden-chat")
+            )
+            || std::env::var_os("GATE_FIRST").is_some()
         {
             self.wait(&self.term, prompt_visible, cx).await?;
         }

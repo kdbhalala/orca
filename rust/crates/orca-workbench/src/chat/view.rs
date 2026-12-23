@@ -446,6 +446,7 @@ impl ChatView {
         } else {
             self.mode = index;
             self.picker = None;
+            self.unanswered_modes += 1;
             self.link.send(Command::SetMode(MODES[index].0.to_owned()));
         }
         cx.notify();
