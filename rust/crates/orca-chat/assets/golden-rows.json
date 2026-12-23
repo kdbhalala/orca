@@ -1,0 +1,2618 @@
+{
+  "fold": [
+    {
+      "item_id": "orca:client-A",
+      "ordinal": 1,
+      "revision": 1,
+      "sequence": 1,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": null,
+      "kind": "message",
+      "message_role": "user",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 1,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:client-A",
+        "revision": 1,
+        "sequence": 1,
+        "observedAt": 1269,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:client-A",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Use the Bash tool to run `sleep 8` two separate times, one call at a time, waiting for each. Then reply exactly: FIRST DONE"
+            }
+          ]
+        },
+        "sequence": 1,
+        "observedAt": 1269,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2",
+      "ordinal": 2,
+      "revision": 2,
+      "sequence": 2,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 1,
+      "turn_item_id": null,
+      "kind": "turn",
+      "message_role": null,
+      "turn_id": "c1a5941b-1bd4-4729-8289-5a25b22ff5b2",
+      "opener_item_id": "claude:00000000-0000-4000-8000-00000000c1a0:c1a5941b-1bd4-4729-8289-5a25b22ff5b2",
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": 22120,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": "c1a5941b-1bd4-4729-8289-5a25b22ff5b2",
+      "placement_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2",
+        "revision": 2,
+        "sequence": 2,
+        "observedAt": 2527,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2",
+        "revision": 2,
+        "body": {
+          "kind": "turn",
+          "turnId": "c1a5941b-1bd4-4729-8289-5a25b22ff5b2",
+          "state": "completed",
+          "outcome": "success",
+          "userItemId": "claude:00000000-0000-4000-8000-00000000c1a0:c1a5941b-1bd4-4729-8289-5a25b22ff5b2",
+          "startedAt": 2527,
+          "completedAt": 22120,
+          "durationMs": 20846
+        },
+        "sequence": 2,
+        "observedAt": 2527,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01GoyahVsaJSkqYZzb3ci9KQ",
+      "ordinal": 3,
+      "revision": 2,
+      "sequence": 3,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2",
+      "kind": "tool-call",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01GoyahVsaJSkqYZzb3ci9KQ",
+        "revision": 2,
+        "sequence": 3,
+        "observedAt": 3615,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01GoyahVsaJSkqYZzb3ci9KQ",
+        "revision": 2,
+        "body": {
+          "kind": "tool-call",
+          "name": "Bash",
+          "input": {
+            "command": "sleep 8",
+            "description": "Sleep 8 seconds"
+          },
+          "callId": "toolu_01GoyahVsaJSkqYZzb3ci9KQ",
+          "state": "completed",
+          "output": {
+            "head": "(Bash completed with no output)",
+            "byteLength": 31,
+            "digest": "cac1685585590361647e7a27b58a25a590f335bfcd0ab70fcdc0424e40c20843",
+            "truncated": false
+          }
+        },
+        "sequence": 3,
+        "observedAt": 3615,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2"
+        }
+      }
+    },
+    {
+      "item_id": "orca:client-B",
+      "ordinal": 4,
+      "revision": 1,
+      "sequence": 4,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": null,
+      "kind": "message",
+      "message_role": "user",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 1,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:client-B",
+        "revision": 1,
+        "sequence": 4,
+        "observedAt": 4640,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:client-B",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Also say the word banana at the end of your reply."
+            }
+          ]
+        },
+        "sequence": 4,
+        "observedAt": 4640,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01MxJ1cYsSb1chARZ735hbRk",
+      "ordinal": 5,
+      "revision": 2,
+      "sequence": 6,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2",
+      "kind": "tool-call",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01MxJ1cYsSb1chARZ735hbRk",
+        "revision": 2,
+        "sequence": 6,
+        "observedAt": 13073,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01MxJ1cYsSb1chARZ735hbRk",
+        "revision": 2,
+        "body": {
+          "kind": "tool-call",
+          "name": "Bash",
+          "input": {
+            "command": "sleep 8",
+            "description": "Sleep 8 seconds"
+          },
+          "callId": "toolu_01MxJ1cYsSb1chARZ735hbRk",
+          "state": "completed",
+          "output": {
+            "head": "(Bash completed with no output)",
+            "byteLength": 31,
+            "digest": "cac1685585590361647e7a27b58a25a590f335bfcd0ab70fcdc0424e40c20843",
+            "truncated": false
+          }
+        },
+        "sequence": 6,
+        "observedAt": 13073,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2"
+        }
+      }
+    },
+    {
+      "item_id": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsEGxMrQeN7Y4miT6gp%3A0",
+      "ordinal": 6,
+      "revision": 3,
+      "sequence": 8,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2",
+      "kind": "message",
+      "message_role": "assistant",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 1,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsEGxMrQeN7Y4miT6gp%3A0",
+        "revision": 3,
+        "sequence": 8,
+        "observedAt": 22106,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2"
+        }
+      },
+      "payload_json": {
+        "itemId": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsEGxMrQeN7Y4miT6gp%3A0",
+        "revision": 3,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "FIRST DONE banana"
+            }
+          ]
+        },
+        "sequence": 8,
+        "observedAt": 22106,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac1a5941b-1bd4-4729-8289-5a25b22ff5b2"
+        }
+      }
+    }
+  ],
+  "early-steer": [
+    {
+      "item_id": "orca:client-A",
+      "ordinal": 1,
+      "revision": 1,
+      "sequence": 1,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": null,
+      "kind": "message",
+      "message_role": "user",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 1,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:client-A",
+        "revision": 1,
+        "sequence": 1,
+        "observedAt": 1242,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:client-A",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Use the Bash tool to run `sleep 8` two separate times, one call at a time, waiting for each. Then reply exactly: FIRST DONE"
+            }
+          ]
+        },
+        "sequence": 1,
+        "observedAt": 1242,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "orca:client-B",
+      "ordinal": 2,
+      "revision": 1,
+      "sequence": 2,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": null,
+      "kind": "message",
+      "message_role": "user",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 1,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:client-B",
+        "revision": 1,
+        "sequence": 2,
+        "observedAt": 1492,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:client-B",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Also say the word banana at the end of your reply."
+            }
+          ]
+        },
+        "sequence": 2,
+        "observedAt": 1492,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd",
+      "ordinal": 3,
+      "revision": 2,
+      "sequence": 3,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 1,
+      "turn_item_id": null,
+      "kind": "turn",
+      "message_role": null,
+      "turn_id": "c64cdf14-1349-4be1-b0a4-5613890d57bd",
+      "opener_item_id": "claude:00000000-0000-4000-8000-00000000c1a0:c64cdf14-1349-4be1-b0a4-5613890d57bd",
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": 22562,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": "c64cdf14-1349-4be1-b0a4-5613890d57bd",
+      "placement_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd",
+        "revision": 2,
+        "sequence": 3,
+        "observedAt": 2342,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd",
+        "revision": 2,
+        "body": {
+          "kind": "turn",
+          "turnId": "c64cdf14-1349-4be1-b0a4-5613890d57bd",
+          "state": "completed",
+          "outcome": "success",
+          "userItemId": "claude:00000000-0000-4000-8000-00000000c1a0:c64cdf14-1349-4be1-b0a4-5613890d57bd",
+          "startedAt": 2342,
+          "completedAt": 22562,
+          "durationMs": 21314
+        },
+        "sequence": 3,
+        "observedAt": 2342,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01RL5fbYfvXaRva9PBe2C7Qn",
+      "ordinal": 4,
+      "revision": 2,
+      "sequence": 4,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd",
+      "kind": "tool-call",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01RL5fbYfvXaRva9PBe2C7Qn",
+        "revision": 2,
+        "sequence": 4,
+        "observedAt": 3343,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01RL5fbYfvXaRva9PBe2C7Qn",
+        "revision": 2,
+        "body": {
+          "kind": "tool-call",
+          "name": "Bash",
+          "input": {
+            "command": "sleep 8",
+            "description": "Sleep for 8 seconds"
+          },
+          "callId": "toolu_01RL5fbYfvXaRva9PBe2C7Qn",
+          "state": "completed",
+          "output": {
+            "head": "(Bash completed with no output)",
+            "byteLength": 31,
+            "digest": "cac1685585590361647e7a27b58a25a590f335bfcd0ab70fcdc0424e40c20843",
+            "truncated": false
+          }
+        },
+        "sequence": 4,
+        "observedAt": 3343,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd"
+        }
+      }
+    },
+    {
+      "item_id": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01HG7iwC2HgvoxndbuytmJCM",
+      "ordinal": 5,
+      "revision": 2,
+      "sequence": 6,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd",
+      "kind": "tool-call",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01HG7iwC2HgvoxndbuytmJCM",
+        "revision": 2,
+        "sequence": 6,
+        "observedAt": 12884,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01HG7iwC2HgvoxndbuytmJCM",
+        "revision": 2,
+        "body": {
+          "kind": "tool-call",
+          "name": "Bash",
+          "input": {
+            "command": "sleep 8",
+            "description": "Sleep for 8 seconds"
+          },
+          "callId": "toolu_01HG7iwC2HgvoxndbuytmJCM",
+          "state": "completed",
+          "output": {
+            "head": "(Bash completed with no output)",
+            "byteLength": 31,
+            "digest": "cac1685585590361647e7a27b58a25a590f335bfcd0ab70fcdc0424e40c20843",
+            "truncated": false
+          }
+        },
+        "sequence": 6,
+        "observedAt": 12884,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd"
+        }
+      }
+    },
+    {
+      "item_id": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsGBuJTPMNVKzDFTw9k%3A0",
+      "ordinal": 6,
+      "revision": 3,
+      "sequence": 8,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd",
+      "kind": "message",
+      "message_role": "assistant",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 1,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsGBuJTPMNVKzDFTw9k%3A0",
+        "revision": 3,
+        "sequence": 8,
+        "observedAt": 22540,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd"
+        }
+      },
+      "payload_json": {
+        "itemId": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsGBuJTPMNVKzDFTw9k%3A0",
+        "revision": 3,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "FIRST DONE banana"
+            }
+          ]
+        },
+        "sequence": 8,
+        "observedAt": 22540,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ac64cdf14-1349-4be1-b0a4-5613890d57bd"
+        }
+      }
+    }
+  ],
+  "miss": [
+    {
+      "item_id": "orca:client-A",
+      "ordinal": 1,
+      "revision": 1,
+      "sequence": 1,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": null,
+      "kind": "message",
+      "message_role": "user",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 1,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:client-A",
+        "revision": 1,
+        "sequence": 1,
+        "observedAt": 1255,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:client-A",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Use the Bash tool to run `sleep 8` two separate times, one call at a time, waiting for each. Then reply exactly: FIRST DONE"
+            }
+          ]
+        },
+        "sequence": 1,
+        "observedAt": 1255,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f",
+      "ordinal": 2,
+      "revision": 2,
+      "sequence": 2,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 1,
+      "turn_item_id": null,
+      "kind": "turn",
+      "message_role": null,
+      "turn_id": "712482eb-4c05-4f67-8888-a11843c2729f",
+      "opener_item_id": "claude:00000000-0000-4000-8000-00000000c1a0:712482eb-4c05-4f67-8888-a11843c2729f",
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": 22085,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": "712482eb-4c05-4f67-8888-a11843c2729f",
+      "placement_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f",
+        "revision": 2,
+        "sequence": 2,
+        "observedAt": 2303,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f",
+        "revision": 2,
+        "body": {
+          "kind": "turn",
+          "turnId": "712482eb-4c05-4f67-8888-a11843c2729f",
+          "state": "completed",
+          "outcome": "success",
+          "userItemId": "claude:00000000-0000-4000-8000-00000000c1a0:712482eb-4c05-4f67-8888-a11843c2729f",
+          "startedAt": 2303,
+          "completedAt": 22085,
+          "durationMs": 20825
+        },
+        "sequence": 2,
+        "observedAt": 2303,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_016sNyp5R1LwYkaBUj9UKWYs",
+      "ordinal": 3,
+      "revision": 2,
+      "sequence": 3,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f",
+      "kind": "tool-call",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_016sNyp5R1LwYkaBUj9UKWYs",
+        "revision": 2,
+        "sequence": 3,
+        "observedAt": 3652,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_016sNyp5R1LwYkaBUj9UKWYs",
+        "revision": 2,
+        "body": {
+          "kind": "tool-call",
+          "name": "Bash",
+          "input": {
+            "command": "sleep 8",
+            "description": "Sleep for 8 seconds"
+          },
+          "callId": "toolu_016sNyp5R1LwYkaBUj9UKWYs",
+          "state": "completed",
+          "output": {
+            "head": "(Bash completed with no output)",
+            "byteLength": 31,
+            "digest": "cac1685585590361647e7a27b58a25a590f335bfcd0ab70fcdc0424e40c20843",
+            "truncated": false
+          }
+        },
+        "sequence": 3,
+        "observedAt": 3652,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f"
+        }
+      }
+    },
+    {
+      "item_id": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01BiKvSfSEAwNM1DwshGhsT6",
+      "ordinal": 4,
+      "revision": 2,
+      "sequence": 5,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f",
+      "kind": "tool-call",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01BiKvSfSEAwNM1DwshGhsT6",
+        "revision": 2,
+        "sequence": 5,
+        "observedAt": 13027,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:claude-tool%3A00000000-0000-4000-8000-00000000c1a0%3Atoolu_01BiKvSfSEAwNM1DwshGhsT6",
+        "revision": 2,
+        "body": {
+          "kind": "tool-call",
+          "name": "Bash",
+          "input": {
+            "command": "sleep 8",
+            "description": "Sleep for 8 seconds"
+          },
+          "callId": "toolu_01BiKvSfSEAwNM1DwshGhsT6",
+          "state": "completed",
+          "output": {
+            "head": "(Bash completed with no output)",
+            "byteLength": 31,
+            "digest": "cac1685585590361647e7a27b58a25a590f335bfcd0ab70fcdc0424e40c20843",
+            "truncated": false
+          }
+        },
+        "sequence": 5,
+        "observedAt": 13027,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f"
+        }
+      }
+    },
+    {
+      "item_id": "orca:client-B",
+      "ordinal": 5,
+      "revision": 1,
+      "sequence": 7,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": null,
+      "kind": "message",
+      "message_role": "user",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 1,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:client-B",
+        "revision": 1,
+        "sequence": 7,
+        "observedAt": 21123,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:client-B",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Also say the word banana at the end of your reply."
+            }
+          ]
+        },
+        "sequence": 7,
+        "observedAt": 21123,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsJ6bNbeN2V5Wbst25o%3A0",
+      "ordinal": 6,
+      "revision": 2,
+      "sequence": 8,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f",
+      "kind": "message",
+      "message_role": "assistant",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 1,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsJ6bNbeN2V5Wbst25o%3A0",
+        "revision": 2,
+        "sequence": 8,
+        "observedAt": 22071,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f"
+        }
+      },
+      "payload_json": {
+        "itemId": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsJ6bNbeN2V5Wbst25o%3A0",
+        "revision": 2,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "FIRST DONE"
+            }
+          ]
+        },
+        "sequence": 8,
+        "observedAt": 22071,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A712482eb-4c05-4f67-8888-a11843c2729f"
+        }
+      }
+    },
+    {
+      "item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A6f0204a5-a21a-47a4-9517-034cc4467b52",
+      "ordinal": 7,
+      "revision": 2,
+      "sequence": 11,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 1,
+      "turn_item_id": null,
+      "kind": "turn",
+      "message_role": null,
+      "turn_id": "6f0204a5-a21a-47a4-9517-034cc4467b52",
+      "opener_item_id": "claude:00000000-0000-4000-8000-00000000c1a0:6f0204a5-a21a-47a4-9517-034cc4467b52",
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": 24107,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": "6f0204a5-a21a-47a4-9517-034cc4467b52",
+      "placement_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A6f0204a5-a21a-47a4-9517-034cc4467b52",
+        "revision": 2,
+        "sequence": 11,
+        "observedAt": 23022,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A6f0204a5-a21a-47a4-9517-034cc4467b52",
+        "revision": 2,
+        "body": {
+          "kind": "turn",
+          "turnId": "6f0204a5-a21a-47a4-9517-034cc4467b52",
+          "state": "completed",
+          "outcome": "success",
+          "userItemId": "claude:00000000-0000-4000-8000-00000000c1a0:6f0204a5-a21a-47a4-9517-034cc4467b52",
+          "startedAt": 23022,
+          "completedAt": 24107,
+          "durationMs": 2021
+        },
+        "sequence": 11,
+        "observedAt": 23022,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsJAVHoszB7NSfdEtk4%3A1",
+      "ordinal": 8,
+      "revision": 3,
+      "sequence": 12,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A6f0204a5-a21a-47a4-9517-034cc4467b52",
+      "kind": "message",
+      "message_role": "assistant",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 1,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsJAVHoszB7NSfdEtk4%3A1",
+        "revision": 3,
+        "sequence": 12,
+        "observedAt": 24098,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A6f0204a5-a21a-47a4-9517-034cc4467b52"
+        }
+      },
+      "payload_json": {
+        "itemId": "claude:00000000-0000-4000-8000-00000000c1a0:block%3Amsg_011CfVsJAVHoszB7NSfdEtk4%3A1",
+        "revision": 3,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "FIRST DONE banana"
+            }
+          ]
+        },
+        "sequence": 12,
+        "observedAt": 24098,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A6f0204a5-a21a-47a4-9517-034cc4467b52"
+        }
+      }
+    }
+  ],
+  "interrupt-lost": [
+    {
+      "item_id": "orca:client-A",
+      "ordinal": 1,
+      "revision": 1,
+      "sequence": 1,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": null,
+      "kind": "message",
+      "message_role": "user",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 1,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:client-A",
+        "revision": 1,
+        "sequence": 1,
+        "observedAt": 1416,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:client-A",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Reply with text only; do not use any tools. Write the numbers from one to two hundred in English words, one per line, lowercase, nothing else."
+            }
+          ]
+        },
+        "sequence": 1,
+        "observedAt": 1416,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ad0649b29-11d5-45e7-9034-6fb789e78eda",
+      "ordinal": 2,
+      "revision": 2,
+      "sequence": 2,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 1,
+      "turn_item_id": null,
+      "kind": "turn",
+      "message_role": null,
+      "turn_id": "d0649b29-11d5-45e7-9034-6fb789e78eda",
+      "opener_item_id": "claude:00000000-0000-4000-8000-00000000c1a0:d0649b29-11d5-45e7-9034-6fb789e78eda",
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "interrupted",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": 4149,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": "d0649b29-11d5-45e7-9034-6fb789e78eda",
+      "placement_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ad0649b29-11d5-45e7-9034-6fb789e78eda",
+        "revision": 2,
+        "sequence": 2,
+        "observedAt": 3520,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3Ad0649b29-11d5-45e7-9034-6fb789e78eda",
+        "revision": 2,
+        "body": {
+          "kind": "turn",
+          "turnId": "d0649b29-11d5-45e7-9034-6fb789e78eda",
+          "state": "interrupted",
+          "outcome": "cancellation",
+          "userItemId": "claude:00000000-0000-4000-8000-00000000c1a0:d0649b29-11d5-45e7-9034-6fb789e78eda",
+          "startedAt": 3520,
+          "completedAt": 4149,
+          "durationMs": 2717
+        },
+        "sequence": 2,
+        "observedAt": 3520,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "orca:client-B",
+      "ordinal": 3,
+      "revision": 1,
+      "sequence": 3,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": null,
+      "kind": "message",
+      "message_role": "user",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 1,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:client-B",
+        "revision": 1,
+        "sequence": 3,
+        "observedAt": 4137,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:client-B",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Reply with text only; do not use any tools. Reply with exactly: B-DONE"
+            }
+          ]
+        },
+        "sequence": 3,
+        "observedAt": 4137,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    }
+  ],
+  "auth-failed": [
+    {
+      "item_id": "orca:client-A",
+      "ordinal": 1,
+      "revision": 1,
+      "sequence": 1,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": null,
+      "kind": "message",
+      "message_role": "user",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 1,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:client-A",
+        "revision": 1,
+        "sequence": 1,
+        "observedAt": 1288,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:client-A",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Reply with text only; do not use any tools. Reply with exactly: CONTROL-DONE"
+            }
+          ]
+        },
+        "sequence": 1,
+        "observedAt": 1288,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A39446645-6ec0-4807-9e18-95ac04c13143",
+      "ordinal": 2,
+      "revision": 2,
+      "sequence": 2,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 1,
+      "turn_item_id": null,
+      "kind": "turn",
+      "message_role": null,
+      "turn_id": "39446645-6ec0-4807-9e18-95ac04c13143",
+      "opener_item_id": "claude:00000000-0000-4000-8000-00000000c1a0:39446645-6ec0-4807-9e18-95ac04c13143",
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": 1346,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": "39446645-6ec0-4807-9e18-95ac04c13143",
+      "placement_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A39446645-6ec0-4807-9e18-95ac04c13143",
+        "revision": 2,
+        "sequence": 2,
+        "observedAt": 1342,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A39446645-6ec0-4807-9e18-95ac04c13143",
+        "revision": 2,
+        "body": {
+          "kind": "turn",
+          "turnId": "39446645-6ec0-4807-9e18-95ac04c13143",
+          "state": "completed",
+          "outcome": "failure",
+          "userItemId": "claude:00000000-0000-4000-8000-00000000c1a0:39446645-6ec0-4807-9e18-95ac04c13143",
+          "startedAt": 1342,
+          "completedAt": 1346,
+          "durationMs": 36
+        },
+        "sequence": 2,
+        "observedAt": 1342,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "claude:00000000-0000-4000-8000-00000000c1a0:6c5de4d1-e149-4201-b18b-b0021d4650f2",
+      "ordinal": 3,
+      "revision": 1,
+      "sequence": 3,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A39446645-6ec0-4807-9e18-95ac04c13143",
+      "kind": "status",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 1,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "claude:00000000-0000-4000-8000-00000000c1a0:6c5de4d1-e149-4201-b18b-b0021d4650f2",
+        "revision": 1,
+        "sequence": 3,
+        "observedAt": 1342,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A39446645-6ec0-4807-9e18-95ac04c13143"
+        }
+      },
+      "payload_json": {
+        "itemId": "claude:00000000-0000-4000-8000-00000000c1a0:6c5de4d1-e149-4201-b18b-b0021d4650f2",
+        "revision": 1,
+        "body": {
+          "kind": "status",
+          "tone": "error",
+          "text": "Claude isn't signed in. Run `claude auth login`, or choose an account in Claude Accounts settings. Not logged in · Please run /login",
+          "failure": {
+            "kind": "notSignedIn",
+            "detail": {
+              "text": "Not logged in · Please run /login",
+              "audience": "person"
+            }
+          }
+        },
+        "sequence": 3,
+        "observedAt": 1342,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:00000000-0000-4000-8000-00000000c1a0:turn-lifecycle%3A39446645-6ec0-4807-9e18-95ac04c13143"
+        }
+      }
+    }
+  ],
+  "cards": [
+    {
+      "item_id": "orca:client-1",
+      "ordinal": 1,
+      "revision": 1,
+      "sequence": 1,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": null,
+      "kind": "message",
+      "message_role": "user",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 1,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:client-1",
+        "revision": 1,
+        "sequence": 1,
+        "observedAt": 1020,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:client-1",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Think, then work."
+            }
+          ]
+        },
+        "sequence": 1,
+        "observedAt": 1020,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "legacy:claude:cards:turn-lifecycle%3Au1",
+      "ordinal": 2,
+      "revision": 2,
+      "sequence": 2,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 1,
+      "turn_item_id": null,
+      "kind": "turn",
+      "message_role": null,
+      "turn_id": "u1",
+      "opener_item_id": "claude:cards:u1",
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": 1280,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": "u1",
+      "placement_json": {
+        "itemId": "legacy:claude:cards:turn-lifecycle%3Au1",
+        "revision": 2,
+        "sequence": 2,
+        "observedAt": 1030,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "legacy:claude:cards:turn-lifecycle%3Au1",
+        "revision": 2,
+        "body": {
+          "kind": "turn",
+          "turnId": "u1",
+          "state": "completed",
+          "outcome": "success",
+          "userItemId": "claude:cards:u1",
+          "startedAt": 1030,
+          "completedAt": 1280,
+          "durationMs": 5
+        },
+        "sequence": 2,
+        "observedAt": 1030,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "claude:cards:block%3Am1%3A0",
+      "ordinal": 3,
+      "revision": 3,
+      "sequence": 3,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:cards:turn-lifecycle%3Au1",
+      "kind": "message",
+      "message_role": "reasoning",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "claude:cards:block%3Am1%3A0",
+        "revision": 3,
+        "sequence": 3,
+        "observedAt": 1050,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      },
+      "payload_json": {
+        "itemId": "claude:cards:block%3Am1%3A0",
+        "revision": 3,
+        "body": {
+          "kind": "message",
+          "role": "reasoning",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Plan: run it."
+            }
+          ],
+          "state": "completed",
+          "completedAt": 1080
+        },
+        "sequence": 3,
+        "observedAt": 1050,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      }
+    },
+    {
+      "item_id": "claude:cards:block%3Am1%3A1",
+      "ordinal": 4,
+      "revision": 3,
+      "sequence": 6,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:cards:turn-lifecycle%3Au1",
+      "kind": "message",
+      "message_role": "assistant",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 1,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "claude:cards:block%3Am1%3A1",
+        "revision": 3,
+        "sequence": 6,
+        "observedAt": 1110,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      },
+      "payload_json": {
+        "itemId": "claude:cards:block%3Am1%3A1",
+        "revision": 3,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Running ls."
+            }
+          ]
+        },
+        "sequence": 6,
+        "observedAt": 1110,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      }
+    },
+    {
+      "item_id": "orca:claude-tool%3Acards%3At1",
+      "ordinal": 5,
+      "revision": 2,
+      "sequence": 9,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:cards:turn-lifecycle%3Au1",
+      "kind": "tool-call",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "failed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-tool%3Acards%3At1",
+        "revision": 2,
+        "sequence": 9,
+        "observedAt": 1150,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:claude-tool%3Acards%3At1",
+        "revision": 2,
+        "body": {
+          "kind": "tool-call",
+          "name": "Bash",
+          "input": {
+            "command": "ls"
+          },
+          "callId": "t1",
+          "state": "failed",
+          "output": {
+            "head": "denied",
+            "byteLength": 6,
+            "digest": "62d6c2330036f64bcf71b95791743d6c77c38e0d7c8cbedcbc525c77c57cf0ee",
+            "truncated": false
+          }
+        },
+        "sequence": 9,
+        "observedAt": 1150,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      }
+    },
+    {
+      "item_id": "orca:claude-prompt%3Acards%3Ap1",
+      "ordinal": 6,
+      "revision": 2,
+      "sequence": 10,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:cards:turn-lifecycle%3Au1",
+      "kind": "approval",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "cancelled",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-prompt%3Acards%3Ap1",
+        "revision": 2,
+        "sequence": 10,
+        "observedAt": 1160,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:claude-prompt%3Acards%3Ap1",
+        "revision": 2,
+        "body": {
+          "kind": "approval",
+          "title": "Allow Bash?",
+          "toolName": "Bash",
+          "declineFeedback": true,
+          "detail": "{\n  \"command\": \"ls\"\n}",
+          "options": [
+            {
+              "id": "allow",
+              "label": "Allow",
+              "intent": "allow_once"
+            },
+            {
+              "id": "allowForSession",
+              "label": "Allow for this session",
+              "intent": "allow_always"
+            },
+            {
+              "id": "deny",
+              "label": "Deny",
+              "intent": "reject_once"
+            }
+          ],
+          "resolution": {
+            "state": "cancelled",
+            "selectedOptionId": null,
+            "resolvedBy": null,
+            "resolvedAt": null,
+            "cancelCause": "aborted"
+          }
+        },
+        "sequence": 10,
+        "observedAt": 1160,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      }
+    },
+    {
+      "item_id": "orca:claude-tool%3Acards%3At2",
+      "ordinal": 7,
+      "revision": 1,
+      "sequence": 13,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:cards:turn-lifecycle%3Au1",
+      "kind": "tool-call",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "running",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-tool%3Acards%3At2",
+        "revision": 1,
+        "sequence": 13,
+        "observedAt": 1190,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:claude-tool%3Acards%3At2",
+        "revision": 1,
+        "body": {
+          "kind": "tool-call",
+          "name": "AskUserQuestion",
+          "input": {
+            "questions": [
+              {
+                "question": "Which one?",
+                "header": "Pick",
+                "multiSelect": false,
+                "options": [
+                  {
+                    "label": "A",
+                    "description": "first"
+                  },
+                  {
+                    "label": "B"
+                  }
+                ]
+              }
+            ]
+          },
+          "callId": "t2",
+          "state": "running"
+        },
+        "sequence": 13,
+        "observedAt": 1190,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      }
+    },
+    {
+      "item_id": "orca:claude-prompt%3Acards%3Ap2",
+      "ordinal": 8,
+      "revision": 1,
+      "sequence": 14,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:cards:turn-lifecycle%3Au1",
+      "kind": "question",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "pending",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-prompt%3Acards%3Ap2",
+        "revision": 1,
+        "sequence": 14,
+        "observedAt": 1200,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:claude-prompt%3Acards%3Ap2",
+        "revision": 1,
+        "body": {
+          "kind": "question",
+          "question": "Which one?",
+          "options": [
+            {
+              "id": "q1:choice-1",
+              "label": "A",
+              "description": "first"
+            },
+            {
+              "id": "q1:choice-2",
+              "label": "B"
+            }
+          ],
+          "freeTextQuestionId": "q1",
+          "questions": [
+            {
+              "id": "q1",
+              "question": "Which one?",
+              "header": "Pick",
+              "multiSelect": false,
+              "options": [
+                {
+                  "id": "q1:choice-1",
+                  "label": "A",
+                  "description": "first"
+                },
+                {
+                  "id": "q1:choice-2",
+                  "label": "B"
+                }
+              ],
+              "freeTextQuestionId": "q1",
+              "skippable": true
+            }
+          ],
+          "resolution": {
+            "state": "pending",
+            "selectedOptionId": null,
+            "resolvedBy": null,
+            "resolvedAt": null
+          }
+        },
+        "sequence": 14,
+        "observedAt": 1200,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      }
+    },
+    {
+      "item_id": "orca:claude-tool%3Acards%3At3",
+      "ordinal": 9,
+      "revision": 2,
+      "sequence": 15,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:cards:turn-lifecycle%3Au1",
+      "kind": "tool-call",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-tool%3Acards%3At3",
+        "revision": 2,
+        "sequence": 15,
+        "observedAt": 1210,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:claude-tool%3Acards%3At3",
+        "revision": 2,
+        "body": {
+          "kind": "tool-call",
+          "name": "Task",
+          "input": {
+            "description": "look",
+            "prompt": "look around",
+            "subagent_type": "general-purpose"
+          },
+          "callId": "t3",
+          "state": "completed",
+          "output": {
+            "head": "done",
+            "byteLength": 4,
+            "digest": "a4c3ed04a95a3da14a9d235c83d868bed7c0f45cf7f3faa751ee8f50598d2211",
+            "truncated": false
+          }
+        },
+        "sequence": 15,
+        "observedAt": 1210,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      }
+    },
+    {
+      "item_id": "claude:cards:c2",
+      "ordinal": 10,
+      "revision": 1,
+      "sequence": 16,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 0,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:cards:turn-lifecycle%3Au1",
+      "kind": "message",
+      "message_role": "assistant",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": "k-1",
+      "producer_parent_ref": "t3",
+      "producer_attempt": 1,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 1,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "claude:cards:c2",
+        "revision": 1,
+        "sequence": 16,
+        "observedAt": 1230,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        },
+        "agentId": "k-1",
+        "providerParentRef": "t3",
+        "producerKind": "agent"
+      },
+      "payload_json": {
+        "itemId": "claude:cards:c2",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "assistant",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Child says hi."
+            }
+          ]
+        },
+        "sequence": 16,
+        "observedAt": 1230,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        },
+        "agentId": "k-1",
+        "providerParentRef": "t3",
+        "producerKind": "agent"
+      }
+    },
+    {
+      "item_id": "orca:claude-tool%3Acards%3At4",
+      "ordinal": 11,
+      "revision": 2,
+      "sequence": 17,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 0,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:cards:turn-lifecycle%3Au1",
+      "kind": "tool-call",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": "k-1",
+      "producer_parent_ref": "t3",
+      "producer_attempt": 1,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:claude-tool%3Acards%3At4",
+        "revision": 2,
+        "sequence": 17,
+        "observedAt": 1240,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        },
+        "agentId": "k-1",
+        "providerParentRef": "t3",
+        "producerKind": "agent"
+      },
+      "payload_json": {
+        "itemId": "orca:claude-tool%3Acards%3At4",
+        "revision": 2,
+        "body": {
+          "kind": "tool-call",
+          "name": "Read",
+          "input": {
+            "file_path": "/x"
+          },
+          "callId": "t4",
+          "state": "completed",
+          "output": {
+            "head": "body",
+            "byteLength": 4,
+            "digest": "230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5",
+            "truncated": false
+          }
+        },
+        "sequence": 17,
+        "observedAt": 1240,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        },
+        "agentId": "k-1",
+        "providerParentRef": "t3",
+        "producerKind": "agent"
+      }
+    },
+    {
+      "item_id": "claude:cards:k1",
+      "ordinal": 12,
+      "revision": 1,
+      "sequence": 20,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:cards:turn-lifecycle%3Au1",
+      "kind": "status",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "claude:cards:k1",
+        "revision": 1,
+        "sequence": 20,
+        "observedAt": 1270,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      },
+      "payload_json": {
+        "itemId": "claude:cards:k1",
+        "revision": 1,
+        "body": {
+          "kind": "status",
+          "text": "Context compacted",
+          "presentation": "compaction",
+          "compaction": {
+            "tokensBefore": 1000,
+            "tokensAfter": 100
+          }
+        },
+        "sequence": 20,
+        "observedAt": 1270,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au1"
+        }
+      }
+    },
+    {
+      "item_id": "orca:client-2",
+      "ordinal": 13,
+      "revision": 1,
+      "sequence": 22,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": null,
+      "kind": "message",
+      "message_role": "user",
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 1,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:client-2",
+        "revision": 1,
+        "sequence": 22,
+        "observedAt": 1290,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:client-2",
+        "revision": 1,
+        "body": {
+          "kind": "message",
+          "role": "user",
+          "blocks": [
+            {
+              "type": "text",
+              "text": "Again."
+            }
+          ]
+        },
+        "sequence": 22,
+        "observedAt": 1290,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "legacy:claude:cards:turn-lifecycle%3Au2",
+      "ordinal": 14,
+      "revision": 2,
+      "sequence": 23,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 1,
+      "turn_item_id": null,
+      "kind": "turn",
+      "message_role": null,
+      "turn_id": "u2",
+      "opener_item_id": "claude:cards:u2",
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": "completed",
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": 1310,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "thread",
+      "provider_turn_id": "u2",
+      "placement_json": {
+        "itemId": "legacy:claude:cards:turn-lifecycle%3Au2",
+        "revision": 2,
+        "sequence": 23,
+        "observedAt": 1300,
+        "turnScope": {
+          "kind": "thread"
+        }
+      },
+      "payload_json": {
+        "itemId": "legacy:claude:cards:turn-lifecycle%3Au2",
+        "revision": 2,
+        "body": {
+          "kind": "turn",
+          "turnId": "u2",
+          "state": "completed",
+          "outcome": "failure",
+          "userItemId": "claude:cards:u2",
+          "startedAt": 1300,
+          "completedAt": 1310,
+          "durationMs": 7
+        },
+        "sequence": 23,
+        "observedAt": 1300,
+        "turnScope": {
+          "kind": "thread"
+        }
+      }
+    },
+    {
+      "item_id": "orca:provider-frame%3Aclaude%3Aacquisition%3A8",
+      "ordinal": 15,
+      "revision": 1,
+      "sequence": 25,
+      "sequence_index": 0,
+      "owner_fence": 1,
+      "hidden": 0,
+      "root": 1,
+      "subagent_row": 0,
+      "subagent_group_key": null,
+      "turn_marker": 0,
+      "turn_item_id": "legacy:claude:cards:turn-lifecycle%3Au2",
+      "kind": "status",
+      "message_role": null,
+      "turn_id": null,
+      "opener_item_id": null,
+      "producer_agent_id": null,
+      "producer_parent_ref": null,
+      "producer_attempt": null,
+      "prompt": 0,
+      "signed_out": 0,
+      "lifecycle_state": null,
+      "live_work": 0,
+      "unverified_end": 0,
+      "turn_completed_at": null,
+      "command_entry": 0,
+      "assistant_prose": 0,
+      "turn_scope_kind": "turn",
+      "provider_turn_id": null,
+      "placement_json": {
+        "itemId": "orca:provider-frame%3Aclaude%3Aacquisition%3A8",
+        "revision": 1,
+        "sequence": 25,
+        "observedAt": 1310,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au2"
+        }
+      },
+      "payload_json": {
+        "itemId": "orca:provider-frame%3Aclaude%3Aacquisition%3A8",
+        "revision": 1,
+        "body": {
+          "kind": "status",
+          "text": "Reached maximum turns",
+          "tone": "error",
+          "providerFrame": {
+            "provider": "claude",
+            "kind": "message:result:error_max_turns",
+            "payload": {
+              "head": "{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"duration_ms\":7,\"num_turns\":1,\"errors\":[\"Reached maximum turns\"],\"uuid\":\"e2\",\"session_id\":\"cards\",\"parent_tool_use_id\":null}",
+              "byteLength": 185,
+              "digest": "8310abaf3ab2c89d68f1087711e58e4a5426dd90f623882289832c72779266b8",
+              "truncated": false
+            }
+          }
+        },
+        "sequence": 25,
+        "observedAt": 1310,
+        "turnScope": {
+          "kind": "turn",
+          "turnItemId": "legacy:claude:cards:turn-lifecycle%3Au2"
+        }
+      }
+    }
+  ]
+}
