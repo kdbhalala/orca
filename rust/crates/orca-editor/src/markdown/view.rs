@@ -35,6 +35,8 @@ pub struct MarkdownView {
     pub(super) list: ListState,
     /// Pane width, read before the list is borrowed for drawing.
     pub(super) width: Pixels,
+    /// No page margins: the host draws its own box around the text.
+    pub flush: bool,
     source: Option<Rope>,
     parse_task: Option<Task<()>>,
     /// Whether the blocks lag behind the source.
@@ -72,6 +74,7 @@ impl MarkdownView {
             root,
             blocks: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(200.)),
+            flush: false,
             width: px(0.),
             source: None,
             parse_task: None,

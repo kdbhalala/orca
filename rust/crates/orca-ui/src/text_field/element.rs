@@ -202,6 +202,7 @@ pub(crate) struct TextFieldElement {
     pub disabled: bool,
     pub multiline: bool,
     pub max_lines: usize,
+    pub min_lines: usize,
     pub cached_wrapped_rows: Option<usize>,
     pub selecting: bool,
     pub selection: Range<usize>,
@@ -248,11 +249,11 @@ impl Element for TextFieldElement {
         if self.multiline {
             let max_h = self.line_height * self.max_lines as f32;
             let content_lines = if self.placeholder {
-                2
+                self.min_lines
             } else {
                 self.cached_wrapped_rows
                     .unwrap_or_else(|| self.text.split('\n').count())
-                    .clamp(2, self.max_lines)
+                    .clamp(self.min_lines, self.max_lines)
             };
             style.size.height = (self.line_height * content_lines as f32).min(max_h).into();
         } else {
@@ -376,7 +377,7 @@ impl Element for TextFieldElement {
         } else {
             self.cached_wrapped_rows
                 .unwrap_or_else(|| self.text.split('\n').count())
-                .clamp(2, self.max_lines)
+                .clamp(self.min_lines, self.max_lines)
         };
         *self.layout_slot.borrow_mut() = Some(layout.clone());
         PrepaintState {
@@ -412,11 +413,13 @@ impl Element for TextFieldElement {
         let rows_changed = self.multiline
             && !self.placeholder
             && (self.cached_wrapped_rows != new_rows
-                || prepaint.total_rows.clamp(2, self.max_lines) != prepaint.requested_rows);
+                || prepaint.total_rows.clamp(self.min_lines, self.max_lines)
+                    != prepaint.requested_rows);
         if new_sx != self.scroll_x || new_sy != self.scroll_y || rows_changed {
             let entity = self.entity.clone();
             let notify_resize = rows_changed
-                && prepaint.total_rows.clamp(2, self.max_lines) != prepaint.requested_rows;
+                && prepaint.total_rows.clamp(self.min_lines, self.max_lines)
+                    != prepaint.requested_rows;
             window.defer(cx, move |_, cx| {
                 entity.update(cx, |field, cx| {
                     field.scroll_x = new_sx;

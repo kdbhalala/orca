@@ -31,6 +31,43 @@ fn column(child: impl IntoElement) -> Div {
         .child(div().w_full().max_w(px(MEASURE)).px(px(PAD)).child(child))
 }
 
+/// One block of what the person said, in a bubble at the right as today's app draws it.
+fn person(
+    content: AnyElement,
+    first: bool,
+    last: bool,
+    blocks: usize,
+    theme: &OrcaTheme,
+) -> AnyElement {
+    let (fill, edge) = if theme.is_dark() {
+        (0.07, 0.06)
+    } else {
+        (0.04, 0.07)
+    };
+    let radius = px(theme.radii().xl);
+    let bubble = probe(div(), "chat-person")
+        .max_w(relative(0.8))
+        // A long message is one bubble over several rows: they need one width.
+        .when(blocks > 1, |d| d.w(relative(0.8)))
+        .px(px(14.))
+        .border_l_1()
+        .border_r_1()
+        .border_color(theme.foreground().opacity(edge))
+        .bg(theme.foreground().opacity(fill))
+        .when(first, |d| d.pt(px(10.)).border_t_1().rounded_t(radius))
+        .when(last, |d| d.pb(px(10.)).border_b_1().rounded_b(radius))
+        .child(content);
+    column(
+        div()
+            .flex()
+            .justify_end()
+            .when(first, |d| d.pt(px(8.)))
+            .when(last, |d| d.pb(px(8.)))
+            .child(bubble),
+    )
+    .into_any_element()
+}
+
 /// Why a send or a start did not happen, in fixed words.
 fn explain(code: &str, message: &str) -> String {
     match code {
@@ -119,11 +156,14 @@ impl ChatView {
                     return div().into_any_element();
                 };
                 let block = *block;
+                let count = doc.read(cx).blocks().len();
                 let content = doc.update(cx, |v, cx| v.row(block, cx));
+                if row.tone == Tone::Person {
+                    return person(content, block == 0, block + 1 == count, count, &theme);
+                }
                 return div()
                     .w_full()
                     .pl(indent)
-                    .when(row.tone == Tone::Person, |d| d.bg(theme.muted()))
                     .when(row.tone == Tone::Muted, |d| d.text_color(faint))
                     .when(row.tone == Tone::Error, |d| {
                         d.text_color(theme.destructive())

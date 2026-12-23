@@ -273,8 +273,10 @@ impl Builder<'_, '_> {
                         } else {
                             text
                         };
-                        let doc =
-                            self.doc(&item, "text", |v, cx| v.set_blocks(plain_blocks(&text), cx));
+                        let doc = self.doc(&item, "text", |v, cx| {
+                            v.flush = true;
+                            v.set_blocks(plain_blocks(&text), cx);
+                        });
                         self.blocks(&item, doc, Tone::Person, indent);
                     }
                     Some("reasoning") => {
@@ -356,6 +358,7 @@ impl Builder<'_, '_> {
         let input = input.clone();
         let text = full_input(&input);
         self.doc(item, "input", |v, cx| {
+            v.flush = true;
             v.set_blocks(code_blocks(&text, ""), cx)
         });
         if self.view.drafts.contains_key(&item.id) {

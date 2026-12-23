@@ -460,14 +460,19 @@ impl MarkdownView {
                     .child(body),
             );
         }
-        let outside = if shared == 0 { gap } else { 0. };
+        let flush = self.flush;
+        let outside = if shared == 0 && !(flush && next.is_none()) {
+            gap
+        } else {
+            0.
+        };
         div()
             .w_full()
             .flex()
             .justify_center()
-            .px(px(PAD))
+            .when(!flush, |d| d.px(px(PAD)))
             .pb(px(outside))
-            .when(i == 0, |d| d.pt(px(16.)))
+            .when(i == 0 && !flush, |d| d.pt(px(16.)))
             .child(
                 div()
                     .w_full()

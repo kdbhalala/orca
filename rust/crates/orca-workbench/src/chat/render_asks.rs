@@ -135,14 +135,16 @@ impl ChatView {
                 .into_any_element();
         }
         if let Some(doc) = self.docs.get(&format!("{}/input", item.id)).cloned() {
-            let lines = doc
+            // A long line wraps: count about 70 characters as one row.
+            let rows = doc
                 .read(cx)
                 .blocks()
                 .iter()
-                .map(|b| b.text.lines().count())
+                .flat_map(|b| b.text.lines())
+                .map(|l| l.len().div_ceil(70).max(1))
                 .sum::<usize>();
-            // The code block and its padding take about three lines of their own.
-            let height = (lines as f32 * 20. + 60.).min(INPUT_HEIGHT);
+            // The code block's padding and border are under one row.
+            let height = (rows as f32 * 21. + 18.).min(INPUT_HEIGHT);
             card = card.child(probe(div(), "chat-input").h(px(height)).child(doc));
         }
         if let Some(field) = fields.first() {

@@ -606,7 +606,7 @@ impl TabGroupTreeView {
             .id(SharedString::from(format!("pill-tab-{group_id}-{tab_id}")))
             .flex()
             .h(px(theme.spacing().pill_height))
-            .flex_shrink_0()
+            .min_w_0()
             .items_center()
             .gap(px(6.0))
             .px(px(9.0))
@@ -663,7 +663,13 @@ impl TabGroupTreeView {
             pill = pill.child(icon(LucideIcon::Pin, px(10.0), theme.muted_foreground()));
         }
 
-        pill = pill.child(div().truncate().max_w(px(140.0)).child(tab.title.clone()));
+        pill = pill.child(
+            div()
+                .min_w_0()
+                .truncate()
+                .max_w(px(140.0))
+                .child(tab.title.clone()),
+        );
 
         if tab.dirty {
             pill = pill.child(

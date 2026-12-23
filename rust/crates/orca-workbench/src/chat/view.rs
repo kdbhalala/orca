@@ -123,6 +123,7 @@ impl ChatView {
             TextField::new("Message Claude…", cx)
                 .submit_on_enter()
                 .max_lines(10)
+                .one_line_start()
                 .borderless(true)
         });
         let subscribed = cx.subscribe(&composer, |this, _, event, cx| match event {
