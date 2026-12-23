@@ -42,7 +42,10 @@ def chat():
         print("2.1.400 (Claude Code)")
         return
     assert "--input-format" in sys.argv
-    ack(read(),account=dict(tokenSource="oauth"))
+    signed_out = os.path.exists(os.path.join(os.environ["HOME"],".fake-signed-out"))
+    ack(read(),account=dict(tokenSource="none" if signed_out else "oauth"))
+    if signed_out:
+        return
     turn = 0
     for line in sys.stdin:
         msg = json.loads(line)
@@ -68,6 +71,8 @@ def chat():
             send(type="user",parent_tool_use_id=None,message=dict(content=[dict(type="tool_result",tool_use_id="t1",content="index.ts")]))
         elif "ask" in words:
             for key, command in (("one","touch allowed.txt"),("two","rm -rf build")):
+                call = dict(type="tool_use",id="use-"+mid+key,name="Bash",input=dict(command=command))
+                send(type="assistant",uuid=mid+key,parent_tool_use_id=None,message=dict(id=mid+key,content=[call]))
                 prompt(mid+key, command=command)
                 body = decision()
                 send(type="user",parent_tool_use_id=None,message=dict(content=[dict(type="tool_result",tool_use_id="use-"+mid+key,content=body["behavior"])]))

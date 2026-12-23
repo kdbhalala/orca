@@ -141,8 +141,8 @@ impl ChatView {
                 .iter()
                 .map(|b| b.text.lines().count())
                 .sum::<usize>();
-            // The code block and its padding take about four lines of their own.
-            let height = (lines as f32 * 20. + 80.).min(INPUT_HEIGHT);
+            // The code block and its padding take about three lines of their own.
+            let height = (lines as f32 * 20. + 60.).min(INPUT_HEIGHT);
             card = card.child(probe(div(), "chat-input").h(px(height)).child(doc));
         }
         if let Some(field) = fields.first() {

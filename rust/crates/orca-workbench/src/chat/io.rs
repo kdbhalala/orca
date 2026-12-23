@@ -35,6 +35,8 @@ pub enum Event {
     Page(Value),
     Older(Value),
     Items(Value),
+    /// The permission mode the CLI still has, after it refused another.
+    Mode(String),
     /// Live events: asks, the end of the CLI, a failed journal write.
     Live(Value),
     OpenAsks(Value),
@@ -97,6 +99,7 @@ pub fn start(
         events,
         running: false,
         following: false,
+        mode: "default".into(),
     };
     let driver = runtime().map(|rt| rt.spawn(driver.run(rx)).abort_handle());
     (Link { commands, driver }, out)
@@ -111,6 +114,9 @@ struct Driver {
     running: bool,
     /// Whether the stored items are followed.
     following: bool,
+    /// The permission mode this view shows. A running CLI is held to it, so it
+    /// never keeps more access than the person can see.
+    mode: String,
 }
 
 /// What ends a connection to one orcad.
@@ -267,6 +273,7 @@ impl Driver {
             .any(|s| s["sessionId"] == session && s["ended"] != true);
         self.emit(Event::Running(self.running));
         if self.running {
+            self.apply_mode(client, session).await?;
             let frames = client
                 .subscribe("claudeChat.subscribe", json!({"sessionId": session}))
                 .await
@@ -274,6 +281,17 @@ impl Driver {
             streams.spawn(live(frames, self.events.clone()));
         }
         Ok(())
+    }
+
+    async fn apply_mode(&self, client: &Client, session: &str) -> Result<(), Refusal> {
+        let params = json!({"sessionId": session, "mode": self.mode});
+        match client
+            .request("claudeChat.setPermissionMode", params, CALL)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(e) => self.refused(e),
+        }
     }
 
     async fn command(
@@ -312,10 +330,20 @@ impl Driver {
                 "claudeChat.setModel",
                 json!({"sessionId": session, "model": model}),
             ),
-            Command::SetMode(mode) => (
-                "claudeChat.setPermissionMode",
-                json!({"sessionId": session, "mode": mode}),
-            ),
+            Command::SetMode(mode) => {
+                if self.running {
+                    let params = json!({"sessionId": session, "mode": mode});
+                    if let Err(e) = client
+                        .request("claudeChat.setPermissionMode", params, CALL)
+                        .await
+                    {
+                        self.emit(Event::Mode(self.mode.clone()));
+                        return self.refused(e);
+                    }
+                }
+                self.mode = mode;
+                return Ok(());
+            }
             Command::Open(_) => return Ok(()),
         };
         // Without a CLI these have nothing to act on; the next start carries the choices.
@@ -347,6 +375,7 @@ impl Driver {
         mode: String,
         streams: &mut JoinSet<bool>,
     ) -> Result<(), Refusal> {
+        self.mode.clone_from(&mode);
         // A CLI that ended since the last message must be resumed.
         if let Some(session) = &self.session
             && self.running
@@ -358,7 +387,17 @@ impl Driver {
                 .flatten()
                 .any(|s| s["sessionId"] == session.as_str() && s["ended"] != true);
         }
-        if !self.running {
+        if self.running {
+            let params = json!({"sessionId": self.session, "mode": mode});
+            if let Err(e) = client
+                .request("claudeChat.setPermissionMode", params, CALL)
+                .await
+            {
+                let lost = e.code == "transport";
+                self.emit(Event::NotSent(e.clone()));
+                return if lost { Err(e) } else { Ok(()) };
+            }
+        } else {
             let mut params = json!({"cwd": self.cwd, "workspaceId": self.workspace,
                 "permissionMode": mode});
             if let Some(model) = model {

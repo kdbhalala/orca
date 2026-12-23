@@ -1,7 +1,7 @@
 //! A Claude chat against the fake CLI: stream, tool call, asks, stop, restart and resume.
 
 use super::{Gate, WAIT_TIMEOUT, repo_env};
-use gpui::{AppContext as _, AsyncApp, Entity};
+use gpui::{AppContext as _, AsyncApp, Entity, px, size};
 use orca_workbench::{AgentStatus, chat::ChatView, chat::model::Item, gate_bounds};
 use std::path::PathBuf;
 
@@ -236,5 +236,50 @@ async fn reopened(gate: &Gate, cx: &mut AsyncApp) -> anyhow::Result<()> {
         |i| said(i, "Again after the restart."),
         cx,
     )
-    .await
+    .await?;
+    gate.window
+        .update(cx, |_, w, _| w.resize(size(px(900.), px(700.))))?;
+    gate.wait_for(
+        "the narrow window",
+        |cx| {
+            let _ = gate.frame(cx);
+            gate.window
+                .update(cx, |_, w, _| w.viewport_size().width < px(1000.))
+                .unwrap_or(false)
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.chat_shot("narrow", cx)?;
+
+    // A CLI that is signed out keeps the message in the composer and says why.
+    std::fs::write(home()?.join(".fake-signed-out"), "")?;
+    gate.press_spec("cmd-alt-t", cx)?;
+    gate.wait_for(
+        "a new chat beside the old one",
+        |cx| {
+            let _ = gate.frame(cx);
+            gate.chat(cx).is_some_and(|c| {
+                cx.read_entity(&c, |c, _| c.connected() && c.transcript.items().is_empty())
+            })
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.chat_shot("earlier", cx)?;
+    gate.say("hello", cx).await?;
+    gate.wait_for(
+        "the message back in the composer",
+        |cx| {
+            let _ = gate.frame(cx);
+            gate.chat(cx)
+                .is_some_and(|c| cx.read_entity(&c, |c, cx| c.composer.read(cx).value() == "hello"))
+        },
+        WAIT_TIMEOUT,
+        cx,
+    )
+    .await?;
+    gate.chat_shot("signed-out", cx)
 }

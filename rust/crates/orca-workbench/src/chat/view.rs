@@ -220,6 +220,9 @@ impl ChatView {
                     }
                     items = true;
                 }
+                Event::Mode(mode) => {
+                    self.mode = MODES.iter().position(|(m, _)| *m == mode).unwrap_or(0);
+                }
                 Event::Running(running) => {
                     if running {
                         self.note = None;

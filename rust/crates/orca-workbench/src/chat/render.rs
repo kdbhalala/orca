@@ -133,7 +133,11 @@ impl ChatView {
                 self.disclosure(&row, "Thinking", String::new(), open, &theme, cx)
             }
             Part::Tool => self.tool(&row, &theme, cx),
-            Part::Ask => self.ask_card(&row, &theme, cx),
+            // The id keeps one card's buttons and their focus apart from another's.
+            Part::Ask => div()
+                .id(SharedString::from(row.key.clone()))
+                .child(self.ask_card(&row, &theme, cx))
+                .into_any_element(),
             Part::Compaction => div()
                 .flex()
                 .items_center()
