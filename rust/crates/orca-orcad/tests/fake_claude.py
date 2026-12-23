@@ -49,6 +49,14 @@ if scenario in ("idle","tree"):
         signal.pause()
 msg=read()
 assert msg["type"]=="user" and msg["parent_tool_use_id"] is None
+if scenario=="rpc":
+    for i in range(3000):
+        send(type="system",subtype="notice",n=i,pad="y"*2000)
+    prompt("ask",command="original")
+    answer("ask",behavior="allow",updatedInput=dict(command="original"))
+    send(type="result",subtype="success")
+    sys.stdin.read()
+    sys.exit(0)
 if scenario=="resume":
     assert "--resume="+msg["session_id"] in sys.argv
     assert not any(x.startswith("--session-id=") for x in sys.argv)

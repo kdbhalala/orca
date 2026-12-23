@@ -688,6 +688,10 @@ impl Dispatch for Orcad {
             "runtime.clientEvents.unsubscribe" => {
                 Ok(json!({"unsubscribed": self.remove_subscription(&params)}))
             }
+            "claudeChat.unsubscribe" => {
+                Ok(json!({"unsubscribed": self.remove_subscription(&params)}))
+            }
+            m if m.starts_with("claudeChat.") => crate::chat::call(&self.chats, m, params).await,
             m if m.starts_with("terminal.") || m.starts_with("session.tabs.") => {
                 self.terminal(m, &params).await
             }
@@ -731,6 +735,12 @@ impl Dispatch for Orcad {
                 self.subscribe_client_events(connection_id, request_id)
                     .await
             }
+            "claudeChat.subscribe" => {
+                let seq = self.next_sub_seq.fetch_add(1, Ordering::Relaxed);
+                let sub_id = format!("claude-chat-{connection_id}-{seq}");
+                let cancel = self.track_subscription(sub_id.clone(), connection_id, request_id);
+                crate::chat::subscribe(&self.chats, params, sub_id, cancel)
+            }
             _ => Err(RpcError::new(
                 "method_not_supported",
                 format!("Method {method} is not yet implemented"),
@@ -767,46 +777,5 @@ impl Dispatch for Orcad {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn held_command_is_typed_only_after_the_ready_marker() {
-        let sessions = Registry::default();
-        let script = "stty -echo; sleep 0.3; read -t 1 early; printf '\\033]777;orca-shell-ready\\007'; read late; echo \"[$early|$late]\"; sleep 5";
-        let opts = PtyOptions {
-            shell_path: "/bin/bash".into(),
-            shell_args: vec!["-c".into(), script.into()],
-            cwd: std::env::temp_dir(),
-            env: [("PATH".into(), "/usr/bin:/bin".into())].into(),
-            cols: 80,
-            rows: 24,
-        };
-        let id = sessions.create(opts, SCROLLBACK).await.expect("create");
-        let mut view = sessions.attach(id, Some(0)).await.expect("attach");
-        tokio::spawn(type_when_ready(sessions.clone(), id, b"go\r".to_vec()));
-        let mut seen = String::new();
-        while !seen.contains("[|go]") {
-            let frame = tokio::time::timeout(Duration::from_secs(10), view.recv())
-                .await
-                .unwrap_or_else(|_| panic!("timeout: {seen:?}"));
-            if let Ok(Some(Frame::Output { bytes, .. })) = frame {
-                seen.push_str(&String::from_utf8_lossy(&bytes));
-            }
-        }
-        sessions.kill(id).await.expect("kill");
-    }
-
-    #[test]
-    fn create_request_refuses_values_that_cannot_spawn() {
-        for bad in [
-            json!({"env": {"A=B": "x"}}),
-            json!({"env": {"A": "x\0"}}),
-            json!({"env": {"A": 1}}),
-            json!({"command": "a\0"}),
-            json!({"command": ["a"]}),
-        ] {
-            assert!(shell_request(&bad).is_err(), "{bad}");
-        }
-    }
-}
+#[path = "dispatch_tests.rs"]
+mod tests;

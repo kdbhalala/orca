@@ -21,7 +21,10 @@ fn isolated(cmd: &mut Command, root: &Path, case: &str) {
 }
 
 fn scenario(case: &str) {
-    if std::env::var("FAKE_SCENARIO").as_deref() == Ok(case) {
+    if let Ok(chosen) = std::env::var("FAKE_SCENARIO") {
+        if chosen != case {
+            return;
+        }
         let root = std::env::current_dir().unwrap();
         assert_eq!(std::env::var_os("PATH"), std::env::var_os("HOME"));
         assert_eq!(
@@ -75,17 +78,29 @@ fn resume_and_send() {
 fn stop_tree() {
     scenario("tree")
 }
-
-async fn event(rx: &mut Receiver<Event>) -> Event {
-    rx.recv().await.unwrap()
+#[test]
+fn start_errors() {
+    for case in ["old", "startup", "auth"] {
+        scenario(case)
+    }
 }
+
 async fn prompt(rx: &mut Receiver<Event>) -> Uuid {
     loop {
         match event(rx).await {
             Event::Request { key, .. } => return key,
-            Event::Frame(_) => {}
+            Event::Frame(_) | Event::Answered(_) => {}
             Event::Ended(r) => panic!("ended {r:?}"),
             _ => panic!("expected request"),
+        }
+    }
+}
+/// The next event that is not the receipt of an answer.
+async fn event(rx: &mut Receiver<Event>) -> Event {
+    loop {
+        match rx.recv().await.unwrap() {
+            Event::Answered(_) => {}
+            other => return other,
         }
     }
 }
@@ -109,6 +124,15 @@ async fn exercise(case: &str, root: &Path) {
     let mut launch = Launch::new(root.to_owned());
     launch.resume = case == "resume";
     let res = Session::start(launch, env!("CARGO_BIN_EXE_orcad").into()).await;
+    if let Some(expected) = match case {
+        "old" => Some(Error::TooOld),
+        "startup" => Some(Error::Startup),
+        "auth" => Some(Error::SignedOut),
+        _ => None,
+    } {
+        assert_eq!(res.err(), Some(expected));
+        return;
+    }
     let (s, mut rx) = res.unwrap();
     assert!(matches!(event(&mut rx).await, Event::Frame(_)));
     if case == "tree" {
@@ -198,57 +222,4 @@ async fn exercise(case: &str, root: &Path) {
     }
     assert!(matches!(event(&mut rx).await,Event::Frame(v) if v["type"]=="result"));
     s.close().await.unwrap();
-}
-
-#[cfg(debug_assertions)]
-#[test]
-fn kill_daemon_with_detached_tool() {
-    use std::{
-        io::{BufRead, BufReader},
-        process::Stdio,
-        time::Instant,
-    };
-    let temp = tempfile::tempdir().unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_orcad"));
-    isolated(&mut cmd, temp.path(), "tree");
-    let mut owner = cmd
-        .args([
-            "serve",
-            "--json",
-            "--no-pairing",
-            "--port",
-            "0",
-            "--fixture-chats",
-            "1",
-        ])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(owner.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    assert!(line.contains("orca_server_ready"));
-    let command = Command::new("/bin/ps")
-        .args(["-p", &owner.id().to_string(), "-o", "command="])
-        .output()
-        .unwrap();
-    assert!(
-        String::from_utf8_lossy(&command.stdout)
-            .contains("orcad serve --json --no-pairing --port 0 --fixture-chats 1")
-    );
-    owner.kill().unwrap();
-    owner.wait().unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
-    for pid in std::fs::read_to_string(temp.path().join("pids"))
-        .unwrap()
-        .split_whitespace()
-    {
-        let pid = nix::unistd::Pid::from_raw(pid.parse().unwrap());
-        while nix::sys::signal::kill(pid, None).is_ok() {
-            assert!(Instant::now() < until, "surviving process {pid}");
-            std::thread::yield_now();
-        }
-    }
-    gone(temp.path());
 }

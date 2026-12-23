@@ -1,6 +1,7 @@
 //! Headless Orca daemon: `orcad serve`.
 
 mod binary_terminal;
+mod chat;
 mod dispatch;
 mod lock;
 mod mobile;
@@ -48,9 +49,6 @@ struct ServeArgs {
     no_pairing: bool,
     #[arg(long)]
     desktop: bool,
-    #[cfg(all(unix, any(debug_assertions, feature = "chat-fixture")))]
-    #[arg(long,hide=true,value_parser=clap::value_parser!(u8).range(0..=5))]
-    fixture_chats: Option<u8>,
 }
 
 fn data_root(arg: Option<PathBuf>) -> Option<PathBuf> {
@@ -122,23 +120,6 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
         .with_shell_wrappers(root.join("shell-wrappers"));
     let sessions = dispatcher.sessions.clone();
     let chats = dispatcher.chats.clone();
-    #[cfg(all(unix, any(debug_assertions, feature = "chat-fixture")))]
-    if let Some(count) = args.fixture_chats {
-        let home = std::env::var_os("HOME").ok_or_else(|| config(&"Missing fixture home"))?;
-        if std::env::var_os("PATH").as_ref() != Some(&home)
-            || std::env::var_os("ORCA_SKIP_LOGIN_SHELL_PATH").is_none()
-            || std::fs::read(PathBuf::from(&home).join("claude"))
-                .ok()
-                .as_deref()
-                != Some(include_bytes!("../tests/fake_claude.py").as_slice())
-        {
-            return Err(config(&"Fixture requires an isolated synthetic CLI"));
-        }
-        for _ in 0..count {
-            let launch = orca_agents::claude::Launch::new(home.clone().into());
-            chats.start(launch).await.map_err(|e| config(&e))?;
-        }
-    }
     let server = Server::start_with_mobile(
         &root,
         runtime_id.clone(),
