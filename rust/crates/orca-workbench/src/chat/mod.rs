@@ -8,5 +8,6 @@ mod rows;
 mod tabs;
 mod view;
 
+pub(crate) use io::close_session;
 pub use tabs::OnChatStatus;
 pub use view::{ChatView, ChatViewEvent};

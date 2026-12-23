@@ -394,12 +394,14 @@ impl WorkbenchShell {
                 (title, body, Some(el))
             }
             ConfirmDialog::CloseTab(pending) => {
-                let title = if let Some(agent) = &pending.agent_name {
+                let title = if pending.chat {
+                    "Stop Claude in this chat?".to_owned()
+                } else if let Some(agent) = &pending.agent_name {
                     format!("Stop {agent}?")
                 } else {
                     "Stop the running command?".to_owned()
                 };
-                let label = if pending.agent_name.is_some() {
+                let label = if pending.chat || pending.agent_name.is_some() {
                     "Stop"
                 } else {
                     "Stop and close"
@@ -407,10 +409,14 @@ impl WorkbenchShell {
                 let body = div()
                     .text_size(px(t.styleguide.subtext_font_px))
                     .text_color(t.muted_foreground())
-                    .child(format!(
-                        "Closing \"{}\" will end its running process.",
-                        pending.title
-                    ))
+                    .child(if pending.chat {
+                        format!("\"{}\" stays in Earlier chats.", pending.title)
+                    } else {
+                        format!(
+                            "Closing \"{}\" will end its running process.",
+                            pending.title
+                        )
+                    })
                     .into_any_element();
                 let (gid, tid) = (pending.group_id, pending.tab_id);
                 let action = {

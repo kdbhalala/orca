@@ -28,6 +28,8 @@ pub enum Command {
     SetMode(String),
     /// Show a stored chat in this view.
     Open(String),
+    /// Stop the chat's CLI, then end the driver.
+    Close,
 }
 
 pub enum Event {
@@ -75,6 +77,24 @@ impl Link {
     pub fn send(&self, command: Command) {
         let _ = self.commands.send(command);
     }
+
+    /// The driver outlives the view until orcad has the close.
+    pub fn close(&mut self) {
+        self.send(Command::Close);
+        self.driver = None;
+    }
+}
+
+/// Stops a chat that no view holds.
+pub fn close_session(session: String) {
+    if let Some(rt) = runtime() {
+        rt.spawn(async move {
+            if let Some(client) = connect().await {
+                let params = json!({"sessionId": session});
+                let _ = client.request("claudeChat.close", params, CALL).await;
+            }
+        });
+    }
 }
 
 impl Drop for Link {
@@ -100,6 +120,7 @@ pub fn start(
         running: false,
         following: false,
         mode: "default".into(),
+        closing: false,
     };
     let driver = runtime().map(|rt| rt.spawn(driver.run(rx)).abort_handle());
     (Link { commands, driver }, out)
@@ -117,6 +138,8 @@ struct Driver {
     /// The permission mode this view shows. A running CLI is held to it, so it
     /// never keeps more access than the person can see.
     mode: String,
+    /// The tab closed: stop the CLI and end.
+    closing: bool,
 }
 
 /// What ends a connection to one orcad.
@@ -142,6 +165,10 @@ impl Driver {
         let mut lost = false;
         loop {
             let Some(client) = connect().await else {
+                // No orcad to reach, so no CLI is left to stop.
+                if self.closing || commands.is_closed() {
+                    return;
+                }
                 if !lost {
                     lost = true;
                     self.emit(Event::Lost);
@@ -174,6 +201,14 @@ impl Driver {
         }
         self.emit(Event::Connected);
         loop {
+            if self.closing {
+                let params = json!({"sessionId": self.session});
+                return match client.request("claudeChat.close", params, CALL).await {
+                    // Asked again on the next connection.
+                    Err(e) if e.code == "transport" => End::Lost,
+                    _ => End::Closed,
+                };
+            }
             let command = tokio::select! {
                 command = commands.recv() => match command {
                     Some(command) => command,
@@ -358,6 +393,10 @@ impl Driver {
                 json!({"sessionId": session, "model": model}),
             ),
             Command::SetMode(mode) => return self.set_mode(client, mode).await,
+            Command::Close => {
+                self.closing = true;
+                return Ok(());
+            }
             Command::Open(_) => return Ok(()),
         };
         // Without a CLI these have nothing to act on; the next start carries the choices.

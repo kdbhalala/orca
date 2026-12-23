@@ -28,6 +28,8 @@ pub struct PendingCloseTab {
     pub tab_id: TabId,
     pub title: SharedString,
     pub agent_name: Option<SharedString>,
+    /// A chat tab: closing it stops the agent in the chat.
+    pub chat: bool,
 }
 
 pub(crate) struct WorkspaceTabState {
@@ -398,6 +400,7 @@ impl TabGroupTreeView {
                 .and_then(|g| g.tabs.iter().find(|t| t.id == tab_id))
                 .map(|t| t.title.clone())
                 .unwrap_or_else(|| "Terminal".into());
+            let chat = self.chat(tab_id).is_some();
             let agent_name = self.agent_labels.get(&tab_id).cloned();
             cb(
                 PendingCloseTab {
@@ -405,6 +408,7 @@ impl TabGroupTreeView {
                     tab_id,
                     title,
                     agent_name,
+                    chat,
                 },
                 cx,
             );
@@ -435,10 +439,9 @@ impl TabGroupTreeView {
                     });
                     term.read(cx).session().terminate_async(is_agent);
                 }
-                // The chat keeps running in orcad; only its tab goes.
                 Err(view) => {
                     if let Ok(chat) = view.downcast::<crate::chat::ChatView>() {
-                        chat.update(cx, |chat, _| chat.clear_status());
+                        self.close_chat(&chat, cx);
                     }
                 }
             }
@@ -452,6 +455,9 @@ impl TabGroupTreeView {
     /// Checks whether a terminal tab has a running child process or live agent process.
     #[must_use]
     pub fn tab_has_running_process(&self, tab_id: TabId, cx: &App) -> bool {
+        if let Some(chat) = self.chat(tab_id) {
+            return chat.read(cx).busy();
+        }
         let Some(split) = self.terminal_views.get(&tab_id) else {
             return false;
         };
@@ -475,7 +481,8 @@ impl TabGroupTreeView {
                 split.read(cx).terminate_all_async(is_agent, cx);
             }
             self.editors.clear();
-            self.custom_views.clear();
+            let views = std::mem::take(&mut self.custom_views);
+            self.close_chats(views, cx);
             self.agent_labels.clear();
             self.active_workspace = None;
             self.active_workspace_record = None;
@@ -491,6 +498,7 @@ impl TabGroupTreeView {
                 let is_agent = state.agent_labels.contains_key(&tab_id);
                 split.read(cx).terminate_all_async(is_agent, cx);
             }
+            self.close_chats(state.custom_views, cx);
         }
         self.forget_saved_workspace(workspace_id);
         cx.notify();

@@ -356,6 +356,10 @@ impl TabGroupTreeView {
     }
     pub(crate) fn forget_saved_workspace(&mut self, key: &str) {
         if let Some(ws) = self.restart.as_mut().and_then(|r| r.pending.remove(key)) {
+            // A workspace not shown since the start has chats without a view.
+            for session in ws.chats.into_iter().filter_map(|c| c.session) {
+                crate::chat::close_session(session);
+            }
             for t in ws.tabs {
                 for p in t.panes.values() {
                     if let Some((instance, id)) = p.instance.as_deref().zip(p.session) {

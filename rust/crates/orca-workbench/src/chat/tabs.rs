@@ -5,9 +5,9 @@ use crate::HostKind;
 use crate::tab_bar::TabGroupTreeView;
 use crate::tab_groups::{GroupId, TabId, WorkbenchTabKind};
 use crate::tab_spawn::default_shell_dir;
-use gpui::{App, AppContext as _, Context, Entity, SharedString, Window};
+use gpui::{AnyView, App, AppContext as _, Context, Entity, SharedString, Window};
 use orca_terminal_view::StatusSink;
-use std::{path::PathBuf, rc::Rc};
+use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
 /// Where a chat in (workspace, tab) reports that it works or waits.
 pub type OnChatStatus = Rc<dyn Fn(SharedString, TabId) -> StatusSink>;
@@ -122,6 +122,42 @@ impl TabGroupTreeView {
         .detach();
         self.attach_tab_view(tab_id, chat.clone().into());
         chat
+    }
+
+    pub(crate) fn chat(&self, tab_id: TabId) -> Option<Entity<ChatView>> {
+        self.custom_views.get(&tab_id)?.clone().downcast().ok()
+    }
+
+    /// Whether a tab of any workspace shows the stored chat `session`.
+    pub(crate) fn chat_shown(&self, session: &str, cx: &App) -> bool {
+        std::iter::once(&self.custom_views)
+            .chain(self.workspace_states.values().map(|s| &s.custom_views))
+            .flat_map(|views| views.values())
+            .filter_map(|view| view.clone().downcast::<ChatView>().ok())
+            .any(|chat| chat.read(cx).session.as_deref() == Some(session))
+    }
+
+    /// Stops a chat whose view left the tabs, unless another tab shows it.
+    pub(crate) fn close_chat(&self, chat: &Entity<ChatView>, cx: &mut App) {
+        let shared = chat
+            .read(cx)
+            .session
+            .as_deref()
+            .is_some_and(|s| self.chat_shown(s, cx));
+        chat.update(cx, |chat, _| {
+            if shared {
+                chat.clear_status();
+            } else {
+                chat.close();
+            }
+        });
+    }
+
+    /// Stops the chats of a removed workspace.
+    pub(crate) fn close_chats(&self, views: HashMap<TabId, AnyView>, cx: &mut App) {
+        for chat in views.into_values().filter_map(|v| v.downcast().ok()) {
+            self.close_chat(&chat, cx);
+        }
     }
 
     /// The chat shown in the focused group.

@@ -380,6 +380,17 @@ impl ChatView {
         }
     }
 
+    /// Work that closing the tab would stop.
+    pub(crate) fn busy(&self) -> bool {
+        self.outbox.is_some() || self.reported != "done"
+    }
+
+    /// The tab or its workspace goes: the chat's CLI stops. It stays stored.
+    pub(crate) fn close(&mut self) {
+        self.clear_status();
+        self.link.close();
+    }
+
     pub(crate) fn clear_status(&mut self) {
         if let Some(sink) = &self.sink {
             sink(self.status.clear());
