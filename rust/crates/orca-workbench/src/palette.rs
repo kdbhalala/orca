@@ -104,7 +104,15 @@ impl Dialog {
         }
     }
 }
+/// Whether the palette's "New Chat" row answers to this query.
+fn matches_new_chat(query: &str) -> bool {
+    "new chat".contains(&query.trim().to_lowercase())
+}
 impl WorkbenchShell {
+    fn palette_offers_chat(&self, query: &str, cx: &Context<Self>) -> bool {
+        matches_new_chat(query) && self.tab_groups.read(cx).chat_allowed()
+    }
+
     fn ensure_dialog_fields(&mut self, cx: &mut Context<Self>) {
         let Some(d) = self.dialog.as_ref() else {
             return;
@@ -210,6 +218,20 @@ impl WorkbenchShell {
             cx.stop_propagation();
             return;
         }
+        // Today's "new agent" chord; it has none on Linux and Windows.
+        if cfg!(target_os = "macos")
+            && k.key == "t"
+            && k.modifiers.platform
+            && k.modifiers.alt
+            && self.dialog.is_none()
+            && self.confirm.is_none()
+        {
+            self.close_settings(w, cx);
+            self.tab_groups
+                .update(cx, |tabs, cx| tabs.open_chat_here(w, cx));
+            cx.stop_propagation();
+            return;
+        }
         if self.scripts.prompt.is_some() {
             self.script_prompt_key(e, w, cx);
             cx.stop_propagation();
@@ -233,6 +255,10 @@ impl WorkbenchShell {
             }
             return;
         }
+        let Some(query) = self.dialog.as_ref().map(|d| d.query.clone()) else {
+            return;
+        };
+        let chat = usize::from(self.palette_offers_chat(&query, cx));
         let Some(d) = self.dialog.as_mut() else {
             return;
         };
@@ -257,7 +283,7 @@ impl WorkbenchShell {
             }
             "down" if !d.create => {
                 let tree = &self.sidebar_model.read(cx).tree;
-                let len = rank_projects(&d.query, &tree.workspaces, &tree.projects).len();
+                let len = rank_projects(&d.query, &tree.workspaces, &tree.projects).len() + chat;
                 d.selected = (d.selected + 1).min(len.saturating_sub(1));
                 cx.stop_propagation();
                 cx.notify();
@@ -276,6 +302,20 @@ impl WorkbenchShell {
         }
     }
     fn submit(&mut self, w: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(d) = self.dialog.as_mut() else {
+            return;
+        };
+        if !d.create {
+            let (query, selected) = (d.query.clone(), d.selected);
+            let tree = &self.sidebar_model.read(cx).tree;
+            let len = rank_projects(&query, &tree.workspaces, &tree.projects).len();
+            if selected == len && self.palette_offers_chat(&query, cx) {
+                self.close_dialog(w, cx);
+                self.tab_groups
+                    .update(cx, |tabs, cx| tabs.open_chat_here(w, cx));
+                return;
+            }
+        }
         let Some(d) = self.dialog.as_mut() else {
             return;
         };
@@ -618,7 +658,9 @@ impl WorkbenchShell {
             let tree = &self.sidebar_model.read(cx).tree;
             let items = &tree.workspaces;
             let results = rank_projects(&d.query, items, &tree.projects);
-            if results.is_empty() {
+            let found = results.len();
+            let offers_chat = self.palette_offers_chat(&d.query, cx);
+            if results.is_empty() && !offers_chat {
                 panel = panel.child("No matching workspaces");
             }
             let pattern =
@@ -686,6 +728,31 @@ impl WorkbenchShell {
                         s.submit(w, cx);
                     }
                 })));
+            }
+            if offers_chat {
+                let mut row = div()
+                    .id("palette-new-chat")
+                    .relative()
+                    .cursor_pointer()
+                    .p(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(t.styleguide.sidebar_row_font_px))
+                    .child(icon_sm(LucideIcon::Sparkles, t.muted_foreground()))
+                    .child("New Chat");
+                if d.selected == found {
+                    row = row.bg(t.tab_active());
+                }
+                let row = row.on_click(cx.listener(move |s, _, w, cx| {
+                    if let Some(d) = s.dialog.as_mut() {
+                        d.selected = found;
+                        s.submit(w, cx);
+                    }
+                }));
+                #[cfg(feature = "gate")]
+                let row = row.child(crate::gate_bounds::probe("palette-new-chat"));
+                panel = panel.child(row);
             }
         }
         Some(

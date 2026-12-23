@@ -91,6 +91,7 @@ impl WorkbenchShell {
         let drain_task = spawn_status_drain(status_wake_rx, cx.entity().downgrade(), cx);
         agent_status.set_drain_task(drain_task);
         let status_queue_maker = agent_status.sink_factory();
+        let chat_status_maker = agent_status.sink_factory();
 
         let shell_for_select = cx.entity().downgrade();
         let on_select = Rc::new(
@@ -197,6 +198,13 @@ impl WorkbenchShell {
                         t.open_new_terminal_tab(group_id, &right, window, cx);
                     });
                 });
+            }));
+            tg.set_on_chat_status(Rc::new(move |workspace_id, tab_id| {
+                chat_status_maker(TerminalBinding {
+                    workspace_id,
+                    tab_id,
+                    pane_id: 1,
+                })
             }));
             tg.set_on_terminal_session(Rc::new(move |session, ws_id, tab_id, pane_id| {
                 session.set_status_sink(status_queue_maker(TerminalBinding {

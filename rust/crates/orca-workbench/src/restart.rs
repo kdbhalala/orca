@@ -22,6 +22,14 @@ type Saved = BTreeMap<String, Workspace>;
 struct Workspace {
     active: Option<u64>,
     tabs: Vec<Tab>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chats: Vec<Chat>,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+struct Chat {
+    id: u64,
+    /// The stored chat it shows; a new one has none yet.
+    session: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
 struct Tab {
@@ -88,29 +96,34 @@ fn valid(l: &Layout) -> bool {
     l.version == 1
         && l.workspaces.values().all(|ws| {
             let mut ids = HashSet::new();
-            ws.tabs.iter().all(|t| {
-                let Some(root) = decode(&t.tree) else {
-                    return false;
-                };
-                let mut leaves = SplitLayout {
-                    root,
-                    focused: t.focus,
-                }
-                .pane_ids();
-                leaves.sort_unstable();
-                ids.insert(t.id)
-                    && t.id < u64::MAX - 1
-                    && t.panes.contains_key(&t.focus)
-                    && leaves.into_iter().eq(t.panes.keys().copied())
-                    && t.panes.iter().all(|(id, p)| {
-                        *id < u64::MAX - 1
-                            && match (&p.instance, p.session) {
-                                (None, None) => true,
-                                (Some(name), Some(id)) => !name.is_empty() && id > 0,
-                                _ => false,
-                            }
-                    })
-            })
+            let chats = ws
+                .chats
+                .iter()
+                .all(|c| c.id < u64::MAX - 1 && ids.insert(c.id));
+            chats
+                && ws.tabs.iter().all(|t| {
+                    let Some(root) = decode(&t.tree) else {
+                        return false;
+                    };
+                    let mut leaves = SplitLayout {
+                        root,
+                        focused: t.focus,
+                    }
+                    .pane_ids();
+                    leaves.sort_unstable();
+                    ids.insert(t.id)
+                        && t.id < u64::MAX - 1
+                        && t.panes.contains_key(&t.focus)
+                        && leaves.into_iter().eq(t.panes.keys().copied())
+                        && t.panes.iter().all(|(id, p)| {
+                            *id < u64::MAX - 1
+                                && match (&p.instance, p.session) {
+                                    (None, None) => true,
+                                    (Some(name), Some(id)) => !name.is_empty() && id > 0,
+                                    _ => false,
+                                }
+                        })
+                })
         })
 }
 /// A saved folder outside the workspace must be a plain local path, never a network share.
@@ -227,21 +240,35 @@ impl TabGroupTreeView {
             return;
         }
         let mut saved = r.pending.clone();
-        for (key, layout, views, agents) in std::iter::once((
+        for (key, layout, views, agents, custom) in std::iter::once((
             self.active_workspace.as_deref().unwrap_or("local"),
             &self.layout,
             &self.terminal_views,
             &self.agent_labels,
+            &self.custom_views,
         ))
-        .chain(
-            self.workspace_states
-                .iter()
-                .map(|(k, v)| (k.as_ref(), &v.layout, &v.terminal_views, &v.agent_labels)),
-        ) {
+        .chain(self.workspace_states.iter().map(|(k, v)| {
+            (
+                k.as_ref(),
+                &v.layout,
+                &v.terminal_views,
+                &v.agent_labels,
+                &v.custom_views,
+            )
+        })) {
             let mut tabs = vec![];
+            let mut chats = vec![];
             let mut groups = layout.groups.values().collect::<Vec<_>>();
             groups.sort_by_key(|g| g.id);
             for tab in groups.into_iter().flat_map(|g| &g.tabs) {
+                if let Some(view) = custom.get(&tab.id)
+                    && let Ok(chat) = view.clone().downcast::<crate::chat::ChatView>()
+                {
+                    chats.push(Chat {
+                        id: tab.id,
+                        session: chat.read(cx).session.clone(),
+                    });
+                }
                 let Some(view) = views.get(&tab.id) else {
                     continue;
                 };
@@ -282,7 +309,12 @@ impl TabGroupTreeView {
                     });
                 }
             }
-            if !tabs.is_empty() {
+            if tabs.is_empty() && chats.is_empty() {
+                // A workspace whose tabs were all closed restores none of them.
+                if key == self.active_workspace.as_deref().unwrap_or("local") {
+                    saved.remove(key);
+                }
+            } else {
                 saved.insert(
                     key.into(),
                     Workspace {
@@ -291,6 +323,7 @@ impl TabGroupTreeView {
                             .get(&layout.focused_group_id)
                             .and_then(|g| g.active_tab_id),
                         tabs,
+                        chats,
                     },
                 );
             }
@@ -351,7 +384,7 @@ impl TabGroupTreeView {
         else {
             return false;
         };
-        if ws.tabs.is_empty() {
+        if ws.tabs.is_empty() && ws.chats.is_empty() {
             return false;
         }
         let mut tabs = vec![];
@@ -419,7 +452,23 @@ impl TabGroupTreeView {
                 has_activity: false,
             });
         }
+        for chat in &ws.chats {
+            tabs.push(WorkbenchTab {
+                id: chat.id,
+                workspace_id: key.clone(),
+                title: "Chat".into(),
+                kind: WorkbenchTabKind::Chat,
+                dirty: false,
+                pinned: false,
+                has_activity: false,
+            });
+        }
+        // Ids grow as tabs are made, so this is the order they had.
+        tabs.sort_by_key(|t| t.id);
         self.layout = TabGroupLayout::single(tabs);
+        for chat in ws.chats {
+            self.attach_chat(chat.id, key.clone(), chat.session, cx);
+        }
         if let Some(id) = ws.active
             && let Some(group) = self.layout.groups.get_mut(&1)
         {
@@ -444,6 +493,10 @@ mod tests {
             "folder".into(),
             Workspace {
                 active: Some(1),
+                chats: vec![Chat {
+                    id: 2,
+                    session: None,
+                }],
                 tabs: vec![Tab {
                     id: 1,
                     focus: 4,

@@ -368,6 +368,7 @@ impl TabGroupTreeView {
             let handle = view.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
         }
+        self.focus_active_chat(window, cx);
     }
 
     /// Requests closing a tab. Editors with unsaved changes prompt in-place; terminals
@@ -433,6 +434,12 @@ impl TabGroupTreeView {
                 tv.set_visible(false, cx);
             });
             term.read(cx).session().terminate_async(is_agent);
+        }
+        // The chat keeps running in orcad; only its tab goes.
+        if let Some(view) = self.custom_views.remove(&tab_id)
+            && let Ok(chat) = view.downcast::<crate::chat::ChatView>()
+        {
+            chat.update(cx, |chat, _| chat.clear_status());
         }
         self.editors.remove(&tab_id);
         self.layout.close_tab(group_id, tab_id);
@@ -719,6 +726,33 @@ impl TabGroupTreeView {
         #[cfg(feature = "gate")]
         let new_term_el = new_term_el.child(crate::gate_bounds::probe("new-tab-terminal"));
         rows.push(new_term_el.into_any_element());
+        if !is_ssh {
+            let chat = div()
+                .id("new-tab-chat")
+                .relative()
+                .flex()
+                .h(px(28.0))
+                .items_center()
+                .gap(px(8.0))
+                .px(px(8.0))
+                .rounded(px(theme.radii().sm))
+                .text_size(px(theme.styleguide.subtext_font_px))
+                .text_color(theme.foreground())
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_chat_tab(group_id, window, cx);
+                }))
+                .child(icon(
+                    LucideIcon::Sparkles,
+                    px(13.0),
+                    theme.muted_foreground(),
+                ))
+                .child("New Chat");
+            #[cfg(feature = "gate")]
+            let chat = chat.child(crate::gate_bounds::probe("new-tab-chat"));
+            rows.push(chat.into_any_element());
+        }
 
         if !is_ssh {
             rows.push(
