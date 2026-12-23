@@ -360,6 +360,8 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
             else None
         )
         env = minimal_env(folder, journey, shots, repo)
+        # Measurement switch for the large conflicted file.
+        env.update({k: v for k, v in os.environ.items() if k == "GATE_BIG_CONFLICT"})
         if Path(env["HOME"]).resolve() != folder / "home" or folder == REAL_HOME:
             raise RuntimeError("Journey HOME must be inside the temporary fixture")
         if journey == "golden-workspace-terminals":
