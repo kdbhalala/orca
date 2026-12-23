@@ -171,6 +171,9 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
             'printf "STUB_EXITED\\n"\n'
         )
         stub.chmod(0o755)
+        hooks = stub_dir / "stub-agent-hooks"
+        hooks.write_text(HOOK_STUB)
+        hooks.chmod(0o755)
         path_parts = [str(stub_dir), *path_parts]
     if journey == "golden-preflight":
         tools = folder / "home" / "tools"
@@ -219,6 +222,53 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
         env["GATE_HOOK_MARKER"] = str(folder / "hooks" / ".e2e-pre-commit-ran")
     return env
 
+
+# Posts hook events with the variables of its own terminal. With GATE_HOOK_SCRIPTS set, through
+# the managed scripts that Electron Orca installs; else with the same request from curl.
+HOOK_STUB = r"""#!/bin/sh
+ctrl="$1"
+send() {
+  if [ -n "${GATE_HOOK_SCRIPTS:-}" ]; then
+    printf '%s' "$2" | /bin/sh "$GATE_HOOK_SCRIPTS/$1-hook.sh" >/dev/null
+  else
+    . "$ORCA_AGENT_HOOK_ENDPOINT"
+    printf '%s' "$2" | curl -sS -X POST "http://127.0.0.1:$ORCA_AGENT_HOOK_PORT/hook/$1" \
+      -H "X-Orca-Agent-Hook-Token: $ORCA_AGENT_HOOK_TOKEN" -H "X-Orca-Pane-Key: $ORCA_PANE_KEY" \
+      -H "Content-Type: application/json" --data-binary @-
+  fi
+}
+step() { while [ ! -f "$ctrl/$1" ]; do sleep 0.02; done; }
+sent() { printf 'HOOK_%s_SENT\n' "$1"; }
+step prompt
+send claude '{"hook_event_name":"SessionStart","source":"startup","session_id":"s1"}'
+send claude '{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"run tests"}'
+sent prompt
+step subagent
+send claude '{"hook_event_name":"SubagentStart","session_id":"s1","agent_id":"a1"}'
+send claude '{"hook_event_name":"SubagentStop","session_id":"s1","agent_id":"a1"}'
+sent subagent
+step permission
+send claude '{"hook_event_name":"PermissionRequest","session_id":"s1","tool_name":"Bash","tool_input":{"command":"rm -r build"}}'
+sent permission
+step stop
+send claude '{"hook_event_name":"Stop","session_id":"s1","last_assistant_message":"All tests passed"}'
+sent stop
+step codex-prompt
+send codex '{"hook_event_name":"UserPromptSubmit","session_id":"c1","turn_id":"t1","prompt":"go"}'
+sent codex-prompt
+step codex-stop
+send codex '{"hook_event_name":"Stop","session_id":"c1","turn_id":"t1"}'
+sent codex-stop
+# The rest runs behind the prompt, which the relaunched gate waits for.
+{
+  step restarted
+  send claude '{"hook_event_name":"UserPromptSubmit","session_id":"s2","prompt":"again"}'
+  sent restarted
+  step restarted-stop
+  send claude '{"hook_event_name":"Stop","session_id":"s2"}'
+  sent restarted-stop
+} &
+"""
 
 FAKE_GH = r"""#!/bin/sh
 # A stand-in for the GitHub CLI: answers from files in $GATE_GH_STATE, never the network.
@@ -361,7 +411,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
         )
         env = minimal_env(folder, journey, shots, repo)
         # Measurement switch for the large conflicted file.
-        env.update({k: v for k, v in os.environ.items() if k == "GATE_BIG_CONFLICT"})
+        env.update({k: v for k, v in os.environ.items() if k in ("GATE_BIG_CONFLICT", "GATE_HOOK_SCRIPTS")})
         if Path(env["HOME"]).resolve() != folder / "home" or folder == REAL_HOME:
             raise RuntimeError("Journey HOME must be inside the temporary fixture")
         if journey == "golden-workspace-terminals":
@@ -380,7 +430,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
         leaked_files: list[str] = []
         child_pids: list[int] = []
 
-        if journey in ("golden-restart-terminals", "golden-settings-persist"):
+        if journey in ("golden-restart-terminals", "golden-settings-persist", "golden-agent-status"):
             try:
                 sp.run([binary], cwd=folder, env=dict(env, GATE_FIRST="1"),
                        input="\n", text=True, check=True, timeout=20)

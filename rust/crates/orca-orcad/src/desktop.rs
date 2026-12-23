@@ -85,9 +85,14 @@ pub(super) async fn serve(
         let a = sessions.attach(id, None).await.ok()?;
         let pid = sessions.pid(id).await.ok()?;
         let pane = sessions.pane_key(id).await.ok()?;
-        w.write_all(reply(json!({"session":id,"pid":pid,"paneKey":pane.as_deref(),"protocol":wire::VERSION})).as_bytes())
-            .await
-            .ok()?;
+        w.write_all(
+            reply(
+                json!({"session":id,"pid":pid,"paneKey":pane.as_deref(),"protocol":wire::VERSION}),
+            )
+            .as_bytes(),
+        )
+        .await
+        .ok()?;
         if creating {
             let mut buf = vec![];
             wire::read(&mut r, &mut buf).await.ok()?;

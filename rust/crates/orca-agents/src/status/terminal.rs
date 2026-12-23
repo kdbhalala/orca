@@ -430,13 +430,17 @@ impl TerminalStatusMachine {
         let silent = now_ms.saturating_sub(hook_at) >= HOOK_SILENCE_BEFORE_PROGRAM_STATUS_MS;
         // A settled turn yields only to work begun after it.
         if hook_state == Done && matches!(payload.state, Waiting | Working) {
-            return self.program_working_since_ms.is_some_and(|since| since > hook_at)
+            return self
+                .program_working_since_ms
+                .is_some_and(|since| since > hook_at)
                 && (payload.state == Waiting || silent);
         }
         // An open question sends no hooks, so `working` begun before it proves nothing.
         if matches!(hook_state, Waiting | Blocked)
             && payload.state == Working
-            && self.program_working_since_ms.is_some_and(|since| since <= hook_at)
+            && self
+                .program_working_since_ms
+                .is_some_and(|since| since <= hook_at)
         {
             return false;
         }

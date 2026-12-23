@@ -60,29 +60,56 @@ fn claude_golden_events() {
     run(
         Provider::Claude,
         &[
-            (e("SessionStart", json!({"source":"startup"})), "done boundary"),
+            (
+                e("SessionStart", json!({"source":"startup"})),
+                "done boundary",
+            ),
             (e("UserPromptSubmit", json!({"prompt":"fix it"})), "working"),
             (
-                e("PreToolUse", json!({"tool_name":"Bash","tool_input":{"command":"ls"}})),
+                e(
+                    "PreToolUse",
+                    json!({"tool_name":"Bash","tool_input":{"command":"ls"}}),
+                ),
                 "working Bash(ls)",
             ),
             (
-                e("PermissionRequest", json!({"tool_name":"Bash","tool_input":{"command":"rm a"}})),
+                e(
+                    "PermissionRequest",
+                    json!({"tool_name":"Bash","tool_input":{"command":"rm a"}}),
+                ),
                 "waiting Bash(rm a)",
             ),
-            (e("PostToolUse", json!({"tool_name":"Bash"})), "working Bash(rm a)"),
-            (e("PostToolUseFailure", json!({"tool_name":"Bash","error":"no"})), "working"),
+            (
+                e("PostToolUse", json!({"tool_name":"Bash"})),
+                "working Bash(rm a)",
+            ),
+            (
+                e(
+                    "PostToolUseFailure",
+                    json!({"tool_name":"Bash","error":"no"}),
+                ),
+                "working",
+            ),
             (e("Elicitation", json!({})), "waiting"),
             (e("ElicitationResult", json!({})), "working"),
             (e("SubagentStart", json!({"agent_id":"a1"})), "working"),
             (e("Stop", json!({})), "working"),
             (e("SubagentStop", json!({"agent_id":"a1"})), "done"),
             (e("UserPromptSubmit", json!({"prompt":"again"})), "working"),
-            (e("StopFailure", json!({"error":"rate_limit"})), "done/failure"),
-            (e("PostCompact", json!({"trigger":"manual"})), "done boundary"),
+            (
+                e("StopFailure", json!({"error":"rate_limit"})),
+                "done/failure",
+            ),
+            (
+                e("PostCompact", json!({"trigger":"manual"})),
+                "done boundary",
+            ),
             (e("SomethingNew", json!({})), "ignored"),
             (e("SessionEnd", json!({"reason":"clear"})), "ignored"),
-            (e("SessionEnd", json!({"reason":"prompt_input_exit"})), "ended"),
+            (
+                e("SessionEnd", json!({"reason":"prompt_input_exit"})),
+                "ended",
+            ),
         ],
     );
 }
@@ -99,25 +126,52 @@ fn codex_golden_events() {
     run(
         Provider::Codex,
         &[
-            (e("SessionStart", json!({"source":"startup"})), "done boundary"),
-            (e("UserPromptSubmit", json!({"turn_id":"t1","prompt":"go"})), "working"),
             (
-                e("PreToolUse", json!({"turn_id":"t1","tool_name":"exec_command","tool_input":{"cmd":"ls"}})),
+                e("SessionStart", json!({"source":"startup"})),
+                "done boundary",
+            ),
+            (
+                e("UserPromptSubmit", json!({"turn_id":"t1","prompt":"go"})),
+                "working",
+            ),
+            (
+                e(
+                    "PreToolUse",
+                    json!({"turn_id":"t1","tool_name":"exec_command","tool_input":{"cmd":"ls"}}),
+                ),
                 "working exec_command(ls)",
             ),
             (
-                e("PermissionRequest", json!({"turn_id":"t1","tool_name":"exec_command","tool_input":{"cmd":"rm"}})),
+                e(
+                    "PermissionRequest",
+                    json!({"turn_id":"t1","tool_name":"exec_command","tool_input":{"cmd":"rm"}}),
+                ),
                 "waiting exec_command(rm)",
             ),
             (
-                e("PostToolUse", json!({"turn_id":"t1","tool_name":"exec_command"})),
+                e(
+                    "PostToolUse",
+                    json!({"turn_id":"t1","tool_name":"exec_command"}),
+                ),
                 "working exec_command(rm)",
             ),
-            (e("SubagentStart", json!({"agent_id":"k"})), "working exec_command(rm)"),
-            (e("PermissionRequest", json!({"agent_id":"k"})), "waiting exec_command(rm)"),
-            (e("SubagentStop", json!({"agent_id":"k"})), "working exec_command(rm)"),
+            (
+                e("SubagentStart", json!({"agent_id":"k"})),
+                "working exec_command(rm)",
+            ),
+            (
+                e("PermissionRequest", json!({"agent_id":"k"})),
+                "waiting exec_command(rm)",
+            ),
+            (
+                e("SubagentStop", json!({"agent_id":"k"})),
+                "working exec_command(rm)",
+            ),
             (e("Stop", json!({"turn_id":"t1"})), "done exec_command(rm)"),
-            (e("UserPromptSubmit", json!({"turn_id":"t2","prompt":"x"})), "working"),
+            (
+                e("UserPromptSubmit", json!({"turn_id":"t2","prompt":"x"})),
+                "working",
+            ),
             (e("Interrupt", json!({"turn_id":"t2"})), "done/cancellation"),
         ],
     );
@@ -125,9 +179,7 @@ fn codex_golden_events() {
 
 #[test]
 fn late_and_stale_events_do_not_reopen_or_end_turns() {
-    let e = |name: &str, session: &str, turn: u8| {
-        json!({"hook_event_name": name, "session_id": session, "prompt_id": format!("p{turn}"), "prompt": "x"})
-    };
+    let e = |name: &str, session: &str, turn: u8| json!({"hook_event_name": name, "session_id": session, "prompt_id": format!("p{turn}"), "prompt": "x"});
     let child = |name: &str| json!({"hook_event_name": name, "session_id": "a", "agent_id": "k"});
     run(
         Provider::Claude,
@@ -143,13 +195,22 @@ fn late_and_stale_events_do_not_reopen_or_end_turns() {
             (child("SubagentStart"), "working"),
             (child("SubagentStop"), "working"),
             // Compaction restates running work.
-            (json!({"hook_event_name":"SessionStart","source":"compact"}), "ignored"),
+            (
+                json!({"hook_event_name":"SessionStart","source":"compact"}),
+                "ignored",
+            ),
             // A resumed session retires the old one.
-            (json!({"hook_event_name":"SessionStart","source":"resume","session_id":"b"}), "done boundary"),
+            (
+                json!({"hook_event_name":"SessionStart","source":"resume","session_id":"b"}),
+                "done boundary",
+            ),
             (e("Stop", "a", 2), "ignored"),
             (e("UserPromptSubmit", "a", 3), "ignored"),
             // After exit only a new session or prompt reports.
-            (json!({"hook_event_name":"SessionEnd","reason":"logout","session_id":"b"}), "ended"),
+            (
+                json!({"hook_event_name":"SessionEnd","reason":"logout","session_id":"b"}),
+                "ended",
+            ),
             (e("PostToolUse", "b", 4), "ignored"),
             (e("Stop", "b", 4), "ignored"),
             (e("UserPromptSubmit", "b", 5), "working"),
@@ -159,15 +220,19 @@ fn late_and_stale_events_do_not_reopen_or_end_turns() {
 
 #[test]
 fn sibling_tool_completion_keeps_a_question_open() {
-    let e = |name: &str, tool: &str, id: &str| {
-        json!({"hook_event_name": name, "tool_name": tool, "tool_use_id": id})
-    };
+    let e = |name: &str, tool: &str, id: &str| json!({"hook_event_name": name, "tool_name": tool, "tool_use_id": id});
     run(
         Provider::Claude,
         &[
-            (e("PreToolUse", "AskUserQuestion", "q"), "waiting AskUserQuestion"),
+            (
+                e("PreToolUse", "AskUserQuestion", "q"),
+                "waiting AskUserQuestion",
+            ),
             (e("PostToolUse", "Read", "other"), "ignored"),
-            (e("PostToolUse", "AskUserQuestion", "q"), "working AskUserQuestion"),
+            (
+                e("PostToolUse", "AskUserQuestion", "q"),
+                "working AskUserQuestion",
+            ),
         ],
     );
 }
@@ -176,7 +241,9 @@ fn sibling_tool_completion_keeps_a_question_open() {
 fn hooks_outrank_terminal_reports_and_shell_prompt_ends_them() {
     let mut machine = TerminalStatusMachine::new();
     let hook = |name: &str| event(Provider::Claude, json!({"hook_event_name": name}));
-    let osc = |state: &str| OscEvent::ProgramStatus(format!("state={state}:app=claude-code").into_bytes());
+    let osc = |state: &str| {
+        OscEvent::ProgramStatus(format!("state={state}:app=claude-code").into_bytes())
+    };
     let update = machine.handle_hook_event(&hook("PermissionRequest"), 1_000);
     assert_eq!(update.transition, Some(AgentTransition::NeedsInput));
     // Terminal evidence disagreeing within two minutes is ignored.
@@ -223,20 +290,29 @@ fn listener_refuses_bad_tokens_oversized_bodies_and_unknown_panes() {
     let pane = listener.register(move |event| drop(tx.send(event)));
     let body = r#"{"hook_event_name":"Stop"}"#;
 
-    assert_eq!(post(port, "wrong", pane.key(), body), "HTTP/1.1 403 Forbidden");
+    assert_eq!(
+        post(port, "wrong", pane.key(), body),
+        "HTTP/1.1 403 Forbidden"
+    );
     let other = "11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222";
     assert_eq!(post(port, &token, other, body), "HTTP/1.1 204 No Content");
     let big = format!("\"{}\"", "a".repeat(HOOK_BODY_MAX_BYTES));
     assert_eq!(post(port, &token, pane.key(), &big), "");
     assert!(rx.try_recv().is_err());
 
-    assert_eq!(post(port, &token, pane.key(), body), "HTTP/1.1 204 No Content");
+    assert_eq!(
+        post(port, &token, pane.key(), body),
+        "HTTP/1.1 204 No Content"
+    );
     assert!(rx.try_recv().is_ok());
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        for file in [listener.endpoint_file(), dir.join("agent-hooks/endpoint.curl")] {
+        for file in [
+            listener.endpoint_file(),
+            dir.join("agent-hooks/endpoint.curl"),
+        ] {
             let mode = std::fs::metadata(file).expect("file").permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }

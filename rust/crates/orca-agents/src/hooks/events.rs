@@ -197,8 +197,8 @@ impl HookPane {
         let idle = matches!(source, Some("startup" | "resume" | "clear" | "fork"));
         let busy = self.lead.is_some_and(|l| l.state != AgentStatusState::Done);
         // Compaction and child starts restate running work, never settle it.
-        let restates = source == Some("compact")
-            || (!idle && (busy || event.provider == Provider::Claude));
+        let restates =
+            source == Some("compact") || (!idle && (busy || event.provider == Provider::Claude));
         let is_child = child
             || session
                 .as_ref()
@@ -231,7 +231,8 @@ impl HookPane {
         };
         if self.turns.contains(&turn) {
             // A late prompt never reopens its turn, and an older turn's end says nothing now.
-            let stale_end = matches!(name, "Stop" | "StopFailure") && self.turns.last() != Some(&turn);
+            let stale_end =
+                matches!(name, "Stop" | "StopFailure") && self.turns.last() != Some(&turn);
             return name != "UserPromptSubmit" && !stale_end;
         }
         if self.turns.len() >= MAX_TURNS {
@@ -248,12 +249,19 @@ impl HookPane {
         true
     }
 
-    fn set_lead(&mut self, state: AgentStatusState, outcome: Option<AgentTurnOutcome>, now_ms: i64) {
+    fn set_lead(
+        &mut self,
+        state: AgentStatusState,
+        outcome: Option<AgentTurnOutcome>,
+        now_ms: i64,
+    ) {
         let started_at_ms = self
             .lead
             .filter(|l| l.state == state)
             .map_or(now_ms, |l| l.started_at_ms);
-        let outcome = (state == AgentStatusState::Done).then_some(outcome).flatten();
+        let outcome = (state == AgentStatusState::Done)
+            .then_some(outcome)
+            .flatten();
         self.lead = Some(Turn {
             state,
             outcome,
@@ -312,7 +320,10 @@ impl HookPane {
         let claude = provider == Provider::Claude;
         let tool_use = id(p, "tool_use_id");
         let tool = text(p, "tool_name").or_else(|| text(p, "name"));
-        let plugin = claude && tool_use.as_ref().is_some_and(|t| t.starts_with("toolu_plugin_"));
+        let plugin = claude
+            && tool_use
+                .as_ref()
+                .is_some_and(|t| t.starts_with("toolu_plugin_"));
         let question = matches!(name, "PreToolUse" | "PermissionRequest") && is_question_tool(tool);
         // Plugins call tools after Stop; only their own prompts change the row.
         if plugin && !question && name != "PermissionRequest" && self.wait.is_none() {
@@ -355,14 +366,13 @@ impl HookPane {
                         agent: None,
                         tool_use: tool_use.or_else(|| previous.and_then(|w| w.tool_use)),
                         question,
-                        before: (name == "Elicitation" || plugin)
-                            .then(|| {
-                                before.unwrap_or(Turn {
-                                    state: Done,
-                                    outcome: None,
-                                    started_at_ms: now_ms,
-                                })
-                            }),
+                        before: (name == "Elicitation" || plugin).then(|| {
+                            before.unwrap_or(Turn {
+                                state: Done,
+                                outcome: None,
+                                started_at_ms: now_ms,
+                            })
+                        }),
                     });
                     self.snapshot_tool(p);
                     self.set_lead(Waiting, None, now_ms);
@@ -387,13 +397,15 @@ impl HookPane {
             }
             "PostToolBatch" => {
                 let waited = self.wait.as_ref().filter(|w| w.agent.is_none());
-                let settled = waited.and_then(|w| w.tool_use.as_deref()).is_some_and(|wanted| {
-                    p.get("tool_calls")
-                        .and_then(Value::as_array)
-                        .is_some_and(|calls| {
-                            calls.iter().any(|c| text(c, "tool_use_id") == Some(wanted))
-                        })
-                });
+                let settled = waited
+                    .and_then(|w| w.tool_use.as_deref())
+                    .is_some_and(|wanted| {
+                        p.get("tool_calls")
+                            .and_then(Value::as_array)
+                            .is_some_and(|calls| {
+                                calls.iter().any(|c| text(c, "tool_use_id") == Some(wanted))
+                            })
+                    });
                 if !settled {
                     return HookResult::Ignored;
                 }
@@ -416,7 +428,9 @@ impl HookPane {
                     Some(AgentTurnOutcome::Failure)
                 } else {
                     // A repeated Stop restates the ended turn's verdict.
-                    self.lead.filter(|l| l.state == Done).and_then(|l| l.outcome)
+                    self.lead
+                        .filter(|l| l.state == Done)
+                        .and_then(|l| l.outcome)
                 };
                 // Codex reports no child stops it lost; Claude says when none are left.
                 let none_running = p
@@ -502,8 +516,8 @@ impl HookPane {
             return HookResult::Ignored;
         }
         let tool = text(p, "tool_name").or_else(|| text(p, "name"));
-        let waiting = name == "PermissionRequest"
-            || (name == "PreToolUse" && is_question_tool(tool));
+        let waiting =
+            name == "PermissionRequest" || (name == "PreToolUse" && is_question_tool(tool));
         // Claude's `type: agent` hook runs never send SubagentStop.
         if !agent.starts_with("hook-agent-") {
             self.upsert_child(&agent, waiting && provider == Provider::Codex);

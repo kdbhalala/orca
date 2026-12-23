@@ -42,9 +42,9 @@ pub use search::{
     MAX_SEARCH_MATCHES, MatchHighlight, SearchHighlights, SearchMatch, SearchState, find_matches,
     scroll_to_match,
 };
-pub use session::{in_workspace, 
+pub use session::{
     DEFAULT_SCROLLBACK, GridSize, StatusSink, TermEventProxy, TerminalMetadata, TerminalSession,
-    TerminalSessionError,
+    TerminalSessionError, in_workspace,
 };
 pub use split::{FocusDirection, PaneId, SplitAxis, SplitLayout, SplitNode, SplitTerminalView};
 pub use view::{RemoteHost, TerminalView, Uploaded};

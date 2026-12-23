@@ -1140,6 +1140,8 @@ use workspace_journeys::{
 mod checks;
 #[path = "editor_keys_journey.rs"]
 mod editor_keys;
+#[path = "hook_journey.rs"]
+mod hook_journey;
 #[path = "markdown_journey.rs"]
 mod markdown_journey;
 #[path = "restart.rs"]

@@ -389,7 +389,8 @@ impl TabGroupTreeView {
             let workspace = key.clone();
             let split = cx.new(|cx| {
                 let mut split = SplitTerminalView::new(first, cx).with_session_factory(move |id| {
-                    let s = orca_terminal_view::in_workspace(&workspace, || spawn_shell_or_error(&cwd));
+                    let s =
+                        orca_terminal_view::in_workspace(&workspace, || spawn_shell_or_error(&cwd));
                     if let Some(cb) = &cb {
                         cb(&s, workspace.clone(), t.id, id);
                     }

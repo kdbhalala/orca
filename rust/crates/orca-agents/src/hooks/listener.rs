@@ -98,7 +98,10 @@ impl HookListener {
     }
 
     /// Issues a fresh pane identity whose events go to `target`.
-    pub fn register(&self, target: impl Fn(HookEvent) + Send + Sync + 'static) -> HookPaneRegistration {
+    pub fn register(
+        &self,
+        target: impl Fn(HookEvent) + Send + Sync + 'static,
+    ) -> HookPaneRegistration {
         let key = format!("{}:{}", uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
         let target: Target = Arc::new(target);
         self.panes
@@ -260,11 +263,14 @@ async fn handle(
         _ => return Ok(reply(StatusCode::NOT_FOUND)),
     };
     let (head, body) = request.into_parts();
-    let body = tokio::time::timeout(REQUEST_TIMEOUT, Limited::new(body, HOOK_BODY_MAX_BYTES).collect())
-        .await
-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?
-        .to_bytes();
+    let body = tokio::time::timeout(
+        REQUEST_TIMEOUT,
+        Limited::new(body, HOOK_BODY_MAX_BYTES).collect(),
+    )
+    .await
+    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+    .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?
+    .to_bytes();
     if let Some(provider) = provider
         && let Some((pane_key, payload)) = envelope(&head.headers, &body)
     {
@@ -304,7 +310,13 @@ fn envelope(headers: &HeaderMap, body: &[u8]) -> Option<(String, Value)> {
     let base64 = header(headers, "x-orca-agent-hook-meta-encoding")
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("base64"));
     let field = |name: &str| {
-        header(headers, name).and_then(|v| if base64 { decode(v) } else { Some(v.to_owned()) })
+        header(headers, name).and_then(|v| {
+            if base64 {
+                decode(v)
+            } else {
+                Some(v.to_owned())
+            }
+        })
     };
     let packed = base64
         .then(|| header(headers, "x-orca-agent-hook-meta").and_then(decode))
