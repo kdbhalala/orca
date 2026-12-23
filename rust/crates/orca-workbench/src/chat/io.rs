@@ -487,7 +487,12 @@ impl Driver {
             Ok(_) => self.emit(Event::Sent),
             Err(e) => {
                 let lost = e.code == "transport";
-                self.emit(Event::NotSent(e.clone()));
+                let mut shown = e.clone();
+                if lost {
+                    // orcad may have it: never say that it was not sent.
+                    shown.code = "maybe_sent".into();
+                }
+                self.emit(Event::NotSent(shown));
                 return if lost { Err(e) } else { Ok(()) };
             }
         }

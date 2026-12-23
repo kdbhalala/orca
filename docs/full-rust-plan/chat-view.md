@@ -28,6 +28,9 @@ so the item stream already carries it. There is one source for the transcript.
 A new chat has no process. The first send runs `claudeChat.start` (with `resume` for a stored chat
 that is not running), then `claudeChat.send`.
 
+If the connection is lost during `claudeChat.send`, the text stays in the composer. The view says that
+the message may have arrived and asks to check the chat.
+
 ## Connection states
 
 | State                                                                      | Shown                                                          | Action                          |

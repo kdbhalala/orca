@@ -47,6 +47,9 @@ fn explain(code: &str, message: &str) -> String {
         "chat_journal_unsupported" => "This chat history needs a different Orca version.".into(),
         "chat_journal_failed" => "Chat history could not be saved.".into(),
         "transport" => "Lost the connection to orcad.".into(),
+        "maybe_sent" => {
+            "The message may have arrived. Check the chat before you send it again.".into()
+        }
         _ => visible(message),
     }
 }
@@ -250,7 +253,8 @@ impl ChatView {
     }
 
     fn banner(&mut self, theme: &OrcaTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (text, retry) = if self.connection == Connection::Lost {
+        let unsure = self.error.as_ref().is_some_and(|e| e.code == "maybe_sent");
+        let (text, retry) = if self.connection == Connection::Lost && !unsure {
             (explain("transport", ""), false)
         } else if let Some(error) = &self.error {
             let start = matches!(
