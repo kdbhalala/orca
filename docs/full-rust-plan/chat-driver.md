@@ -4,15 +4,31 @@ Paths below start at `src/main/claude` unless specified. The Rust lifecycle is a
 
 ## Launch
 
-`structured/launch/claude-structured-launch-resolution.ts` selects Claude Code's preset, setting sources, partial messages, `--replay-user-messages`, permission policy (default ask), and resume with the provider session ID when available. The slash-goal capture confirms replay on 2.1.280. The proposed direct arguments are `--input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio` plus replay and conditional `--resume`, `--model` and `--permission-mode`. The captures do not prove the complete SDK argv, minimum version or initialization flags.
+Evidence comes from the installed `@anthropic-ai/claude-agent-sdk/sdk.mjs` 0.3.346 (search for `"--input-format"`, `function ft(`, `spawnClaudeCodeProcess(sn)`, `buildInitializeRequest` and `processControlRequest`). Orca supplies the executable, optional prefix arguments, cwd and environment through `claude-stream-json-connection.ts` and `child-process/claude-agent-sdk-process-spawn.ts`.
 
-`claude-stream-json-connection.ts` passes the executable, workspace cwd and child environment to query. It removes inherited CLAUDE_CONFIG_DIR, applies launch overrides and deletions, filters rejected API keys and sets the chat entrypoint. Rust must resolve the executable with the login PATH. No capture proves the final PATH or environment.
+For an ordinary local launch, combine `structured/launch/claude-structured-launch-resolution.ts`, `claude-discovery-options.ts` and `claude-structured-permission-options.ts` with the SDK argument builder, in order. Brackets indicate optional arguments.
+
+```
+claude --output-format stream-json --verbose --input-format stream-json
+  [--model=MODEL] --permission-prompt-tool=stdio [--resume=UUID]
+  [--mcp-config JSON] --setting-sources=user,project,local [--strict-mcp-config]
+  --permission-mode=default --include-partial-messages [--session-id=UUID]
+  --replay-user-messages
+```
+
+Use session-id for new sessions and resume for existing transcripts. Ask maps to default, accept-edits to acceptEdits and auto to auto. Own omits the mode. Explicit full access replaces the mode with an extra `--dangerously-skip-permissions` after replay. Discovery extras precede replay. Thinking display and Chrome extras depend on launch capabilities. Custom spawn alone does not enable `--await-initialize`. The preset branch assigns only optional append, snapshot and exclusion fields. Thus the plain claude_code preset omits systemPrompt entirely. With no optional hooks, servers or suggestions, initialize sends `{"type":"control_request","request_id":"ID","request":{"subtype":"initialize","supportedDialogKinds":[]}}`.
+
+Use login PATH and strip inherited CLAUDE_CONFIG_DIR and rejected credentials before applying the selected launch environment. `src/shared/agent-launch/startup/claude-chat-entrypoint.ts` sets CLAUDE_CODE_ENTRYPOINT=orca. Launch resolution sets CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1 and defaults CLAUDE_CODE_ENABLE_BG_SHELL_PRESSURE_REAP=1. SDK query defaults CLAUDE_AGENT_SDK_VERSION=0.3.346 and CLAUDE_CODE_SDK_READS_SESSION_STATE=1. Spawn removes NODE_OPTIONS and DEBUG except SDK debug mode, and disables Bun crash reporting unless configured.
 
 ## Pipes
 
 Use one UTF-8 JSON object per line. Adopt the 8 MiB default from `src/main/jsonl-rpc/peer-limits.ts` and the 64 KiB rejection prefix from `src/shared/json-stream/main-process-ndjson-framer.ts`. Drain through newline and surface the rejection separately. The generic peer distinguishes replies and events in `peer-oversized-record.ts`. A Claude rejection must never authorize a tool.
 
-The connection queues user envelopes. `__fixtures__/claude-agent-sdk-scripted-cli.mjs` reads control_request with request_id and request.subtype and sends control_response with response.request_id, subtype and payload. Plan to correlate initialize, interrupt, set_model and set_permission_mode this way. Route inbound can_use_tool and user questions to a pending map. Allow only an explicit matching answer, optionally with updated input. Deny with a message. Cancellation or loss ends the request unanswered. The scripted peer alone cannot prove all control payloads.
+`structured/dispatch/claude-structured-dispatch.ts` sends type=user, uuid, session_id, parent_tool_use_id=null and message={role:user,content:[text and base64 image blocks]}. Queue by omitting priority. Steer with priority=now, or next while compacting on 2.1.339+ (`cli-capabilities/claude-hook-event-versions.ts`).
+
+Use the initialize envelope for requests `{subtype:interrupt}`, `{subtype:set_model,model}` and `{subtype:set_permission_mode,mode}`. Match `{type:control_response,response:{subtype:success,request_id,response}}` or subtype error with error text. Incoming can_use_tool carries tool_name, tool_use_id and input. The SDK echoes toolUseID inside the success payload. Allow returns `{behavior:allow,updatedInput,toolUseID}` with original or replacement input. Deny returns `{behavior:deny,message,toolUseID}`. A top-level `{type:control_cancel_request,request_id}` aborts the callback.
+
+For AskUserQuestion, `structured/permissions/claude-prompt-registry.ts` keys questions by question text, then header, then question-N. `structured/journal/claude-structured-prompt-replies.ts` merges answers into original input. Use selected labels or free text, arrays for multiSelect, and omit skipped questions. Never allow an empty answer. Lost and cancelled requests end unanswered.
 
 The fold, early-steer and slash-goal captures wrap output in frame records. Preserve raw fields alongside decoded system, assistant, user and result messages. Some recordings omit stream_event and control frames. They cannot establish delta parity.
 
