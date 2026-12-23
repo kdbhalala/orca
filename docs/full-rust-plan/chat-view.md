@@ -18,8 +18,10 @@ so the item stream already carries it. There is one source for the transcript.
 - An item is identified by `itemId`. A higher `revision` replaces a lower one; anything else is dropped.
 - Items are ordered by `sequence` (creation).
 - A new item older than the oldest loaded one is dropped while older pages remain. Paging fetches it.
-- The item stream starts at the page's `headSequence`: no gap. A repeat is dropped by revision.
+- The item stream starts at the first page's `headSequence`: no gap. A repeat is dropped by revision.
 - After a reconnect the view loads the newest page again and merges it.
+- The stream starts at that first `headSequence` again, so an old item gets its new revision.
+- If the newest page starts after the newest loaded `sequence`, the view starts again from that page.
 
 ## Lazy start
 

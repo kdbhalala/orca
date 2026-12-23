@@ -120,6 +120,7 @@ pub fn start(
         running: false,
         following: false,
         mode: "default".into(),
+        head: None,
         closing: false,
     };
     let driver = runtime().map(|rt| rt.spawn(driver.run(rx)).abort_handle());
@@ -138,6 +139,9 @@ struct Driver {
     /// The permission mode this view shows. A running CLI is held to it, so it
     /// never keeps more access than the person can see.
     mode: String,
+    /// The journal head at the first page. Following from it again brings every
+    /// later change, also of items that the newest page no longer has.
+    head: Option<i64>,
     /// The tab closed: stop the CLI and end.
     closing: bool,
 }
@@ -225,6 +229,7 @@ impl Driver {
             if let Command::Open(session) = command {
                 self.session = Some(session.clone());
                 self.running = false;
+                self.head = None;
                 self.emit(Event::Session(session));
                 return End::Switch;
             }
@@ -274,8 +279,9 @@ impl Driver {
             }
         };
         let head = page["headSequence"].as_i64().unwrap_or_default();
+        let after = *self.head.get_or_insert(head);
         self.emit(Event::Page(page));
-        let params = json!({"sessionId": session, "afterSequence": head});
+        let params = json!({"sessionId": session, "afterSequence": after});
         let frames = client
             .subscribe("claudeChat.subscribe", params)
             .await

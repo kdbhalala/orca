@@ -75,14 +75,26 @@ impl Transcript {
     /// A history page: the newest one, or one older than what is loaded.
     pub fn page(&mut self, page: &Value) -> bool {
         let older = page["cursor"].as_str().map(str::to_owned);
+        let items: Vec<Item> = page["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Item::parse)
+            .collect();
+        let oldest = items.first().map(|i| i.sequence);
+        // A newest page that starts after all that is loaded left a hole: start from it.
+        // `sequence` is the creation order, so a later change never moves an item.
+        let hole = self
+            .items
+            .last()
+            .is_some_and(|last| oldest.is_some_and(|o| o > last.sequence));
+        if hole {
+            self.items.clear();
+            self.ids.clear();
+        }
         let first = self.items.first().map(|i| i.sequence);
-        let mut changed = false;
-        let mut oldest = None;
-        for item in page["items"].as_array().into_iter().flatten() {
-            let Some(item) = Item::parse(item) else {
-                continue;
-            };
-            oldest.get_or_insert(item.sequence);
+        let mut changed = hole;
+        for item in items {
             changed |= self.put(item);
         }
         // A newest page read again after a reconnect must not forget older pages.
@@ -250,6 +262,10 @@ mod tests {
         t.page(&json!({"items": [item("e", 50, 2, "E")], "cursor": "50:5"}));
         assert_eq!(texts(&t), ["a", "b", "c", "D", "E"]);
         assert_eq!(t.older, None);
+        // More was written meanwhile than one page holds: the loaded items would leave a hole.
+        t.page(&json!({"items": [item("y", 90, 1, "y")], "cursor": "90:9"}));
+        assert_eq!(texts(&t), ["y"]);
+        assert_eq!(t.older.as_deref(), Some("90:9"));
     }
 
     #[test]
