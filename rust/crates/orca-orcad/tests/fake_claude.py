@@ -1,0 +1,96 @@
+#!/usr/bin/python3
+"""Synthetic stream-json peer. Invoked only with an isolated HOME and PATH."""
+import json, os, signal, subprocess, sys
+
+assert os.getcwd() == os.path.realpath(os.environ["HOME"])
+assert os.environ["CLAUDE_CODE_ENTRYPOINT"] == "orca"
+assert "CLAUDE_CONFIG_DIR" not in os.environ
+assert sys.argv[1:6] == ["--output-format","stream-json","--verbose","--input-format","stream-json"]
+for flag in ["--permission-prompt-tool=stdio","--setting-sources=user,project,local","--permission-mode=default","--include-partial-messages","--replay-user-messages"]:
+    assert flag in sys.argv
+scenario = os.environ["FAKE_SCENARIO"]
+
+def send(**v):
+    print(json.dumps(v),flush=True)
+
+def read():
+    return json.loads(input())
+
+def ack(req, **body):
+    send(type="control_response",response=dict(subtype="success",request_id=req["request_id"],response=body))
+
+def prompt(key, tool="Bash", **params):
+    send(type="control_request",request_id=key,request=dict(subtype="can_use_tool",tool_name=tool,tool_use_id="use-"+key,input=params))
+
+def answer(key, **expected):
+    msg = read()
+    assert msg == dict(type="control_response",response=dict(subtype="success",request_id=key,response=dict(toolUseID="use-"+key,**expected)))
+    send(type="user",message=dict(content=[dict(type="tool_result",tool_use_id="use-"+key)]))
+
+if scenario=="old":
+    sys.stderr.write("x"*100000+"unknown option '--input-format'")
+    sys.exit(1)
+if scenario=="startup":
+    sys.exit(1)
+init=read()
+assert init["request"]==dict(subtype="initialize",supportedDialogKinds=[])
+if scenario=="auth":
+    ack(init,account=dict(tokenSource="none",apiKeySource="none"))
+    sys.exit(1)
+if scenario=="tree":
+    signal.signal(signal.SIGTERM,signal.SIG_IGN)
+    child=subprocess.Popen([sys.executable,"-c","import signal; signal.signal(signal.SIGTERM,signal.SIG_IGN); print('ready',flush=True); signal.pause()"],stdout=subprocess.PIPE,start_new_session=True)
+    assert child.stdout.readline()==b"ready\n"
+    with open("pids","w") as f:
+        print(os.getpid(),child.pid,file=f)
+ack(init)
+if scenario in ("idle","tree"):
+    while True:
+        signal.pause()
+msg=read()
+assert msg["type"]=="user" and msg["parent_tool_use_id"] is None
+if scenario=="resume":
+    assert "--resume="+msg["session_id"] in sys.argv
+    assert not any(x.startswith("--session-id=") for x in sys.argv)
+    assert msg["message"]["content"]==[dict(type="text",text="test"),dict(type="image",source=dict(type="base64",media_type="image/png",data="AQI="))]
+    for request in [dict(subtype="set_model",model="new"),dict(subtype="set_permission_mode",mode="acceptEdits")]:
+        r=read()
+        assert r["request"]==request
+        ack(r)
+    assert "priority" not in read()
+    assert read()["priority"]=="now"
+    send(type="system",subtype="init",claude_code_version="2.1.339")
+    send(type="system",subtype="status",status="compacting")
+    assert read()["priority"]=="next"
+else:
+    assert "--session-id="+msg["session_id"] in sys.argv
+    prompt("first",command="original")
+    if scenario=="crash":
+        prompt("unanswered")
+        msg=read()
+        assert msg["response"]["request_id"]=="first"
+        assert msg["response"]["response"]["behavior"]=="deny"
+        os._exit(17)
+    if scenario=="interrupt":
+        r=read()
+        assert r["request"]==dict(subtype="interrupt")
+        ack(r)
+    if scenario=="permissions":
+        answer("first",behavior="allow",updatedInput=dict(command="original"))
+        prompt("edit",command="before")
+        answer("edit",behavior="allow",updatedInput=dict(command="after"))
+        prompt("deny")
+        answer("deny",behavior="deny",message="stop")
+        questions=[dict(question="Pick"),dict(question="Many",multiSelect=True)]
+        prompt("ask","AskUserQuestion",questions=questions)
+        answer("ask",behavior="allow",updatedInput=dict(questions=questions,answers={"Pick":"a","Many":["b","c"]}))
+        prompt("cancel")
+        send(type="control_cancel_request",request_id="cancel")
+        prompt("large",data="x"*8388608)
+        prompt("lost")
+        r=read()
+        assert r["request"]==dict(subtype="interrupt")
+        ack(r)
+send(type="result",subtype="success")
+for line in sys.stdin:
+    raise AssertionError("unexpected answer")
