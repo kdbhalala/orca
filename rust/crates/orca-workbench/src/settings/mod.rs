@@ -1,6 +1,7 @@
 //! App settings: the schema, the stored values, the writer, and the page that edits them.
 
 mod apply;
+mod hooks;
 pub mod model;
 mod page;
 pub mod schema;

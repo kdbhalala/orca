@@ -170,6 +170,7 @@ impl WorkbenchShell {
         window.focus(&self.keyboard, cx);
         self.agent_status.set_covered(true);
         self.set_active_rail_item(ActiveRailItem::Settings, cx);
+        self.run_hooks(orca_agents::install::Action::Status, cx);
         cx.notify();
     }
 
@@ -733,7 +734,7 @@ impl WorkbenchShell {
                 if let Some(help) = row.help {
                     entry = entry.description(help.1);
                 }
-                card = card.row(entry);
+                card = self.settings.hooks.after(row.key, card.row(entry), theme);
             }
             content = content.child(column().child(card.build(theme)));
         }

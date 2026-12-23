@@ -149,6 +149,18 @@ pub const SECTIONS: &[Section] = &[
                     },
                 )],
             },
+            Group {
+                title: Some(("settings.pages.agents", "Agents")),
+                rows: &[row(
+                    "agentStatusHooksEnabled",
+                    settings_text!("agent-status-hooks-copy.7707c15abb", "Agent status hooks"),
+                    Some(settings_text!(
+                        "agent-status-hooks-copy.a68a642835",
+                        "Show when agents are working, waiting or done. Turning this off removes Orca’s hooks."
+                    )),
+                    on(true),
+                )],
+            },
         ],
     },
     Section {

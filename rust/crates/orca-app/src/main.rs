@@ -756,6 +756,15 @@ fn encode_b64_simple(input: &[u8]) -> String {
     out
 }
 
+/// The only place the real home is read for agent hooks.
+fn hook_home() -> Option<orca_agents::install::HookHome> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let home = std::path::PathBuf::from(std::env::var_os(var)?);
+    let claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(Into::into);
+    home.is_absolute()
+        .then(|| orca_agents::install::HookHome::new(home, claude))
+}
+
 fn workbench_for_window(
     window: &mut gpui::Window,
     cx: &mut App,
@@ -783,6 +792,9 @@ fn workbench_for_window(
     if let Some(root) = TerminalSession::daemon_root() {
         let stored = std::mem::take(&mut startup.settings);
         shell.update(cx, |s, cx| {
+            if let Some(home) = hook_home() {
+                s.set_hook_installer(orca_agents::install::HookInstaller::start(home));
+            }
             s.start_settings(root.to_path_buf(), stored, forced_scheme, window, cx);
         });
         tabs.update(cx, |t, cx| {

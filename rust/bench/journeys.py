@@ -44,6 +44,7 @@ JOURNEYS = [
     "golden-tab-bar-new-and-agent",
     "golden-worktree-remove-dirty",
     "golden-agent-status",
+    "golden-agent-hooks",
     "golden-review-checks",
     "golden-gitlab-checks",
     "golden-markdown-preview",
@@ -176,6 +177,18 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
         hooks.write_text(HOOK_STUB)
         hooks.chmod(0o755)
         path_parts = [str(stub_dir), *path_parts]
+    if journey == "golden-agent-hooks":
+        tools = folder / "home" / "tools"
+        tools.mkdir()
+        (tools / "claude").write_text(FAKE_CLAUDE)
+        (tools / "codex").write_text("#!/bin/sh\nexit 0\n")
+        for file in tools.iterdir():
+            file.chmod(0o755)
+        (folder / "home" / ".claude").mkdir()
+        (folder / "home" / ".claude" / "settings.json").write_text(
+            '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"my-own-hook"}]}]}}\n'
+        )
+        path_parts.insert(0, str(tools))
     if journey == "golden-preflight":
         tools = folder / "home" / "tools"
         tools.mkdir()
@@ -308,6 +321,13 @@ checks="$(run build 1 COMPLETED '"SUCCESS"' '"2026-01-01T10:03:12Z"'),$(run lint
 pr=$(printf '{"number":42,"title":"Add the widget exporter","state":"%s","url":"https://github.com/acme/widgets/pull/42","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","reviewDecision":"APPROVED","baseRefName":"main","headRefOid":"%s","headRepositoryOwner":{"login":"acme"},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"pageInfo":{"hasNextPage":false},"nodes":[%s]}},"checkSuites":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}]}}' "$state" "$head" "$checks")
 [ "$mode" = none ] && pr=
 printf '{"data":{"rateLimit":{"remaining":4999,"resetAt":"2026-01-01T11:00:00Z"},"r0":{"mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":false,"defaultBranchRef":{"name":"main"},"pullRequests":{"nodes":[%s]}}}}\n' "$pr"
+"""
+
+
+# Runs the hook command the journey copied out of the settings, with an event on stdin.
+FAKE_CLAUDE = r"""#!/bin/sh
+if [ "$1" = --version ]; then echo "2.1.300 (Claude Code)"; exit 0; fi
+printf '{"hook_event_name":"%s","session_id":"s1","prompt":"hi"}' "$1" | /bin/sh "$HOME/hook-$1"
 """
 
 
