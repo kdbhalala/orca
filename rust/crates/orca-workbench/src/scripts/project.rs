@@ -56,8 +56,10 @@ pub(crate) fn repo_id_for_path(catalog: &WorkspaceCatalogSnapshot, path: &Path) 
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 /// The project behind a repo id. A project this app created has its path as its id.
@@ -86,7 +88,11 @@ async fn open(root: &Path) -> Result<ProfileStateStore, String> {
 
 /// The project whose repository is at `path`.
 pub(crate) async fn at_path(root: &Path, path: &Path) -> Result<Project, String> {
-    let catalog = open(root).await?.read_workspace_catalog().await.map_err(err)?;
+    let catalog = open(root)
+        .await?
+        .read_workspace_catalog()
+        .await
+        .map_err(err)?;
     let id = repo_id_for_path(&catalog, path).unwrap_or_else(|| path.display().to_string());
     Ok(from_catalog(&catalog, &id))
 }
@@ -139,8 +145,13 @@ async fn update_trust(data: &Path, change: impl Fn(&mut Value)) -> Result<(), St
         let Some(object) = ui.as_object_mut() else {
             return Err("Stored UI state is not an object".into());
         };
-        change(object.entry("trustedOrcaHooks").or_insert_with(|| json!({})));
-        let mutation = DomainMutation::set_typed(orca_state::types::domains::UI, &ui).map_err(err)?;
+        change(
+            object
+                .entry("trustedOrcaHooks")
+                .or_insert_with(|| json!({})),
+        );
+        let mutation =
+            DomainMutation::set_typed(orca_state::types::domains::UI, &ui).map_err(err)?;
         match store.write_domains(revision, vec![mutation]).await {
             Ok(_) => return Ok(()),
             Err(e) => last = e.to_string(),
@@ -194,7 +205,11 @@ pub fn list(data: &Path) -> Result<Vec<Listed>, String> {
         return Ok(Vec::new());
     }
     runtime()?.block_on(async {
-        let catalog = open(data).await?.read_workspace_catalog().await.map_err(err)?;
+        let catalog = open(data)
+            .await?
+            .read_workspace_catalog()
+            .await
+            .map_err(err)?;
         let trust = read_trust(data).await;
         let mut ids: Vec<String> = catalog.repos.iter().map(|r| r.id.clone()).collect();
         ids.extend(catalog.worktree_meta.keys().filter_map(|id| {
@@ -225,7 +240,9 @@ pub fn save(data: &Path, project: &Project, settings: &Settings) -> Result<(), S
                 "displayName": project.name,
                 "path": project.root,
             });
-            catalog.repos.push(serde_json::from_value(entry).map_err(err)?);
+            catalog
+                .repos
+                .push(serde_json::from_value(entry).map_err(err)?);
         }
         for repo in catalog.repos.iter_mut().filter(|r| r.id == project.id) {
             let hooks = repo

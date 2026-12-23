@@ -39,16 +39,15 @@ const APPROVE_CREATED: &[(Choice, &str)] = &[
     (Choice::Run, "Run"),
 ];
 
-fn sections(
-    heading: &'static str,
-    content: &str,
-    local: &str,
-) -> Vec<(&'static str, String)> {
-    [(heading, content), ("Your local script, which also runs", local)]
-        .into_iter()
-        .filter(|(_, text)| !text.is_empty())
-        .map(|(heading, text)| (heading, visible(text)))
-        .collect()
+fn sections(heading: &'static str, content: &str, local: &str) -> Vec<(&'static str, String)> {
+    [
+        (heading, content),
+        ("Your local script, which also runs", local),
+    ]
+    .into_iter()
+    .filter(|(_, text)| !text.is_empty())
+    .map(|(heading, text)| (heading, visible(text)))
+    .collect()
 }
 
 async fn ask(
@@ -131,12 +130,12 @@ pub(crate) async fn before_create(
             cx,
             Question {
                 title: "orca.yaml cannot be used".into(),
-                description: format!(
-                    "{} Nothing from it will run.",
-                    visible(reason)
-                ),
+                description: format!("{} Nothing from it will run.", visible(reason)),
                 sections: Vec::new(),
-                buttons: &[(Choice::Cancel, "Cancel"), (Choice::Skip, "Create without scripts")],
+                buttons: &[
+                    (Choice::Cancel, "Cancel"),
+                    (Choice::Skip, "Create without scripts"),
+                ],
             },
         )
         .await;
@@ -157,10 +156,16 @@ pub(crate) async fn before_create(
                 description: if changed {
                     "orca.yaml changed since you last approved. Re-review before it runs when this workspace is created.".into()
                 } else {
-                    format!("This runs on your machine when this workspace is created. Only run it if you trust {name}.")
+                    format!(
+                        "This runs on your machine when this workspace is created. Only run it if you trust {name}."
+                    )
                 },
                 sections: sections(
-                    if changed { "New setup script" } else { "Setup script" },
+                    if changed {
+                        "New setup script"
+                    } else {
+                        "Setup script"
+                    },
                     &plan.content,
                     &plan.local,
                 ),
@@ -283,11 +288,7 @@ impl WorkbenchShell {
 
 /// The last lines of a failed script, safe to show.
 fn tail(output: &str) -> String {
-    let start = output
-        .char_indices()
-        .rev()
-        .nth(600)
-        .map_or(0, |(i, _)| i);
+    let start = output.char_indices().rev().nth(600).map_or(0, |(i, _)| i);
     visible(&output[start..])
 }
 
@@ -360,9 +361,10 @@ pub(crate) async fn archive(
     match outcome {
         Ok(outcome) if outcome.success => Archived::Proceed,
         Ok(outcome) => {
-            let verdict = outcome
-                .exit_code
-                .map_or_else(|| "did not report an exit".to_owned(), |c| format!("exited {c}"));
+            let verdict = outcome.exit_code.map_or_else(
+                || "did not report an exit".to_owned(),
+                |c| format!("exited {c}"),
+            );
             Archived::Failed(format!(
                 "Archive script {verdict}. Nothing was deleted.\n{}",
                 tail(&outcome.output)

@@ -397,8 +397,7 @@ impl WorkbenchShell {
                 });
                 if let (Some(record), Some(answer), Ok(data)) = (created, answer, data) {
                     let id = record.id.clone();
-                    let launch =
-                        scripts::flow::after_create(&weak, cx, data, record, answer).await;
+                    let launch = scripts::flow::after_create(&weak, cx, data, record, answer).await;
                     let _ = cx.update(|w, cx| {
                         let _ = weak.update(cx, |shell, cx| match launch {
                             Ok(launch) => shell

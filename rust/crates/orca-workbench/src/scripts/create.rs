@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use orca_git::{GitCommand, GitRunner, worktrees::Worktrees};
 use orca_setup::policy::{self, Approval, Decision, RunPolicy, Script};
+use orca_setup::runner;
 use orca_setup::trust::Kind;
 use orca_setup::yaml::{self, DefaultTab, Hooks};
-use orca_setup::runner;
 
 use super::project::{self, Project};
 use crate::catalog::runtime;
@@ -75,7 +75,10 @@ async fn hooks_at(runner: &GitRunner, repo: &Path, oid: &str) -> Result<Option<H
         }
         Ok::<_, String>(out)
     };
-    let listing = git(["ls-tree", "-l", oid, "--", "orca.yaml"].map(String::from).into()).await?;
+    let listing = git(["ls-tree", "-l", oid, "--", "orca.yaml"]
+        .map(String::from)
+        .into())
+    .await?;
     let listing = listing.stdout_lossy().to_owned();
     let mut fields = listing.split_whitespace();
     let (Some(mode), _, Some(blob), Some(size)) =
@@ -163,7 +166,10 @@ async fn setup_launch(
     let (extension, text) = runner::runner_file(script);
     let relative = format!("orca/setup-runner.{extension}");
     let out = git
-        .run(GitCommand::new(dir, ["rev-parse", "--git-path", relative.as_str()]))
+        .run(GitCommand::new(
+            dir,
+            ["rev-parse", "--git-path", relative.as_str()],
+        ))
         .await
         .map_err(err)?
         .into_ok()

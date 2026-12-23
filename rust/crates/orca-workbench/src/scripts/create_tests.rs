@@ -5,7 +5,12 @@ use super::*;
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
         .current_dir(dir)
-        .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.org"])
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.org",
+        ])
         .args(args)
         .output()
         .unwrap();
@@ -27,7 +32,13 @@ fn text_changed_after_approval_does_not_run() {
     assert_eq!(plan.decision, Decision::Ask { changed: false });
     let approval = runtime()
         .unwrap()
-        .block_on(project::approve(&data, &plan.project, Kind::Setup, &plan.content, false))
+        .block_on(project::approve(
+            &data,
+            &plan.project,
+            Kind::Setup,
+            &plan.content,
+            false,
+        ))
         .unwrap();
     let ws = crate::catalog::create(&data, input, Some(("main", "one"))).unwrap();
     let dir = PathBuf::from(ws.path.as_deref().unwrap());
@@ -37,8 +48,9 @@ fn text_changed_after_approval_does_not_run() {
     assert!(launch.setup.is_some());
 
     std::fs::write(dir.join("orca.yaml"), "scripts:\n  setup: echo changed\n").unwrap();
-    let Created::Changed { content, fallback, .. } =
-        inspect(&plan, &ws, true, &approval).unwrap()
+    let Created::Changed {
+        content, fallback, ..
+    } = inspect(&plan, &ws, true, &approval).unwrap()
     else {
         panic!("changed text ran");
     };

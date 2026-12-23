@@ -31,6 +31,7 @@ enum Item {
 
 pub(crate) struct Page {
     health: health::State,
+    pub(super) projects: super::projects::State,
     section: usize,
     focus: usize,
     search: String,
@@ -155,6 +156,7 @@ impl WorkbenchShell {
         });
         self.settings.page = Some(Page {
             health: Default::default(),
+            projects: Default::default(),
             section: 0,
             focus: 1,
             search: String::new(),
@@ -171,6 +173,7 @@ impl WorkbenchShell {
         self.agent_status.set_covered(true);
         self.set_active_rail_item(ActiveRailItem::Settings, cx);
         self.run_hooks(orca_agents::install::Action::Status, cx);
+        self.load_projects(cx);
         cx.notify();
     }
 
@@ -302,6 +305,9 @@ impl WorkbenchShell {
             .draft
             .as_ref()
             .is_some_and(|(_, f, _)| f.read(cx).focus_handle().is_focused(window));
+        if key.key != "escape" && page.projects.typing(window, cx) {
+            return;
+        }
         match key.key.as_str() {
             "escape" if page.open.is_some() => {
                 page.open = None;
@@ -687,6 +693,8 @@ impl WorkbenchShell {
         let shown = page.shown();
         if page.integrations() {
             content = content.child(column().child(page.health.render(theme, cx)));
+        } else if page.search.is_empty() && SECTIONS[page.section].title.1 == "Projects" {
+            content = content.child(column().child(self.project_cards(&page.projects, theme, cx)));
         } else if shown.is_empty() {
             content = content.child(
                 column()

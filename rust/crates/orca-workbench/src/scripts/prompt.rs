@@ -31,8 +31,10 @@ pub struct Prompt {
 
 /// Characters that are drawn as nothing or reorder the text around them.
 fn hidden(c: char) -> bool {
-    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
-        || matches!(c, '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}')
+    matches!(
+        c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}'
+    ) || matches!(c, '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}')
         || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
         || matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{fff9}'..='\u{fffb}')
         || matches!(c, '\u{e0000}'..='\u{e0fff}')
@@ -64,7 +66,12 @@ impl WorkbenchShell {
             let _ = reply.send(choice);
         }
         #[cfg(feature = "gate")]
-        for id in ["script-cancel", "script-skip", "script-run", "script-always"] {
+        for id in [
+            "script-cancel",
+            "script-skip",
+            "script-run",
+            "script-always",
+        ] {
             crate::gate_bounds::remove(id);
         }
         cx.notify();

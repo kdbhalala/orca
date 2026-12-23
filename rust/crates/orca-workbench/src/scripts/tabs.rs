@@ -42,18 +42,14 @@ impl TabGroupTreeView {
         if self.active_workspace.as_deref() != Some(workspace) {
             return;
         }
-        let (Some(ws_id), Some(cwd)) =
-            (self.active_workspace.clone(), self.active_workspace_path.clone())
-        else {
+        let (Some(ws_id), Some(cwd)) = (
+            self.active_workspace.clone(),
+            self.active_workspace_path.clone(),
+        ) else {
             return;
         };
         let group = self.layout.focused_group_id;
-        let Some(first) = self
-            .layout
-            .groups
-            .get(&group)
-            .and_then(|g| g.active_tab_id)
-        else {
+        let Some(first) = self.layout.groups.get(&group).and_then(|g| g.active_tab_id) else {
             return;
         };
         for (index, TabSpec { title, command }) in launch.tabs.iter().enumerate() {

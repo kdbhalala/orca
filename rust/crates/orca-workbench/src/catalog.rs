@@ -74,7 +74,11 @@ pub fn create(
             let repo_id = crate::scripts::project::repo_id_for_path(&catalog, &path);
             let id = orca_core::ids::WorktreeId::compose(
                 &repo_id.map_or_else(
-                    || path.to_str().map(str::to_owned).ok_or("Invalid repository path"),
+                    || {
+                        path.to_str()
+                            .map(str::to_owned)
+                            .ok_or("Invalid repository path")
+                    },
                     Ok,
                 )?,
                 dst.to_str().ok_or("Invalid worktree path")?,
