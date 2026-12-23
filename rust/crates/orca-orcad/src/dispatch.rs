@@ -146,16 +146,20 @@ impl Orcad {
         rx
     }
 
-    fn remove_subscription(&self, p: &Value) -> bool {
+    /// With `chat_owner`, only that connection's chat subscriptions match.
+    fn remove_subscription(&self, p: &Value, chat_owner: Option<&str>) -> bool {
         let sub_id = p.get("subscriptionId").and_then(Value::as_str);
         let req_id = p.get("requestId").and_then(Value::as_str);
         let Ok(mut subs) = self.subscriptions.lock() else {
             return false;
         };
+        let allowed = |key: &str, entry: &ActiveSubscription| {
+            chat_owner.is_none_or(|c| entry.connection_id == c && key.starts_with("claude-chat-"))
+        };
         if let Some(req) = req_id {
             let key = subs
                 .iter()
-                .find(|(_, entry)| entry.request_id == req)
+                .find(|(k, entry)| entry.request_id == req && allowed(k, entry))
                 .map(|(k, _)| k.clone());
             if let Some(k) = key
                 && let Some(entry) = subs.remove(&k)
@@ -166,6 +170,7 @@ impl Orcad {
             return false;
         }
         if let Some(id) = sub_id
+            && subs.get(id).is_some_and(|entry| allowed(id, entry))
             && let Some(entry) = subs.remove(id)
         {
             let _ = entry.cancel.send(());
@@ -592,7 +597,9 @@ impl Orcad {
                 self.sessions.kill(id).await.map_err(failure)?;
                 Ok(json!({"handle": handle(id), "closed": true}))
             }
-            "terminal.unsubscribe" => Ok(json!({"unsubscribed": self.remove_subscription(p)})),
+            "terminal.unsubscribe" => {
+                Ok(json!({"unsubscribed": self.remove_subscription(p, None)}))
+            }
             "terminal.setDisplayMode" | "terminal.getDisplayMode" => {
                 let id = parse_handle(p)?;
                 if !self.sessions.list().await.contains(&id) {
@@ -686,10 +693,11 @@ impl Dispatch for Orcad {
                 crate::mobile::register_device_key(self.pairing.as_deref(), &params, &caller, &ctx)
             }
             "runtime.clientEvents.unsubscribe" => {
-                Ok(json!({"unsubscribed": self.remove_subscription(&params)}))
+                Ok(json!({"unsubscribed": self.remove_subscription(&params, None)}))
             }
             "claudeChat.unsubscribe" => {
-                Ok(json!({"unsubscribed": self.remove_subscription(&params)}))
+                let owner = Some(ctx.connection_id.as_str());
+                Ok(json!({"unsubscribed": self.remove_subscription(&params, owner)}))
             }
             m if m.starts_with("claudeChat.") => crate::chat::call(&self.chats, m, params).await,
             m if m.starts_with("terminal.") || m.starts_with("session.tabs.") => {

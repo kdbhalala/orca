@@ -114,6 +114,13 @@ async fn replay_gap_shared_ask_and_slow_client() {
         let ask = until(&mut first, "ask").await;
         drop(first);
 
+        // Another connection must not end a subscription it does not own.
+        let _third = subscribe(root, &session, 0).await;
+        let stolen = rpc
+            .call("claudeChat.unsubscribe", json!({"requestId":"s"}))
+            .await
+            .unwrap();
+        assert_eq!(stolen["unsubscribed"], false);
         let mut second = subscribe(root, &session, 1).await;
         let ready = frame(&mut second).await;
         assert_eq!(ready["openAsks"][0]["askKey"], ask["askKey"]);

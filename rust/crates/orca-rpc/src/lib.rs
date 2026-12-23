@@ -80,6 +80,7 @@ pub struct CallContext {
     pub transcript_hash_b64: Option<String>,
     pub is_token_auth: bool,
     pub client_capabilities: Vec<String>,
+    pub connection_id: String,
 }
 
 #[derive(Clone)]
@@ -498,6 +499,8 @@ impl<D: Dispatch> State<D> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let mut call_ctx = call_ctx;
+        call_ctx.connection_id = connection_id.to_owned();
         let call = self
             .dispatch
             .call_with_context(method, p.clone(), caller, call_ctx);
