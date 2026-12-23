@@ -80,19 +80,15 @@ pub(crate) fn from_catalog(catalog: &WorkspaceCatalogSnapshot, id: &str) -> Proj
     }
 }
 
-async fn open(root: &Path) -> Result<ProfileStateStore, String> {
+pub(crate) async fn open(root: &Path) -> Result<ProfileStateStore, String> {
     ProfileStateStore::open_profile(root, "default")
         .await
         .map_err(err)
 }
 
 /// The project whose repository is at `path`.
-pub(crate) async fn at_path(root: &Path, path: &Path) -> Result<Project, String> {
-    let catalog = open(root)
-        .await?
-        .read_workspace_catalog()
-        .await
-        .map_err(err)?;
+pub(crate) async fn at_path(store: &ProfileStateStore, path: &Path) -> Result<Project, String> {
+    let catalog = store.read_workspace_catalog().await.map_err(err)?;
     let id = repo_id_for_path(&catalog, path).unwrap_or_else(|| path.display().to_string());
     Ok(from_catalog(&catalog, &id))
 }
@@ -129,10 +125,14 @@ async fn read_ui(store: &ProfileStateStore) -> Result<(i64, Value), String> {
 
 /// `ui.trustedOrcaHooks`. Unreadable state approves nothing.
 pub(crate) async fn read_trust(data: &Path) -> Value {
-    let Ok(store) = open(data).await else {
-        return Value::Null;
-    };
-    read_ui(&store)
+    match open(data).await {
+        Ok(store) => trust_in(&store).await,
+        Err(_) => Value::Null,
+    }
+}
+
+pub(crate) async fn trust_in(store: &ProfileStateStore) -> Value {
+    read_ui(store)
         .await
         .map_or(Value::Null, |(_, ui)| ui["trustedOrcaHooks"].clone())
 }

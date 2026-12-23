@@ -28,7 +28,7 @@ fn text_changed_after_approval_does_not_run() {
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-qm", "one"]);
     let input = repo.to_str().unwrap();
-    let plan = plan(&data, input, "main").unwrap().unwrap();
+    let plan = plan(&data, input).unwrap().unwrap();
     assert_eq!(plan.decision, Decision::Ask { changed: false });
     let approval = runtime()
         .unwrap()
@@ -58,10 +58,19 @@ fn text_changed_after_approval_does_not_run() {
     assert!(fallback.setup.is_none());
 
     // The same approval is found again, and only for the same text.
-    let again = super::plan(&data, input, "main").unwrap().unwrap();
+    let again = super::plan(&data, input).unwrap().unwrap();
     assert_eq!(again.decision, Decision::Run);
     std::fs::write(repo.join("orca.yaml"), "scripts:\n  setup: echo two\n").unwrap();
     git(&repo, &["commit", "-qam", "two"]);
-    let changed = super::plan(&data, input, "main").unwrap().unwrap();
+    let changed = super::plan(&data, input).unwrap().unwrap();
     assert_eq!(changed.decision, Decision::Ask { changed: true });
+
+    // A checkout without the file still cannot let the branch's new text run unasked.
+    std::fs::remove_file(repo.join("orca.yaml")).unwrap();
+    let blind = super::plan(&data, input).unwrap().unwrap();
+    let ws = crate::catalog::create(&data, input, Some(("main", "two"))).unwrap();
+    assert!(matches!(
+        inspect(&blind, &ws, true, &blind.approval).unwrap(),
+        Created::Changed { .. }
+    ));
 }

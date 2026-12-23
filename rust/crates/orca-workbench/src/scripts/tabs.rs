@@ -39,7 +39,8 @@ impl TabGroupTreeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_workspace.as_deref() != Some(workspace) {
+        let idle = launch.tabs.is_empty() && launch.setup.is_none();
+        if idle || self.active_workspace.as_deref() != Some(workspace) {
             return;
         }
         let (Some(ws_id), Some(cwd)) = (

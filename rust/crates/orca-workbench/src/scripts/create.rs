@@ -1,12 +1,13 @@
-//! What a new worktree runs: decided from the base commit, checked again in the created folder.
+//! What a new worktree runs: decided before the create, checked again in the created folder.
 
 use std::path::{Path, PathBuf};
 
-use orca_git::{GitCommand, GitRunner, worktrees::Worktrees};
+use orca_git::{GitCommand, GitRunner};
 use orca_setup::policy::{self, Approval, Decision, RunPolicy, Script};
 use orca_setup::runner;
 use orca_setup::trust::Kind;
 use orca_setup::yaml::{self, DefaultTab, Hooks};
+use orca_state::ProfileStateStore;
 
 use super::project::{self, Project};
 use crate::catalog::runtime;
@@ -17,8 +18,10 @@ fn err(e: impl std::fmt::Display) -> String {
 }
 
 /// Everything known before the worktree exists.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Plan {
+    /// Passed on to the create, which then opens no second database.
+    pub(crate) store: ProfileStateStore,
     pub project: Project,
     /// The repo text an approval covers.
     pub content: String,
@@ -61,77 +64,42 @@ pub enum Created {
     },
 }
 
-/// `orca.yaml` as committed at `oid`, which is what the worktree checks out.
-async fn hooks_at(runner: &GitRunner, repo: &Path, oid: &str) -> Result<Option<Hooks>, String> {
-    let git = |args: Vec<String>| async move {
-        let out = runner
-            .run(GitCommand::new(repo, args))
-            .await
-            .map_err(err)?
-            .into_ok()
-            .map_err(err)?;
-        if out.truncated {
-            return Err("orca.yaml: the file is too large".to_owned());
-        }
-        Ok::<_, String>(out)
-    };
-    let listing = git(["ls-tree", "-l", oid, "--", "orca.yaml"]
-        .map(String::from)
-        .into())
-    .await?;
-    let listing = listing.stdout_lossy().to_owned();
-    let mut fields = listing.split_whitespace();
-    let (Some(mode), _, Some(blob), Some(size)) =
-        (fields.next(), fields.next(), fields.next(), fields.next())
-    else {
-        return Ok(None);
-    };
-    if !mode.starts_with("100") {
-        return Err("orca.yaml: it is not a regular file".into());
-    }
-    if size.parse::<usize>().map_or(true, |n| n > yaml::MAX_BYTES) {
-        return Err("orca.yaml: the file is larger than 256 KiB".into());
-    }
-    let blob = git(["cat-file", "blob", blob].map(String::from).into()).await?;
-    let text = yaml::decode(blob.stdout).map_err(err)?;
-    yaml::parse(&text).map(Some).map_err(err)
-}
-
+/// Reads the repo's checkout, as TypeScript does, and starts no process: every create pays this.
 /// `None` when the folder is not a repository root; the create then reports that itself.
-pub fn plan(data: &Path, input: &str, base: &str) -> Result<Option<Plan>, String> {
+pub fn plan(data: &Path, input: &str) -> Result<Option<Plan>, String> {
     let path = Path::new(input);
-    if !path.is_absolute() || !path.is_dir() {
+    if !path.is_absolute() || !path.join(".git").exists() {
         return Ok(None);
     }
     let path = path.canonicalize().map_err(err)?;
+    let (hooks, unreadable) = match yaml::load(&path) {
+        Ok(hooks) => (hooks, None),
+        Err(reason) => (None, Some(err(reason))),
+    };
     runtime()?.block_on(async {
-        let git = GitRunner::default();
-        let Some(repo) = Worktrees::open(&git, Some(&path)).await.map_err(err)? else {
-            return Ok(None);
-        };
-        let Ok(oid) = repo.base(base).await else {
-            return Ok(None);
-        };
-        let project = project::at_path(data, &path).await?;
-        let (hooks, unreadable) = match hooks_at(&git, &path, &oid).await {
-            Ok(hooks) => (hooks, None),
-            Err(reason) => (None, Some(reason)),
-        };
+        let store = project::open(data).await?;
+        let project = project::at_path(&store, &path).await?;
         let script = policy::setup(&project.settings, hooks.as_ref());
         let content = policy::setup_trust_content(&project.settings, hooks.as_ref());
-        let approval = Approval::stored(
-            &project::read_trust(data).await,
+        let mut approval = Approval::stored(
+            &project::trust_in(&store).await,
             &project.id,
             Kind::Setup,
             project.several_hosts,
         );
-        let decision = policy::setup_decision(
-            script.command().is_some() || !content.is_empty(),
-            RunPolicy::resolve(project.settings.run.as_deref()),
-            &content,
-            &approval,
-        );
+        let run = RunPolicy::resolve(project.settings.run.as_deref());
+        let has_work = script.command().is_some() || !content.is_empty();
+        let decision = if has_work || run == RunPolicy::Skip {
+            policy::setup_decision(has_work, run, &content, &approval)
+        } else {
+            // The new branch may carry scripts this checkout lacks; `inspect` then asks.
+            if run == RunPolicy::Ask {
+                approval = Approval::Hashes(Vec::new());
+            }
+            Decision::Run
+        };
         Ok(Some(Plan {
+            store,
             project,
             content,
             local: script.local,

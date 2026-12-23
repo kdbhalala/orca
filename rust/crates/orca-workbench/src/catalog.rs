@@ -39,15 +39,28 @@ pub fn create(
     input: &str,
     git: Option<(&str, &str)>,
 ) -> Result<WorkspaceRecord, String> {
+    create_with(root, input, git, None)
+}
+
+/// `opened` saves a second database open when the caller already has one.
+pub(crate) fn create_with(
+    root: &Path,
+    input: &str,
+    git: Option<(&str, &str)>,
+    opened: Option<ProfileStateStore>,
+) -> Result<WorkspaceRecord, String> {
     runtime()?.block_on(async {
         let path = Path::new(input);
         if !path.is_absolute() || !path.is_dir() {
             return Err("Enter an existing absolute directory".into());
         }
         let path = path.canonicalize().map_err(err)?;
-        let store = ProfileStateStore::open_profile(root, "default")
-            .await
-            .map_err(err)?;
+        let store = match opened {
+            Some(store) => store,
+            None => ProfileStateStore::open_profile(root, "default")
+                .await
+                .map_err(err)?,
+        };
         let mut catalog = store.read_workspace_catalog().await.map_err(err)?;
         let mut update = WorkspaceCatalogUpdate::default();
         let mut rollback = None;

@@ -295,9 +295,9 @@ impl WorkbenchShell {
                 // A local worktree's scripts are agreed before anything is created.
                 let planned = match (&data, git && alias.is_none()) {
                     (Ok(data), true) => {
-                        let (data, path, base) = (data.clone(), path.clone(), base.clone());
+                        let (data, path) = (data.clone(), path.clone());
                         cx.background_executor()
-                            .spawn(async move { scripts::create::plan(&data, &path, &base) })
+                            .spawn(async move { scripts::create::plan(&data, &path) })
                             .await
                     }
                     _ => Ok(None),
@@ -311,6 +311,7 @@ impl WorkbenchShell {
                 };
                 let (result, answer) = match answered {
                     Ok(Some(answer)) => {
+                        let opened = answer.plan.as_ref().map(|p| p.store.clone());
                         let result = cx
                             .background_executor()
                             .spawn(async move {
@@ -318,7 +319,7 @@ impl WorkbenchShell {
                                 let root = root?;
                                 match alias {
                                     Some(a) => crate::remote::create(&root, &a, &path, git),
-                                    None => catalog::create(&root, &path, git),
+                                    None => catalog::create_with(&root, &path, git, opened),
                                 }
                             })
                             .await;
