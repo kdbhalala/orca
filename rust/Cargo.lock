@@ -5725,12 +5725,19 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
+ "orca-os",
  "orca-terminal",
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
  "tokio",
+ "toml_edit 0.22.27",
+ "tracing",
  "uuid",
 ]
 
@@ -5757,6 +5764,7 @@ dependencies = [
  "orca-ui",
  "orca-workbench",
  "raw-window-handle",
+ "serde_json",
  "tokio",
 ]
 
