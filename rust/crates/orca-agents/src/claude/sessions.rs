@@ -1,9 +1,9 @@
 //! Session lifetime follows the daemon, independently of client connections.
-use super::{Error, Launch, Log, Session, Translator};
+use super::{Error, Launch, Log, Session, Translated, Translator};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -35,9 +35,13 @@ pub struct Listed {
     pub log: Arc<Log>,
 }
 
+/// Sees each session's events before the replay log does. It must not block.
+pub type Tap = Arc<dyn Fn(Uuid, &[Translated]) + Send + Sync>;
+
 #[derive(Clone, Default)]
 pub struct Sessions {
     state: Arc<Mutex<State>>,
+    tap: Arc<OnceLock<Tap>>,
 }
 
 impl Sessions {
@@ -45,18 +49,27 @@ impl Sessions {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn set_tap(&self, tap: Tap) {
+        let _ = self.tap.set(tap);
+    }
+
     /// `daemon` is the orcad executable that supervises the CLI.
     pub async fn start(&self, launch: Launch, daemon: PathBuf) -> Result<Uuid, Error> {
         let id = launch.id;
         let log = self.reserve(&launch)?;
         let this = self.clone();
+        let tap = self.tap.clone();
         // A caller that goes away must not leave the id reserved.
         tokio::spawn(async move {
             let (tx, mut rx) = mpsc::channel(32);
             tokio::spawn(async move {
                 let mut translator = Translator::default();
                 while let Some(event) = rx.recv().await {
-                    log.push(translator.translate(event));
+                    let events = translator.translate(event);
+                    if let Some(tap) = tap.get() {
+                        tap(id, &events);
+                    }
+                    log.push(events);
                 }
             });
             let session = match Session::start_into(launch, daemon, tx).await {

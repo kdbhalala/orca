@@ -5769,6 +5769,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-chat"
+version = "0.1.0"
+dependencies = [
+ "orca-agents",
+ "orca-db",
+ "rusqlite",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "orca-cli"
 version = "0.1.0"
 dependencies = [
@@ -5980,6 +5995,7 @@ dependencies = [
  "mimalloc",
  "nix 0.30.1",
  "orca-agents",
+ "orca-chat",
  "orca-core",
  "orca-daemon",
  "orca-health",

@@ -26,6 +26,9 @@ fn main() {
         "setPermissionMode",
         "close",
         "list",
+        "chats",
+        "history",
+        "state",
         "subscribe",
         "unsubscribe",
     ] {

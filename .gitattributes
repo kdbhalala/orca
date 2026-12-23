@@ -86,3 +86,4 @@
 # Rust tests and the hook installer compare these bytes.
 /rust/crates/orca-setup/fixtures/** -text
 /rust/crates/orca-agents/src/install/assets/** text eol=lf
+/rust/crates/orca-chat/assets/** text eol=lf

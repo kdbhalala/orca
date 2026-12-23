@@ -185,3 +185,61 @@ async fn kill_daemon_with_detached_tool() {
         }
     }
 }
+
+async fn history(rpc: &Client, session: &Value) -> Vec<Value> {
+    let mut page = rpc
+        .call("claudeChat.history", json!({"sessionId":session}))
+        .await
+        .unwrap();
+    serde_json::from_value(page["items"].take()).unwrap()
+}
+
+fn of<'a>(items: &'a [Value], kind: &str) -> Option<&'a Value> {
+    items.iter().map(|i| &i["body"]).find(|b| b["kind"] == kind)
+}
+
+#[tokio::test]
+async fn a_killed_daemon_leaves_nothing_running_and_the_chat_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let first = daemon(root, "rpc");
+    timeout(Duration::from_secs(60), async {
+        let rpc = Client::discover(root).unwrap();
+        let started = rpc
+            .call("claudeChat.start", json!({"cwd":root}))
+            .await
+            .unwrap();
+        let session = started["sessionId"].clone();
+        rpc.call("claudeChat.send", json!({"sessionId":session,"text":"go"}))
+            .await
+            .unwrap();
+        while of(&history(&rpc, &session).await, "approval").is_none() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // SIGKILL, in the middle of the turn.
+        drop(first);
+        let _second = daemon(root, "rpc");
+        let rpc = Client::discover(root).unwrap();
+        let items = history(&rpc, &session).await;
+        assert_eq!(of(&items, "turn").unwrap()["state"], "interrupted");
+        let ask = of(&items, "approval").unwrap();
+        assert_eq!(ask["resolution"]["state"], "cancelled");
+        assert_eq!(of(&items, "message").unwrap()["role"], "user");
+        let state = rpc
+            .call("claudeChat.state", json!({"sessionId":session}))
+            .await
+            .unwrap();
+        assert_eq!(state["open"], json!([]));
+        rpc.call("claudeChat.start", json!({"cwd":root,"resume":session}))
+            .await
+            .unwrap();
+        rpc.call(
+            "claudeChat.send",
+            json!({"sessionId":session,"text":"again"}),
+        )
+        .await
+        .unwrap();
+    })
+    .await
+    .unwrap();
+}

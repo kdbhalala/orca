@@ -2,6 +2,7 @@
 
 mod binary_terminal;
 mod chat;
+mod chat_journal;
 mod dispatch;
 mod lock;
 mod mobile;
@@ -117,9 +118,11 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
     let dispatcher = dispatch::Orcad::new(runtime_id.clone(), VERSION, state, profile)
         .await
         .with_pairing(store.clone())
-        .with_shell_wrappers(root.join("shell-wrappers"));
+        .with_shell_wrappers(root.join("shell-wrappers"))
+        .with_chat_journal(root.clone());
     let sessions = dispatcher.sessions.clone();
     let chats = dispatcher.chats.clone();
+    let journal = dispatcher.journal.clone();
     let server = Server::start_with_mobile(
         &root,
         runtime_id.clone(),
@@ -159,9 +162,12 @@ async fn serve(args: ServeArgs) -> Result<(), (u8, String)> {
         .and_then(|()| out.flush())
         .map_err(|e| (EXIT_FAILED, e.to_string()))?;
     drop(out);
+    // A journal left by a crash is repaired without waiting for the first chat call.
+    journal.recover_in_background();
     shutdown_signal().await;
     drop(server);
     let ((), result) = tokio::join!(sessions.shutdown(), chats.shutdown());
+    journal.close().await;
     result.map_err(|e| (EXIT_FAILED, e.to_string()))?;
     Ok(())
 }

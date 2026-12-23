@@ -134,6 +134,19 @@ impl Session {
     }
 
     pub async fn send(&self, text: &str, images: &[Image], steer: bool) -> Result<Uuid, Error> {
+        let id = Uuid::new_v4();
+        self.send_as(id, text, images, steer).await?;
+        Ok(id)
+    }
+
+    /// `send` with a message id the caller has already recorded.
+    pub async fn send_as(
+        &self,
+        id: Uuid,
+        text: &str,
+        images: &[Image],
+        steer: bool,
+    ) -> Result<(), Error> {
         if text.len() > MAX_LINE || images.len() > 64 || (text.is_empty() && images.is_empty()) {
             return Err(Error::Invalid);
         }
@@ -154,14 +167,12 @@ impl Session {
             }
             content.push(json!({"type":"image","source":{"type":"base64","media_type":image.media_type,"data":STANDARD.encode(&image.bytes)}}));
         }
-        let id = Uuid::new_v4();
         self.call(Action::Message(
             json!({"type":"user","uuid":id,"session_id":self.id,"parent_tool_use_id":null,
             "message":{"role":"user","content":content}}),
             steer,
         ))
-        .await?;
-        Ok(id)
+        .await
     }
 
     pub async fn interrupt(&self) -> Result<(), Error> {

@@ -50,6 +50,7 @@ if scenario in ("idle","tree"):
 msg=read()
 assert msg["type"]=="user" and msg["parent_tool_use_id"] is None
 if scenario=="rpc":
+    send(type="user",isReplay=True,uuid=msg["uuid"],session_id=msg["session_id"],parent_tool_use_id=None,message=msg["message"])
     for i in range(3000):
         send(type="system",subtype="notice",n=i,pad="y"*2000)
     prompt("ask",command="original")
