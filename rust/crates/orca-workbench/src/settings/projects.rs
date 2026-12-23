@@ -149,12 +149,24 @@ impl WorkbenchShell {
         let Ok(data) = self.catalog_path.clone() else {
             return;
         };
-        let job = cx.background_spawn(async move { project::list(&data) });
-        cx.spawn(async move |shell, cx| {
-            let listed = job.await;
-            let _ = shell.update(cx, |shell, cx| shell.show_projects(listed, cx));
-        })
-        .detach();
+        self.in_order(move || project::list(&data), Self::show_projects, cx);
+    }
+
+    /// Runs project reads and saves one at a time, so an older save never lands after a newer one.
+    fn in_order<T: Send + 'static>(
+        &mut self,
+        job: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.settings.project_job.take();
+        self.settings.project_job = Some(cx.spawn(async move |shell, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let result = cx.background_spawn(async move { job() }).await;
+            let _ = shell.update(cx, |shell, cx| done(shell, result, cx));
+        }));
     }
 
     fn show_projects(&mut self, listed: Result<Vec<Listed>, String>, cx: &mut Context<Self>) {
@@ -203,17 +215,16 @@ impl WorkbenchShell {
             Change::Forget => entry.listed.approved = false,
         }
         let project = project.clone();
-        let job = cx.background_spawn(async move { write(data, &project, change) });
-        cx.spawn(async move |shell, cx| {
-            let result = job.await;
-            let _ = shell.update(cx, |shell, cx| {
+        self.in_order(
+            move || write(data, &project, change),
+            |shell, result, cx| {
                 if let Some(page) = shell.settings.page.as_mut() {
                     page.projects.failure = result.err();
                     cx.notify();
                 }
-            });
-        })
-        .detach();
+            },
+            cx,
+        );
         cx.notify();
     }
 

@@ -236,35 +236,34 @@ impl Target {
             let store = ProfileStateStore::open_profile(root, "default")
                 .await
                 .map_err(err)?;
-            let mut data = store.read_workspace_catalog().await.map_err(err)?;
-            let meta = data
-                .worktree_meta
-                .entry(self.workspace.clone())
-                .or_insert_with(|| json!({}));
-            let old = match meta.get("diffComments") {
-                None => vec![],
-                Some(Value::Array(a)) => a.clone(),
-                _ => return Err("Invalid comments".into()),
+            let stored = |meta: Option<&Value>| match meta.and_then(|m| m.get("diffComments")) {
+                None => Ok(vec![]),
+                Some(Value::Array(a)) => Ok(a.clone()),
+                _ => Err("Invalid comments".to_owned()),
             };
             let Some((expected, new)) = update else {
-                return Ok(old);
+                let data = store.read_workspace_catalog().await.map_err(err)?;
+                return stored(data.worktree_meta.get(&self.workspace));
             };
-            if old != expected {
-                return Err("Comments changed. Reopen the diff.".into());
-            }
-            meta.as_object_mut()
-                .ok_or("Invalid metadata")?
-                .insert("diffComments".into(), Value::Array(new.clone()));
             store
-                .write_workspace_catalog(
-                    data.revision,
-                    &WorkspaceCatalogUpdate {
-                        worktree_meta: Some(data.worktree_meta),
+                .update_workspace_catalog(|data| {
+                    let meta = data
+                        .worktree_meta
+                        .entry(self.workspace.clone())
+                        .or_insert_with(|| json!({}));
+                    if stored(Some(meta))? != expected {
+                        return Err("Comments changed. Reopen the diff.".to_owned());
+                    }
+                    meta.as_object_mut()
+                        .ok_or("Invalid metadata")?
+                        .insert("diffComments".into(), Value::Array(new.clone()));
+                    Ok(WorkspaceCatalogUpdate {
+                        worktree_meta: Some(data.worktree_meta.clone()),
                         ..Default::default()
-                    },
-                )
+                    })
+                })
                 .await
-                .map_err(err)?;
+                .map_err(err)??;
             Ok(new)
         })
     }

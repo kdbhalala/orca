@@ -83,3 +83,6 @@
 **/__snapshots__/*.snap text eol=lf
 # Generated, minified bundles (config/scripts/build-plugin-declarative-runtime.mjs).
 /resources/plugins/declarative/orca-test*.mjs linguist-generated=true -diff
+# Rust tests and the hook installer compare these bytes.
+/rust/crates/orca-setup/fixtures/** -text
+/rust/crates/orca-agents/src/install/assets/** text eol=lf

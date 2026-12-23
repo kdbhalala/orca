@@ -61,10 +61,9 @@ pub(crate) fn create_with(
                 .await
                 .map_err(err)?,
         };
-        let mut catalog = store.read_workspace_catalog().await.map_err(err)?;
-        let mut update = WorkspaceCatalogUpdate::default();
         let mut rollback = None;
-        let id = if let Some((base, name)) = git {
+        // The git work runs once; only the catalog change below repeats after a conflict.
+        let worktree = if let Some((base, name)) = git {
             use orca_git::worktrees::{Worktrees, names};
             let (_, branch) = names(name, None).map_err(err)?;
             if name != branch
@@ -83,74 +82,86 @@ pub(crate) fn create_with(
             let oid = repo.base(base).await.map_err(err)?;
             let dst = repo.create(parent, name, None, &oid).await.map_err(err)?;
             rollback = Some((dst.clone(), branch.clone(), oid));
-            // An imported project keeps its own id, so its settings and approvals still apply.
-            let repo_id = crate::scripts::project::repo_id_for_path(&catalog, &path);
-            let id = orca_core::ids::WorktreeId::compose(
-                &repo_id.map_or_else(
-                    || {
-                        path.to_str()
-                            .map(str::to_owned)
-                            .ok_or("Invalid repository path")
-                    },
-                    Ok,
-                )?,
-                dst.to_str().ok_or("Invalid worktree path")?,
-            )
-            .as_str()
-            .to_owned();
-            catalog.worktree_meta.insert(
-                id.clone(),
-                serde_json::json!({"displayName":name,"branch":branch}),
-            );
-            update.worktree_meta = Some(catalog.worktree_meta.clone());
-            id
+            Some((dst, name, branch))
         } else {
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or("Choose a named folder")?;
-            let path = path.to_str().ok_or("Invalid folder path")?;
-            let id = format!("local::{path}");
-            if catalog.folder_workspaces.iter().any(|f| {
-                (f.folder_path == path
-                    && f.execution_host_id
-                        .as_ref()
-                        .and_then(Option::as_ref)
-                        .is_none_or(|h| h.is_local())
-                    && f.connection_id.as_ref().and_then(Option::as_ref).is_none())
-                    || f.id == id
-            }) {
-                return Err("Folder already exists".into());
-            }
-            catalog
-                .folder_workspaces
-                .push(orca_core::models::workspace::FolderWorkspace {
-                    id: id.clone(),
-                    name: name.into(),
-                    folder_path: path.into(),
-                    project_group_id: "local".into(),
-                    project_id: None,
-                    connection_id: None,
-                    execution_host_id: None,
-                    is_archived: false,
-                    is_unread: false,
-                    is_pinned: false,
-                    extra: Default::default(),
-                });
-            update.folder_workspaces = Some(catalog.folder_workspaces.clone());
-            id
+            None
         };
-        if let Err(e) = store
-            .write_workspace_catalog(catalog.revision, &update)
+        let mut id = String::new();
+        let saved = store
+            .update_workspace_catalog(|catalog| {
+                let mut update = WorkspaceCatalogUpdate::default();
+                if let Some((dst, name, branch)) = &worktree {
+                    // An imported project keeps its own id, so its settings and approvals still apply.
+                    let repo_id = crate::scripts::project::repo_id_for_path(catalog, &path);
+                    id = orca_core::ids::WorktreeId::compose(
+                        &repo_id.map_or_else(
+                            || {
+                                path.to_str()
+                                    .map(str::to_owned)
+                                    .ok_or("Invalid repository path")
+                            },
+                            Ok,
+                        )?,
+                        dst.to_str().ok_or("Invalid worktree path")?,
+                    )
+                    .as_str()
+                    .to_owned();
+                    catalog.worktree_meta.insert(
+                        id.clone(),
+                        serde_json::json!({"displayName":name,"branch":branch}),
+                    );
+                    update.worktree_meta = Some(catalog.worktree_meta.clone());
+                } else {
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .ok_or("Choose a named folder")?;
+                    let path = path.to_str().ok_or("Invalid folder path")?;
+                    id = format!("local::{path}");
+                    if catalog.folder_workspaces.iter().any(|f| {
+                        (f.folder_path == path
+                            && f.execution_host_id
+                                .as_ref()
+                                .and_then(Option::as_ref)
+                                .is_none_or(|h| h.is_local())
+                            && f.connection_id.as_ref().and_then(Option::as_ref).is_none())
+                            || f.id == id
+                    }) {
+                        return Err("Folder already exists".to_owned());
+                    }
+                    catalog
+                        .folder_workspaces
+                        .push(orca_core::models::workspace::FolderWorkspace {
+                            id: id.clone(),
+                            name: name.into(),
+                            folder_path: path.into(),
+                            project_group_id: "local".into(),
+                            project_id: None,
+                            connection_id: None,
+                            execution_host_id: None,
+                            is_archived: false,
+                            is_unread: false,
+                            is_pinned: false,
+                            extra: Default::default(),
+                        });
+                    update.folder_workspaces = Some(catalog.folder_workspaces.clone());
+                }
+                Ok(update)
+            })
             .await
-        {
-            if let Some((dst, branch, oid)) = rollback
-                && let Err(reason) = cleanup(&path, &dst, &branch, &oid).await
-            {
-                return Err(format!("Save failed: {e}. Cleanup incomplete: {reason}"));
+            .map_err(|e| format!("Could not save workspace: {e}"))
+            .and_then(|changed| changed);
+        let catalog = match saved {
+            Ok(catalog) => catalog,
+            Err(e) => {
+                if let Some((dst, branch, oid)) = rollback
+                    && let Err(reason) = cleanup(&path, &dst, &branch, &oid).await
+                {
+                    return Err(format!("{e}. Cleanup incomplete: {reason}"));
+                }
+                return Err(e);
             }
-            return Err(format!("Could not save workspace: {e}"));
-        }
+        };
         OrcaStateDataSource::from_catalog(&catalog)
             .load_snapshot()
             .workspaces
@@ -262,19 +273,20 @@ pub fn remove(root: &Path, ws: &WorkspaceRecord, force: bool) -> Result<(), Stri
         let store = ProfileStateStore::open_profile(root, "default")
             .await
             .map_err(err)?;
-        let mut catalog = store.read_workspace_catalog().await.map_err(err)?;
-        let mut update = WorkspaceCatalogUpdate::default();
-        if ws.kind.is_folder() {
-            catalog.folder_workspaces.retain(|f| f.id != ws.id.as_ref());
-            update.folder_workspaces = Some(catalog.folder_workspaces.clone());
-        } else {
-            catalog.worktree_meta.remove(ws.id.as_ref());
-            update.worktree_meta = Some(catalog.worktree_meta.clone());
-        }
         store
-            .write_workspace_catalog(catalog.revision, &update)
+            .update_workspace_catalog(|catalog| {
+                let mut update = WorkspaceCatalogUpdate::default();
+                if ws.kind.is_folder() {
+                    catalog.folder_workspaces.retain(|f| f.id != ws.id.as_ref());
+                    update.folder_workspaces = Some(catalog.folder_workspaces.clone());
+                } else {
+                    catalog.worktree_meta.remove(ws.id.as_ref());
+                    update.worktree_meta = Some(catalog.worktree_meta.clone());
+                }
+                Ok::<_, String>(update)
+            })
             .await
-            .map_err(err)?;
+            .map_err(err)??;
         Ok(())
     })
 }

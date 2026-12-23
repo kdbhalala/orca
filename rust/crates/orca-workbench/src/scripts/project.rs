@@ -233,42 +233,43 @@ pub fn list(data: &Path) -> Result<Vec<Listed>, String> {
 pub fn save(data: &Path, project: &Project, settings: &Settings) -> Result<(), String> {
     runtime()?.block_on(async {
         let store = open(data).await?;
-        let mut catalog = store.read_workspace_catalog().await.map_err(err)?;
-        if !catalog.repos.iter().any(|r| r.id == project.id) {
-            let entry = json!({
-                "id": project.id,
-                "displayName": project.name,
-                "path": project.root,
-            });
-            catalog
-                .repos
-                .push(serde_json::from_value(entry).map_err(err)?);
-        }
-        for repo in catalog.repos.iter_mut().filter(|r| r.id == project.id) {
-            let hooks = repo
-                .extra
-                .entry("hookSettings".into())
-                .or_insert_with(|| json!({"mode": "auto"}));
-            if !hooks.is_object() {
-                *hooks = json!({"mode": "auto"});
-            }
-            if let Some(source) = &settings.source {
-                hooks["commandSourcePolicy"] = json!(source);
-            }
-            if let Some(run) = &settings.run {
-                hooks["setupRunPolicy"] = json!(run);
-            }
-            hooks["scripts"] = json!({"setup": settings.setup, "archive": settings.archive});
-        }
-        let update = WorkspaceCatalogUpdate {
-            repos: Some(catalog.repos.clone()),
-            ..Default::default()
-        };
         store
-            .write_workspace_catalog(catalog.revision, &update)
+            .update_workspace_catalog(|catalog| {
+                if !catalog.repos.iter().any(|r| r.id == project.id) {
+                    let entry = json!({
+                        "id": project.id,
+                        "displayName": project.name,
+                        "path": project.root,
+                    });
+                    catalog
+                        .repos
+                        .push(serde_json::from_value(entry).map_err(err)?);
+                }
+                for repo in catalog.repos.iter_mut().filter(|r| r.id == project.id) {
+                    let hooks = repo
+                        .extra
+                        .entry("hookSettings".into())
+                        .or_insert_with(|| json!({"mode": "auto"}));
+                    if !hooks.is_object() {
+                        *hooks = json!({"mode": "auto"});
+                    }
+                    if let Some(source) = &settings.source {
+                        hooks["commandSourcePolicy"] = json!(source);
+                    }
+                    if let Some(run) = &settings.run {
+                        hooks["setupRunPolicy"] = json!(run);
+                    }
+                    hooks["scripts"] =
+                        json!({"setup": settings.setup, "archive": settings.archive});
+                }
+                Ok::<_, String>(WorkspaceCatalogUpdate {
+                    repos: Some(catalog.repos.clone()),
+                    ..Default::default()
+                })
+            })
             .await
+            .map_err(err)?
             .map(|_| ())
-            .map_err(err)
     })
 }
 

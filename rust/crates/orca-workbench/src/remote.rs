@@ -78,11 +78,10 @@ async fn save(
     let store = ProfileStateStore::open_profile(root, "default")
         .await
         .map_err(err)?;
-    let mut data = store.read_workspace_catalog().await.map_err(err)?;
-    let mut update = WorkspaceCatalogUpdate::default();
+    let data = store.read_workspace_catalog().await.map_err(err)?;
     let mut rollback = None;
     let cd = format!("cd {} &&", quote_posix_shell(path));
-    let id = if let Some((base, name)) = git {
+    let (id, worktree) = if let Some((base, name)) = git {
         let (folder, branch) = orca_git::worktrees::names(name, None).map_err(err)?;
         if branch != name
             || base.starts_with('-')
@@ -124,43 +123,59 @@ async fn save(
         rollback = Some(format!(
             "{cd} ref=$(git -C {d} symbolic-ref HEAD) && test \"$ref\" = {reference} && head=$(git -C {d} rev-parse HEAD) && test \"$head\" = {oid} && state=$(git -C {d} status --porcelain --ignored --untracked-files=all --ignore-submodules=none) && test -z \"$state\" && git worktree remove -- {d} && trees=$(git worktree list --porcelain) && command -v grep >/dev/null && ! printf '%s\\n' \"$trees\" | grep -Fx -- \"branch \"{reference} && git update-ref --no-deref -d {reference} {oid}"
         ));
-        data.worktree_meta.insert(
-            id.clone(),
-            serde_json::json!({"displayName":name,"branch":branch,"hostId":group}),
-        );
-        update.worktree_meta = Some(data.worktree_meta.clone());
-        id
+        (id, Some((name, branch)))
     } else {
         run(client, &format!("{cd} test -r .")).await?;
-        let id = format!("{group}::{path}");
-        if data.folder_workspaces.iter().any(|f| f.id == id) {
-            return Err("Folder already exists".into());
-        }
-        data.folder_workspaces
-            .push(orca_core::models::workspace::FolderWorkspace {
-                id: id.clone(),
-                name: path.rsplit('/').next().ok_or("Invalid folder")?.into(),
-                folder_path: path.into(),
-                project_group_id: group,
-                project_id: None,
-                connection_id: None,
-                execution_host_id: Some(Some(host)),
-                is_archived: false,
-                is_unread: false,
-                is_pinned: false,
-                extra: Default::default(),
-            });
-        update.folder_workspaces = Some(data.folder_workspaces.clone());
-        id
+        (format!("{group}::{path}"), None)
     };
-    if let Err(e) = store.write_workspace_catalog(data.revision, &update).await {
-        if let Some(cmd) = rollback
-            && let Err(reason) = run(client, &cmd).await
-        {
-            return Err(format!("Save failed: {e}. Cleanup incomplete: {reason}"));
+    let saved = store
+        .update_workspace_catalog(|data| {
+            let mut update = WorkspaceCatalogUpdate::default();
+            if let Some((name, branch)) = &worktree {
+                if data.worktree_meta.contains_key(&id) {
+                    return Err("Workspace already exists".to_owned());
+                }
+                data.worktree_meta.insert(
+                    id.clone(),
+                    serde_json::json!({"displayName":name,"branch":branch,"hostId":group}),
+                );
+                update.worktree_meta = Some(data.worktree_meta.clone());
+            } else {
+                if data.folder_workspaces.iter().any(|f| f.id == id) {
+                    return Err("Folder already exists".into());
+                }
+                data.folder_workspaces
+                    .push(orca_core::models::workspace::FolderWorkspace {
+                        id: id.clone(),
+                        name: path.rsplit('/').next().ok_or("Invalid folder")?.into(),
+                        folder_path: path.into(),
+                        project_group_id: group.clone(),
+                        project_id: None,
+                        connection_id: None,
+                        execution_host_id: Some(Some(host.clone())),
+                        is_archived: false,
+                        is_unread: false,
+                        is_pinned: false,
+                        extra: Default::default(),
+                    });
+                update.folder_workspaces = Some(data.folder_workspaces.clone());
+            }
+            Ok(update)
+        })
+        .await
+        .map_err(err)
+        .and_then(|changed| changed);
+    let data = match saved {
+        Ok(data) => data,
+        Err(e) => {
+            if let Some(cmd) = rollback
+                && let Err(reason) = run(client, &cmd).await
+            {
+                return Err(format!("Save failed: {e}. Cleanup incomplete: {reason}"));
+            }
+            return Err(e);
         }
-        return Err(err(e));
-    }
+    };
     OrcaStateDataSource::from_catalog(&data)
         .load_snapshot()
         .workspaces
