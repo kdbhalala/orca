@@ -1,4 +1,4 @@
-//! GitHub through the user's `gh`. Arguments are an argument array, never a shell string; `gh`
+//! The CLI client shared by both providers, and GitHub through the user's `gh`. Arguments are an argument array, never a shell string; `gh`
 //! keeps the token. Writes run once: after any failure the caller reads the state again.
 
 use std::ffi::OsString;
@@ -9,16 +9,16 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Branch, BranchReview, Check, CheckStatus, Decision, MergeMethod, Mergeable, RemoteRepo, Review,
-    ReviewError, ReviewState, host_is_listed, plain, safe_url,
+    Branch, BranchReview, Check, CheckStatus, Decision, MergeMethod, Mergeable, Provider,
+    RemoteRepo, Review, ReviewError, ReviewState, host_is_listed, plain, safe_url,
 };
 use crate::{GitCommand, GitError, GitOutput, GitRunner, Tier};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_OUTPUT: usize = 2 * 1024 * 1024;
-const MAX_BODY: usize = 64 * 1024;
-const RERUN_LIMIT: usize = 10;
+pub(super) const MAX_BODY: usize = 64 * 1024;
+pub(super) const RERUN_LIMIT: usize = 10;
 
 const ENV: [(&str, &str); 5] = [
     ("GH_PROMPT_DISABLED", "1"),
@@ -62,6 +62,7 @@ pub struct Client<'a> {
     pub cancel: CancellationToken,
     pub read_timeout: Duration,
     pub write_timeout: Duration,
+    pub(super) provider: Provider,
 }
 
 impl<'a> Client<'a> {
@@ -73,7 +74,19 @@ impl<'a> Client<'a> {
             cancel: CancellationToken::new(),
             read_timeout: READ_TIMEOUT,
             write_timeout: WRITE_TIMEOUT,
+            provider: Provider::GitHub,
         }
+    }
+
+    /// Talk to `provider` through its CLI.
+    #[must_use]
+    pub fn for_provider(mut self, provider: Provider) -> Self {
+        self.provider = provider;
+        self.program = match provider {
+            Provider::GitLab => "glab".into(),
+            _ => "gh".into(),
+        };
+        self
     }
 
     #[must_use]
@@ -82,7 +95,7 @@ impl<'a> Client<'a> {
         self
     }
 
-    async fn gh(
+    pub(super) async fn call(
         &self,
         args: Vec<String>,
         stdin: Option<Vec<u8>>,
@@ -105,7 +118,11 @@ impl<'a> Client<'a> {
         if let Some(bytes) = stdin {
             cmd = cmd.stdin(bytes);
         }
-        let vars = ENV
+        let env: &[(&str, &str)] = match self.provider {
+            Provider::GitLab => &super::gitlab::ENV,
+            _ => &ENV,
+        };
+        let vars = env
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
@@ -122,6 +139,9 @@ impl<'a> Client<'a> {
                 GitError::GitNotFound => ReviewError::CliMissing,
                 GitError::TimedOut(_) => ReviewError::TimedOut,
                 GitError::Cancelled => ReviewError::Cancelled,
+                _ if self.provider == Provider::GitLab => {
+                    ReviewError::Failed("GitLab CLI failed.".into())
+                }
                 _ => ReviewError::Failed("GitHub CLI failed.".into()),
             })
     }
@@ -132,7 +152,7 @@ impl<'a> Client<'a> {
         stdin: Option<Vec<u8>>,
         write: bool,
     ) -> Result<GitOutput, ReviewError> {
-        let out = self.gh(args, stdin, write).await?;
+        let out = self.call(args, stdin, write).await?;
         if out.success() {
             Ok(out)
         } else {
@@ -142,12 +162,19 @@ impl<'a> Client<'a> {
 
     /// Whether `gh` is signed in to a custom host, asked without naming that host.
     pub async fn knows_host(&self, host: &str) -> Result<bool, ReviewError> {
-        let out = self.gh(args(&["auth", "status"]), None, false).await?;
+        let out = self.call(args(&["auth", "status"]), None, false).await?;
         Ok(host_is_listed(&out.stdout_lossy(), host) || host_is_listed(&out.stderr_lossy(), host))
     }
 
     /// One GraphQL call: the review for `branch` across its candidate repositories.
     pub async fn read(&self, branch: &Branch) -> Result<BranchReview, ReviewError> {
+        if self.provider == Provider::GitLab {
+            return self.gitlab_read(branch).await;
+        }
+        // GitHub has no nested owners.
+        if branch.candidates.iter().any(|r| r.owner.contains('/')) {
+            return Err(ReviewError::Unsupported);
+        }
         let mut result = self.query(branch, true).await;
         if result
             .as_ref()
@@ -201,7 +228,7 @@ impl<'a> Client<'a> {
             argv.push("-f".into());
             argv.push(field);
         }
-        let out = self.gh(argv, None, false).await?;
+        let out = self.call(argv, None, false).await?;
         parse_read(&out, branch)
     }
 
@@ -224,6 +251,9 @@ impl<'a> Client<'a> {
         if review.body.len() > MAX_BODY {
             return Err(ReviewError::Failed("The description is too long.".into()));
         }
+        if self.provider == Provider::GitLab {
+            return self.gitlab_create(branch, repo, review).await;
+        }
         let head = if repo.owner.eq_ignore_ascii_case(&branch.head_repo.owner) {
             branch.head.clone()
         } else {
@@ -245,6 +275,9 @@ impl<'a> Client<'a> {
     }
 
     pub async fn mark_ready(&self, review: &Review) -> Result<(), ReviewError> {
+        if self.provider == Provider::GitLab {
+            return self.gitlab_mark_ready(review).await;
+        }
         let mut argv = args(&["pr", "ready", &review.number.to_string()]);
         argv.push(format!("--repo={}", review.repo.slug()));
         self.ok(argv, None, true).await.map(drop)
@@ -253,6 +286,9 @@ impl<'a> Client<'a> {
     /// Refused if the base or head moved since `review` was read. `gh` can pin only the head, so
     /// the base is read again first.
     pub async fn merge(&self, review: &Review, method: MergeMethod) -> Result<(), ReviewError> {
+        if self.provider == Provider::GitLab {
+            return self.gitlab_merge(review, method).await;
+        }
         let mut view = args(&["pr", "view", &review.number.to_string()]);
         view.push(format!("--repo={}", review.repo.slug()));
         view.extend(args(&["--json", "baseRefName"]));
@@ -270,7 +306,7 @@ impl<'a> Client<'a> {
         argv.push(
             match method {
                 MergeMethod::Squash => "--squash",
-                MergeMethod::Merge => "--merge",
+                MergeMethod::Merge | MergeMethod::Plain => "--merge",
                 MergeMethod::Rebase => "--rebase",
             }
             .into(),
@@ -281,6 +317,9 @@ impl<'a> Client<'a> {
 
     /// Reruns failed Actions jobs once per workflow run, and asks other apps again per check.
     pub async fn rerun_failed(&self, review: &Review) -> Result<(), ReviewError> {
+        if self.provider == Provider::GitLab {
+            return self.gitlab_rerun_failed(review).await;
+        }
         let repo: &RemoteRepo = &review.repo;
         let mut endpoints: Vec<String> = Vec::new();
         for check in &review.checks {
@@ -314,7 +353,7 @@ impl<'a> Client<'a> {
     }
 }
 
-fn args(list: &[&str]) -> Vec<String> {
+pub(super) fn args(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
 }
 
@@ -481,6 +520,8 @@ fn parse_review(pr: &Value, repo: &RemoteRepo) -> Option<Review> {
             .filter(|o| o.bytes().all(|b| b.is_ascii_hexdigit()))?
             .to_owned(),
         repo: repo.clone(),
+        provider: Provider::GitHub,
+        blocker: None,
         checks: parse_checks(
             contexts["nodes"].as_array().map_or(&[][..], Vec::as_slice),
             commit["checkSuites"]["nodes"]
@@ -561,6 +602,7 @@ fn parse_checks(contexts: &[Value], suites: &[Value]) -> Vec<Check> {
                 .and_then(|(end, start)| end.checked_sub(start)),
             check_run_id: context["databaseId"].as_u64(),
             workflow_run_id,
+            project_id: None,
         });
     }
     // A suite waiting for approval has no runs yet but still blocks.
@@ -576,6 +618,7 @@ fn parse_checks(contexts: &[Value], suites: &[Value]) -> Vec<Check> {
                 duration_secs: None,
                 check_run_id: None,
                 workflow_run_id: None,
+                project_id: None,
             });
         }
     }
