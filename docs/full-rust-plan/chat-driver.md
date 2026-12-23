@@ -61,9 +61,40 @@ Startup errors: **Missing** = no executable on the login PATH. **TooOld** = stde
 
 One session adds 80 KiB of RSS to orcad. Its two helpers add 6.9 MiB RSS, 3.2 MiB footprint. The +1 MiB target is **missed**. The same C file as a standalone binary costs about 2.0 MiB footprint per session. One shared watcher for all sessions is needed to meet the target.
 
+## Typed events and the replay log
+
+`orca-agents/src/claude/events.rs` turns wire frames into `ChatEvent`: init, user, text and thinking deltas and finals, tool use and result, compaction, turn end (reason, usage, cost), rate limit, error, ask, answered, not answered, oversized, ended and frame. Subagent events carry their parent. A final block has `differs:true` when it disagrees with its deltas; the final text wins. The first event of each frame keeps the raw frame for T47.
+
+`claude/log.rs` numbers one stream per session. It holds at most 4 MiB and 4096 events. A record over 2 MiB becomes a `truncated` stub. The driver refuses a permission request whose log record could pass 2 MiB (a frame over about 1 MiB), and reports it as oversized. So no ask is ever truncated. Open asks live outside the buffer, so a new reader always gets them. The daemon always drains the CLI into the log, so no client can block or end a session. A sequence number that is gone returns `gap`.
+
+## RPC
+
+All methods are private `claudeChat.*`: start, send, interrupt, answer, setModel, setPermissionMode, close, list, subscribe, unsubscribe.
+
+**No names or shapes match today's app.** `agentSession.*` (mobile, CLI, `src/shared`) reads journal items, which need the stored journal (T47). `nativeChat.*` reads transcript files of a terminal session. Mobile and bot-share callers get no `claudeChat.*` method.
+
+The client cannot choose the executable, arguments or environment. `cwd` must be an existing absolute folder. `bypassPermissions` needs that explicit value. Error texts are fixed strings.
+
+Subscribe frames are `chat.ready`, `chat.events` (256 KiB batches), `chat.gap` and `end`. The local socket streams `claudeChat.*` on a dedicated connection. Over WebSocket, chat frames are never evicted. `terminal.unsubscribe`, `runtime.clientEvents.unsubscribe` and `claudeChat.unsubscribe` end only subscriptions of the calling connection, as the TypeScript runtime does. On the local socket, close the stream connection instead.
+
+Limits: a request is at most 1 MiB, which limits images. The local socket takes 48 clients, and each stream holds one. During a long replay, WebSocket output can starve inbound frames. Runtime clients reach streaming only through E2EE.
+
+## Measured, typed events and RPC (release, macOS arm64, median of 3, 2026-12-23, load average 13)
+
+| Measure                           | Base `73bcbc580` | New              |
+| --------------------------------- | ---------------- | ---------------- |
+| orcad ready                       | 26.2 ms          | 27.5 ms          |
+| Idle RSS, 0 sessions              | 12624 KiB        | 12592 KiB        |
+| Binary size                       | 13277568 B       | 13659952 B       |
+| CLI output to client, p50 / p99   | n/a              | 0.078 / 0.284 ms |
+| RSS growth, 100 MB, no reader     | n/a              | 5776 KiB         |
+| RSS growth, 100 MB, with a reader | n/a              | 8784 KiB         |
+
+The load was high, so read the timings as upper bounds.
+
 ## Not proven or left out
 
 - Nothing ran against the real CLI. The protocol comes from SDK 0.3.346 and the scrubbed captures.
 - Windows and Linux code is not compiled or run. Windows finds only `claude.exe`.
 - Install-folder fallbacks for a CLI outside PATH, account routing, rejected API keys, `--add-dir`, user launch arguments, capability probes and Chrome preferences are not ported.
-- Typed events (deltas, tools, usage) and the RPC are later tasks. Until then orcad starts chats only through a debug fixture flag.
+- The RPC was tested over the local socket only, not over WebSocket or E2EE.

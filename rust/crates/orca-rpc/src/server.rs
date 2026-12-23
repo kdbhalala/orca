@@ -198,13 +198,26 @@ pub(crate) async fn connection<D: Dispatch>(
                 }
                 line.extend_from_slice(part);
                 if line.last() == Some(&b'\n') {
-                    if !line.trim_ascii().is_empty()
-                        && tx
-                            .send(state.request(&line, None, &tx).await)
-                            .await
-                            .is_err()
-                    {
-                        return;
+                    if !line.trim_ascii().is_empty() {
+                        let connection = format!("local-{}", uuid::Uuid::new_v4());
+                        match state.request_ws(&line, None, &tx, &connection, false).await {
+                            DispatchOutcome::Reply(reply) => {
+                                if tx.send(reply).await.is_err() {
+                                    return;
+                                }
+                            }
+                            // The stream takes over the connection until the client closes it.
+                            DispatchOutcome::Stream { id, rx } => {
+                                let pump = crate::ws::pump_stream(id, state.id.clone(), rx, tx);
+                                let mut probe = [0; 1];
+                                tokio::select! {
+                                    _ = pump => {}
+                                    _ = reader.read(&mut probe) => {}
+                                }
+                                state.dispatch.on_connection_closed(&connection);
+                                return;
+                            }
+                        }
                     }
                     line.clear();
                 }

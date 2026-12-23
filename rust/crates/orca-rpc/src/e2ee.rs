@@ -323,6 +323,7 @@ pub(crate) async fn run<D: Dispatch>(
                             transcript_hash_b64: Some(transcript_hash_b64.clone()),
                             is_token_auth,
                             client_capabilities: client_capabilities.clone(),
+                            ..Default::default()
                         };
                         match state
                             .request_ws_ext(

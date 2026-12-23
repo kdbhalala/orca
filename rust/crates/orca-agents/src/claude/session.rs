@@ -1,6 +1,7 @@
-//! The daemon retains the command handle and drains the receiver across client disconnects.
+//! The daemon retains the command handle and drains the receiver into the replay log.
 use super::{
     Decoder, Error, Launch, MAX_LINE, Mode, Record,
+    log::MAX_RECORD,
     process::{Process, classify},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -30,6 +31,7 @@ pub enum Answer {
 pub enum Event {
     Frame(Value),
     Request { key: Uuid, request: Value },
+    Answered(Uuid),
     NotAnswered(Uuid),
     Oversized,
     Ended(Result<(), Error>),
@@ -56,10 +58,20 @@ impl Session {
         launch: Launch,
         daemon: PathBuf,
     ) -> Result<(Self, mpsc::Receiver<Event>), Error> {
+        let (events, stream) = mpsc::channel(CAPACITY);
+        let session = Self::start_into(launch, daemon, events).await?;
+        Ok((session, stream))
+    }
+
+    /// The caller drains `events` from the start, so a chatty startup cannot fill it.
+    pub async fn start_into(
+        launch: Launch,
+        daemon: PathBuf,
+        events: mpsc::Sender<Event>,
+    ) -> Result<Self, Error> {
         let id = launch.id;
         let process = Process::start(&launch, daemon).await?;
         let (tx, rx) = mpsc::channel(8);
-        let (events, stream) = mpsc::channel(CAPACITY);
         let (ready, wait) = oneshot::channel();
         let closing = Arc::new(Notify::new());
         let stopping = closing.clone();
@@ -105,7 +117,7 @@ impl Session {
             end.send(Event::Ended(result));
         });
         wait.await.map_err(|_| Error::Startup)??;
-        Ok((Self { tx, closing, id }, stream))
+        Ok(Self { tx, closing, id })
     }
 
     pub fn is_closed(&self) -> bool {
@@ -274,14 +286,8 @@ impl Driver {
         if self.discard {
             return Ok(());
         }
-        if self.ready.is_some() {
-            // No consumer can drain the stream until the initialization handshake finishes.
-            return self.events.try_send(event).map_err(|_| Error::Startup);
-        }
         tokio::select! {
-            sent = timeout(WAIT, self.events.send(event)) => sent
-                .map_err(|_| Error::Timeout)?
-                .map_err(|_| Error::Closed),
+            sent = self.events.send(event) => sent.map_err(|_| Error::Closed),
             _ = self.stopping.notified() => {
                 self.discard = true;
                 Ok(())
@@ -417,7 +423,7 @@ impl Driver {
         if let Some(p) = self.pending.get_mut(&id) {
             p.sent = true
         }
-        Ok(())
+        self.emit(Event::Answered(key)).await
     }
 
     async fn refuse(&mut self, id: &str) -> Result<(), Error> {
@@ -565,6 +571,11 @@ impl Driver {
         if let Some(response) = declined {
             return self.write(&json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":response}})).await;
         }
+        // The log record carries the input and the raw frame: nobody may allow what it cannot hold.
+        if request["subtype"] == "can_use_tool" && v.to_string().len() > (MAX_RECORD - 1024) / 2 {
+            self.refuse(id).await?;
+            return self.emit(Event::Oversized).await;
+        }
         if request["subtype"] != "can_use_tool"
             || valid_id(&request["tool_name"]).is_none()
             || valid_id(&request["tool_use_id"]).is_none()
@@ -574,15 +585,13 @@ impl Driver {
             return self.refuse(id).await;
         }
         let key = Uuid::new_v4();
-        let events = self.events.clone();
-        let lost = if self.ready.is_some() {
-            events.try_reserve_owned().map_err(|_| Error::Startup)?
-        } else {
-            timeout(WAIT, events.reserve_owned())
-                .await
-                .map_err(|_| Error::Timeout)?
-                .map_err(|_| Error::Closed)?
-        };
+        // The consumer only appends to a log, so a slot always comes free.
+        let lost = self
+            .events
+            .clone()
+            .reserve_owned()
+            .await
+            .map_err(|_| Error::Closed)?;
         self.pending.insert(
             id.to_owned(),
             Pending {

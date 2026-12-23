@@ -27,10 +27,14 @@ pub(crate) async fn pump_stream(
     out: mpsc::Sender<String>,
 ) {
     let mut saw_end = false;
+    let mut lossless = false;
     while let Some(item) = rx.recv().await {
         if item.get("type").and_then(Value::as_str) == Some("end") {
             saw_end = true;
         }
+        let item_is_chat = item["type"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("chat."));
         let line = stream_frame(&id, &runtime_id, item);
         if line.len() > 4 * MAX {
             let err = error(
@@ -42,8 +46,18 @@ pub(crate) async fn pump_stream(
             let _ = out.try_send(err);
             return;
         }
+        // Chat streams replay from a bounded log, so they wait for the client. Half of the queue
+        // stays free for replies.
+        lossless |= item_is_chat;
+        if lossless {
+            let Ok(mut slots) = out.reserve_many(out.max_capacity() / 2).await else {
+                return;
+            };
+            if let Some(slot) = slots.next() {
+                slot.send(line);
+            }
         // Slow-consumer eviction: drop only this lagging stream instead of stalling or buffering unboundedly.
-        if out.try_send(line).is_err() {
+        } else if out.try_send(line).is_err() {
             return;
         }
     }

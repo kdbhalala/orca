@@ -146,32 +146,31 @@ impl Orcad {
         rx
     }
 
-    fn remove_subscription(&self, p: &Value) -> bool {
-        let sub_id = p.get("subscriptionId").and_then(Value::as_str);
-        let req_id = p.get("requestId").and_then(Value::as_str);
+    /// A connection ends only its own subscriptions: request and client ids come from clients.
+    fn remove_subscription(&self, p: &Value, connection_id: &str) -> bool {
         let Ok(mut subs) = self.subscriptions.lock() else {
             return false;
         };
-        if let Some(req) = req_id {
-            let key = subs
-                .iter()
-                .find(|(_, entry)| entry.request_id == req)
-                .map(|(k, _)| k.clone());
-            if let Some(k) = key
-                && let Some(entry) = subs.remove(&k)
-            {
-                let _ = entry.cancel.send(());
-                return true;
-            }
+        let owned = |e: &ActiveSubscription| e.connection_id == connection_id;
+        let key = if let Some(req) = p["requestId"].as_str() {
+            subs.iter()
+                .find(|(_, e)| owned(e) && e.request_id == req)
+                .map(|(k, _)| k.clone())
+        } else {
+            // Phones without a requestId name the terminal and the client separately.
+            p["subscriptionId"].as_str().and_then(|id| {
+                let client = p["client"]["id"].as_str();
+                [Some(id.to_owned()), client.map(|c| format!("{id}:{c}"))]
+                    .into_iter()
+                    .flatten()
+                    .find(|k| subs.get(k).is_some_and(owned))
+            })
+        };
+        let Some(entry) = key.and_then(|k| subs.remove(&k)) else {
             return false;
-        }
-        if let Some(id) = sub_id
-            && let Some(entry) = subs.remove(id)
-        {
-            let _ = entry.cancel.send(());
-            return true;
-        }
-        false
+        };
+        let _ = entry.cancel.send(());
+        true
     }
 }
 
@@ -592,7 +591,6 @@ impl Orcad {
                 self.sessions.kill(id).await.map_err(failure)?;
                 Ok(json!({"handle": handle(id), "closed": true}))
             }
-            "terminal.unsubscribe" => Ok(json!({"unsubscribed": self.remove_subscription(p)})),
             "terminal.setDisplayMode" | "terminal.getDisplayMode" => {
                 let id = parse_handle(p)?;
                 if !self.sessions.list().await.contains(&id) {
@@ -685,9 +683,12 @@ impl Dispatch for Orcad {
             "pairing.registerDeviceKey" => {
                 crate::mobile::register_device_key(self.pairing.as_deref(), &params, &caller, &ctx)
             }
-            "runtime.clientEvents.unsubscribe" => {
-                Ok(json!({"unsubscribed": self.remove_subscription(&params)}))
+            "terminal.unsubscribe"
+            | "runtime.clientEvents.unsubscribe"
+            | "claudeChat.unsubscribe" => {
+                Ok(json!({"unsubscribed": self.remove_subscription(&params, &ctx.connection_id)}))
             }
+            m if m.starts_with("claudeChat.") => crate::chat::call(&self.chats, m, params).await,
             m if m.starts_with("terminal.") || m.starts_with("session.tabs.") => {
                 self.terminal(m, &params).await
             }
@@ -731,6 +732,12 @@ impl Dispatch for Orcad {
                 self.subscribe_client_events(connection_id, request_id)
                     .await
             }
+            "claudeChat.subscribe" => {
+                let seq = self.next_sub_seq.fetch_add(1, Ordering::Relaxed);
+                let sub_id = format!("claude-chat-{connection_id}-{seq}");
+                let cancel = self.track_subscription(sub_id.clone(), connection_id, request_id);
+                crate::chat::subscribe(&self.chats, params, sub_id, cancel)
+            }
             _ => Err(RpcError::new(
                 "method_not_supported",
                 format!("Method {method} is not yet implemented"),
@@ -767,46 +774,5 @@ impl Dispatch for Orcad {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn held_command_is_typed_only_after_the_ready_marker() {
-        let sessions = Registry::default();
-        let script = "stty -echo; sleep 0.3; read -t 1 early; printf '\\033]777;orca-shell-ready\\007'; read late; echo \"[$early|$late]\"; sleep 5";
-        let opts = PtyOptions {
-            shell_path: "/bin/bash".into(),
-            shell_args: vec!["-c".into(), script.into()],
-            cwd: std::env::temp_dir(),
-            env: [("PATH".into(), "/usr/bin:/bin".into())].into(),
-            cols: 80,
-            rows: 24,
-        };
-        let id = sessions.create(opts, SCROLLBACK).await.expect("create");
-        let mut view = sessions.attach(id, Some(0)).await.expect("attach");
-        tokio::spawn(type_when_ready(sessions.clone(), id, b"go\r".to_vec()));
-        let mut seen = String::new();
-        while !seen.contains("[|go]") {
-            let frame = tokio::time::timeout(Duration::from_secs(10), view.recv())
-                .await
-                .unwrap_or_else(|_| panic!("timeout: {seen:?}"));
-            if let Ok(Some(Frame::Output { bytes, .. })) = frame {
-                seen.push_str(&String::from_utf8_lossy(&bytes));
-            }
-        }
-        sessions.kill(id).await.expect("kill");
-    }
-
-    #[test]
-    fn create_request_refuses_values_that_cannot_spawn() {
-        for bad in [
-            json!({"env": {"A=B": "x"}}),
-            json!({"env": {"A": "x\0"}}),
-            json!({"env": {"A": 1}}),
-            json!({"command": "a\0"}),
-            json!({"command": ["a"]}),
-        ] {
-            assert!(shell_request(&bad).is_err(), "{bad}");
-        }
-    }
-}
+#[path = "dispatch_tests.rs"]
+mod tests;

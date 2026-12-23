@@ -16,6 +16,24 @@ fn main() {
             m["share"]
         ));
     }
+    // Rust-only methods: no mobile and no bot-share caller.
+    for name in [
+        "start",
+        "send",
+        "interrupt",
+        "answer",
+        "setModel",
+        "setPermissionMode",
+        "close",
+        "list",
+        "subscribe",
+        "unsubscribe",
+    ] {
+        rows.push(format!(
+            "(\"claudeChat.{name}\", \"workspace\", false, false, {}, \"not-shared\"),",
+            name == "subscribe"
+        ));
+    }
     rows.sort_by_key(|s| s.split('"').nth(1).unwrap_or_default().to_owned());
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").expect("out dir")).join("rules.rs"),

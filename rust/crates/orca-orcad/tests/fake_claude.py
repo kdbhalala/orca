@@ -49,6 +49,14 @@ if scenario in ("idle","tree"):
         signal.pause()
 msg=read()
 assert msg["type"]=="user" and msg["parent_tool_use_id"] is None
+if scenario=="rpc":
+    for i in range(3000):
+        send(type="system",subtype="notice",n=i,pad="y"*2000)
+    prompt("ask",command="original")
+    answer("ask",behavior="allow",updatedInput=dict(command="original"))
+    send(type="result",subtype="success")
+    sys.stdin.read()
+    sys.exit(0)
 if scenario=="resume":
     assert "--resume="+msg["session_id"] in sys.argv
     assert not any(x.startswith("--session-id=") for x in sys.argv)
@@ -91,6 +99,8 @@ else:
         send(type="control_cancel_request",request_id="cancel")
         prompt("large",data="x"*8388608)
         assert read()=={"type":"control_response","response":{"subtype":"error","request_id":"large","error":"Request refused"}}
+        prompt("unshowable",data="x"*1100000)
+        assert read()=={"type":"control_response","response":{"subtype":"error","request_id":"unshowable","error":"Request refused"}}
         prompt("lost")
         r=read()
         assert r["request"]==dict(subtype="interrupt")

@@ -11,8 +11,6 @@ path = "src/main.rs"
 
 [features]
 default = []
-# Release-build access to the hidden `--fixture-chats` flag (debug builds always have it).
-chat-fixture = []
 mimalloc = ["dep:mimalloc"]
 
 [dependencies]
