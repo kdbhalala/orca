@@ -10,6 +10,8 @@ fn repo(owner: &str) -> RemoteRepo {
         host: "github.com".into(),
         owner: owner.into(),
         name: "widgets".into(),
+        port: None,
+        http: false,
     }
 }
 
@@ -34,7 +36,9 @@ fn remote_urls_keep_host_owner_and_name_only() {
         "https://user:secret@github.com/acme/widgets",
         "https://GitHub.com/acme/widgets/",
     ] {
-        assert_eq!(parse_remote_url(url), Some(repo("acme")), "{url}");
+        let got = parse_remote_url(url).map(|r| (r.host, r.owner, r.name));
+        let want = repo("acme");
+        assert_eq!(got, Some((want.host, want.owner, want.name)), "{url}");
     }
     assert_eq!(
         parse_remote_url("git@git.corp.example:team/app.git").map(|r| r.slug()),
@@ -52,7 +56,7 @@ fn remote_urls_keep_host_owner_and_name_only() {
         assert_eq!(parse_remote_url(url), None, "{url}");
     }
     assert_eq!(provider_for_host("acme.ghe.com"), Provider::GitHub);
-    assert_eq!(provider_for_host("gitlab.com"), Provider::Unsupported);
+    assert_eq!(provider_for_host("gitlab.com"), Provider::GitLab);
     assert_eq!(provider_for_host("git.corp.example"), Provider::AskCli);
     let status = "github.com\n  ✓ Logged in\ngit.corp.example\n  X Failed to log in\n";
     assert!(host_is_listed(status, "git.corp.example"));

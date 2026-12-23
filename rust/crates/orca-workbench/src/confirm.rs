@@ -313,7 +313,7 @@ impl WorkbenchShell {
                 (title, body, Some(el))
             }
             ConfirmDialog::MergeReview(review, method, warnings) => {
-                let title = format!("{} #{}?", method.label(), review.number);
+                let title = format!("{} {}?", method.label(), review.label());
                 let body = div()
                     .text_size(px(t.styleguide.subtext_font_px))
                     .text_color(t.muted_foreground())

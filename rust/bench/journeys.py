@@ -45,6 +45,7 @@ JOURNEYS = [
     "golden-worktree-remove-dirty",
     "golden-agent-status",
     "golden-review-checks",
+    "golden-gitlab-checks",
     "golden-markdown-preview",
 ]
 
@@ -189,6 +190,10 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
         path_parts.insert(0, str(tools))
     if journey == "golden-review-checks":
         path_parts = [str(fake_gh(folder)), *path_parts]
+    if journey == "golden-gitlab-checks":
+        # A `gh` that is signed in nowhere, so the self-managed host is `glab`'s to claim.
+        path_parts = [str(fake_cli(folder, "gh", "#!/bin/sh\nexit 0\n")),
+                      str(fake_cli(folder, "glab", FAKE_GLAB)), *path_parts]
     env = {
         "HOME": str(folder / "home"),
         "CFFIXED_USER_HOME": str(folder / "home"),
@@ -217,6 +222,10 @@ def minimal_env(folder: Path, journey: str, shots: Path, repo: Path | None) -> d
         env["GATE_REPO"] = str(repo)
     if journey == "golden-review-checks":
         env["GATE_GH_STATE"] = str(folder / "gh")
+        env["GH_CONFIG_DIR"] = str(folder / "gh" / "config")
+    if journey == "golden-gitlab-checks":
+        env["GATE_GLAB_STATE"] = str(folder / "glab")
+        env["GLAB_CONFIG_DIR"] = str(folder / "glab" / "config")
         env["GH_CONFIG_DIR"] = str(folder / "gh" / "config")
     if journey == "golden-source-control-commit":
         env["GATE_HOOK_MARKER"] = str(folder / "hooks" / ".e2e-pre-commit-ran")
@@ -302,14 +311,57 @@ printf '{"data":{"rateLimit":{"remaining":4999,"resetAt":"2026-01-01T11:00:00Z"}
 """
 
 
-def fake_gh(folder: Path) -> Path:
-    bin_dir = folder / "gh" / "bin"
-    (folder / "gh" / "config").mkdir(parents=True, exist_ok=True)
+def fake_cli(folder: Path, name: str, body: str) -> Path:
+    bin_dir = folder / name / "bin"
+    (folder / name / "config").mkdir(parents=True, exist_ok=True)
     bin_dir.mkdir(parents=True, exist_ok=True)
-    script = bin_dir / "gh"
-    script.write_text(FAKE_GH)
+    script = bin_dir / name
+    script.write_text(body)
     script.chmod(0o755)
     return bin_dir
+
+
+def fake_gh(folder: Path) -> Path:
+    return fake_cli(folder, "gh", FAKE_GH)
+
+
+FAKE_GLAB = r"""#!/bin/sh
+# A stand-in for the GitLab CLI: answers from files in $GATE_GLAB_STATE, never the network.
+d="$GATE_GLAB_STATE"
+echo "$@" | tr '\n' ' ' >> "$d/calls"
+echo >> "$d/calls"
+mode=$(cat "$d/mode" 2>/dev/null || echo mixed)
+if [ "$1 $2" = "auth status" ]; then
+  printf 'git.corp.example\n  Logged in to git.corp.example as dev\n' >&2
+  exit 0
+fi
+if [ "$mode" = signedout ]; then
+  echo 'glab: 401 Unauthorized (HTTP 401). Run glab auth login.' >&2
+  exit 1
+fi
+for endpoint; do :; done
+state=opened; lint=failed; macos=running
+[ -f "$d/retried" ] && lint=success && macos=success
+[ -f "$d/merged" ] && state=merged
+head=$(git rev-parse HEAD)
+job() { printf '{"id":%s,"name":"%s","status":"%s","allow_failure":%s,"duration":%s}' "$1" "$2" "$3" "$4" "$5"; }
+mr=$(printf '{"iid":12,"title":"Add the widget exporter","state":"%s","draft":false,"web_url":"https://git.corp.example/acme/platform/widgets/-/merge_requests/12","sha":"%s","source_branch":"%s","source_project_id":7,"target_branch":"main","detailed_merge_status":"mergeable","has_conflicts":false}' "$state" "$head" "$(git symbolic-ref --short HEAD)")
+case "$*" in
+  *"-X POST"*"/jobs/2/retry"|*"-X POST"*"/jobs/4/retry") touch "$d/retried" ;;
+  *"-X PUT"*"/merge_requests/12/merge") cat > "$d/merge-body"; touch "$d/merged" ;;
+  *"-X POST"*"/merge_requests") cat > "$d/body"; echo mixed > "$d/mode" ;;
+  *"-X GET"*) case "$endpoint" in
+      *"/approvals") echo '{"approvals_left":0,"approved_by":[{"user":{}}]}' ;;
+      *"/jobs?"*) printf '[%s,%s,%s,%s,%s]\n' "$(job 1 build success false 192)" "$(job 2 lint $lint false 41)" \
+          "$(job 3 'test (macos)' $macos false null)" "$(job 4 audit failed true 12)" "$(job 5 deploy manual false null)" ;;
+      *"/bridges?"*) echo '[]' ;;
+      *"merge_requests?"*) if [ "$mode" = none ]; then echo '[]'; else echo "[$mr]"; fi ;;
+      *"/merge_requests/"*) printf '%s,"head_pipeline":{"id":31,"project_id":7}}\n' "${mr%\}}" ;;
+      *) echo '{"id":7,"default_branch":"main","merge_method":"merge","squash_option":"default_off"}' ;;
+    esac ;;
+  *) echo "unexpected glab call" >&2; exit 1 ;;
+esac
+"""
 
 
 def tiny_png(width: int, height: int) -> bytes:
@@ -405,6 +457,7 @@ def run_journey(binary: Path, journey: str, shots: Path) -> dict:
                 "golden-conflict-review", "golden-source-control-open-diff",
                 "golden-worktree-remove-dirty",
                 "golden-review-checks",
+                "golden-gitlab-checks",
                 "golden-markdown-preview",
             )
             else None

@@ -1,7 +1,8 @@
 //! Provider-neutral code reviews (a GitHub pull request is one kind of review), their checks, and
-//! the rules for when to read them again. GitHub is the only provider so far.
+//! the rules for when to read them again. GitHub goes through `gh`, GitLab through `glab`.
 
 mod github;
+mod gitlab;
 mod local;
 mod refresh;
 mod remote;
@@ -9,6 +10,7 @@ mod remote;
 mod tests;
 
 pub use github::{Client, NewReview, signed_out};
+pub use gitlab::{Host, glab_host};
 pub use local::{Branch, LocalError, read_branch};
 pub use refresh::{Schedule, Ticket};
 pub use remote::{Provider, RemoteRepo, host_is_listed, parse_remote_url, provider_for_host};
@@ -30,6 +32,8 @@ pub enum CheckStatus {
     Cancelled,
     ActionRequired,
     Pending,
+    /// Failed, but the pipeline allows it.
+    Warning,
     Passed,
     Skipped,
 }
@@ -41,6 +45,8 @@ pub struct Check {
     pub duration_secs: Option<u64>,
     pub(crate) check_run_id: Option<u64>,
     pub(crate) workflow_run_id: Option<u64>,
+    /// The GitLab project the job runs in.
+    pub(crate) project_id: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +67,8 @@ pub enum Mergeable {
 pub enum MergeMethod {
     Squash,
     Merge,
+    /// Merge as the project is set up: fast-forward or semi-linear.
+    Plain,
     Rebase,
 }
 
@@ -71,6 +79,7 @@ impl MergeMethod {
             Self::Squash => "Squash and merge",
             Self::Merge => "Create a merge commit",
             Self::Rebase => "Rebase and merge",
+            Self::Plain => "Merge",
         }
     }
 }
@@ -91,9 +100,26 @@ pub struct Review {
     pub checks: Vec<Check>,
     /// More checks exist than one read returns.
     pub checks_truncated: bool,
+    pub provider: Provider,
+    /// The provider's own reason against merging.
+    pub blocker: Option<&'static str>,
+}
+
+impl Check {
+    pub(crate) fn rerunnable(&self, provider: Provider) -> bool {
+        (matches!(self.status, CheckStatus::Failed | CheckStatus::Cancelled)
+            || (provider == Provider::GitLab && self.status == CheckStatus::Warning))
+            && self.check_run_id.is_some()
+    }
 }
 
 impl Review {
+    /// `#12` or `!12`.
+    #[must_use]
+    pub fn label(&self) -> String {
+        format!("{}{}", self.provider.sigil(), self.number)
+    }
+
     #[must_use]
     pub fn checks_pending(&self) -> bool {
         self.state == ReviewState::Open
@@ -102,10 +128,7 @@ impl Review {
 
     #[must_use]
     pub fn has_rerunnable_checks(&self) -> bool {
-        self.checks.iter().any(|c| {
-            matches!(c.status, CheckStatus::Failed | CheckStatus::Cancelled)
-                && c.check_run_id.is_some()
-        })
+        self.checks.iter().any(|c| c.rerunnable(self.provider))
     }
 
     /// What the merge confirmation must add; `pushed` says the remote has every local commit.
@@ -116,6 +139,10 @@ impl Review {
                 .iter()
                 .filter(|c| wanted.contains(&c.status))
                 .count()
+        };
+        let (check, checks) = match self.provider {
+            Provider::GitLab => (" job", " jobs"),
+            _ => (" check", " checks"),
         };
         let mut parts = Vec::new();
         for (n, one, many) in [
@@ -137,8 +164,8 @@ impl Review {
         ] {
             if n > 0 {
                 let subject = match (parts.is_empty(), n) {
-                    (true, 1) => " check",
-                    (true, _) => " checks",
+                    (true, 1) => check,
+                    (true, _) => checks,
                     (false, _) => "",
                 };
                 parts.push(format!("{n}{subject} {}", if n == 1 { one } else { many }));
@@ -153,7 +180,7 @@ impl Review {
             });
         }
         if self.checks_truncated {
-            lines.push("The check list is incomplete.".into());
+            lines.push(format!("The{check} list is incomplete."));
         }
         if !pushed {
             lines.push("Your unpushed commits are not included.".into());
@@ -175,7 +202,7 @@ impl Review {
         } else if self.decision == Some(Decision::ChangesRequested) {
             Some("Changes were requested.")
         } else {
-            None
+            self.blocker
         }
     }
 }
@@ -190,7 +217,8 @@ pub struct BranchReview {
     pub quota_resets_at: Option<u64>,
 }
 
-/// Short, loggable failures. None carries `gh` output, bodies or tokens.
+/// Short, loggable failures. None carries CLI output, bodies or tokens. `Display` speaks of
+/// GitHub; use [`ReviewError::message`] to name the provider.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ReviewError {
     #[error("GitHub CLI (gh) is not installed.")]
@@ -211,6 +239,24 @@ pub enum ReviewError {
     Cancelled,
     #[error("{0}")]
     Failed(String),
+}
+
+impl ReviewError {
+    #[must_use]
+    pub fn message(&self, provider: Provider) -> String {
+        if provider != Provider::GitLab {
+            return self.to_string();
+        }
+        match self {
+            Self::CliMissing => "GitLab CLI (glab) is not installed.".into(),
+            Self::SignedOut => "GitLab CLI is signed out. Run `glab auth login`.".into(),
+            Self::RateLimited { .. } => "GitLab rate limit reached.".into(),
+            Self::Offline => "GitLab cannot be reached. Check the network.".into(),
+            Self::TimedOut => "GitLab did not answer in time.".into(),
+            Self::NotFound => "Project not found, or this account cannot see it.".into(),
+            _ => self.to_string(),
+        }
+    }
 }
 
 /// Remote text as plain text: no control or bidi characters, bounded length.

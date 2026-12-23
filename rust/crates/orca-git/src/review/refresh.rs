@@ -33,6 +33,11 @@ impl Schedule {
         };
     }
 
+    /// The new workspace may use another provider, whose quota this is not.
+    pub fn unblock(&mut self) {
+        self.blocked_until = None;
+    }
+
     /// Something changed remotely (a write): due now, and a running read is stale.
     pub fn invalidate(&mut self) {
         self.generation += 1;
