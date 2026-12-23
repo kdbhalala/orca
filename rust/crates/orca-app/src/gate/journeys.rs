@@ -293,10 +293,13 @@ impl Gate {
     }
 }
 
+#[path = "agent_hooks_journey.rs"]
+mod agent_hooks;
 #[path = "conflict_journey.rs"]
 mod conflicts;
 pub(super) async fn run(gate: &Gate, name: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
     match name {
+        "golden-agent-hooks" => agent_hooks::run(gate, cx).await,
         "golden-conflict-review" => conflicts::run(gate, cx).await,
         "golden-markdown-preview" => markdown_journey::run(gate, cx).await,
         "golden-restart-terminals" => restart::run(gate, cx).await,
