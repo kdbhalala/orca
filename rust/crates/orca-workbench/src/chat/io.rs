@@ -87,22 +87,7 @@ impl Link {
 
 /// Stops a chat that no view holds.
 pub fn close_session(session: String) {
-    if let Some(rt) = runtime() {
-        rt.spawn(async move {
-            if let Some(client) = connect().await {
-                let params = json!({"sessionId": session});
-                let _ = client.request("claudeChat.close", params, CALL).await;
-            }
-        });
-    }
-}
-
-impl Drop for Link {
-    fn drop(&mut self) {
-        if let Some(driver) = &self.driver {
-            driver.abort();
-        }
-    }
+    start(Some(session), String::new(), String::new()).0.close();
 }
 
 pub fn start(
@@ -169,9 +154,14 @@ impl Driver {
         let mut lost = false;
         loop {
             let Some(client) = connect().await else {
-                // No orcad to reach, so no CLI is left to stop.
-                if self.closing || commands.is_closed() {
-                    return;
+                // The view is gone. Only a close is still owed, until orcad has it.
+                if commands.is_closed() && !self.closing {
+                    while let Ok(command) = commands.try_recv() {
+                        self.closing |= matches!(command, Command::Close);
+                    }
+                    if !self.closing {
+                        return;
+                    }
                 }
                 if !lost {
                     lost = true;
@@ -200,7 +190,7 @@ impl Driver {
     ) -> End {
         let mut streams = JoinSet::new();
         self.following = false;
-        if self.load(client, &mut streams).await.is_err() {
+        if !self.closing && self.load(client, &mut streams).await.is_err() {
             return End::Lost;
         }
         self.emit(Event::Connected);

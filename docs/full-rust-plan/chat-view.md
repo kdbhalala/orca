@@ -70,4 +70,5 @@ Closing a chat tab stops the chat, as today's app does. Removing a workspace doe
 - A chat that another open tab shows keeps running.
 - A normal app quit does not stop chats.
 - A closed chat stays in "Earlier chats" and resumes.
-- The view's driver outlives the tab until orcad has the close.
+- The view's driver outlives the tab until orcad has the close. It retries while orcad is unreachable.
+- If the app quits before orcad has the close, the chat keeps running.
