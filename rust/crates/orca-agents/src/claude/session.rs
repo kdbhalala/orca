@@ -103,6 +103,10 @@ impl Session {
         Ok((Self { tx, id }, stream))
     }
 
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     async fn call(&self, action: Action) -> Result<(), Error> {
         let (tx, rx) = oneshot::channel();
         self.tx
@@ -296,30 +300,45 @@ impl Driver {
                 self.controls.values().map(|(at, _)| *at).min()
             };
             tokio::select! {
-                _=self.events.closed()=>return Ok(()),
-                _=async {if let Some(at)=deadline{tokio::time::sleep_until(at).await}else{std::future::pending().await}}=>{
-                    if self.ready.is_some(){return Err(Error::Timeout)}
-                    for (_,(_,reply)) in self.controls.extract_if(|_,(at,_)|*at<=Instant::now()){
-                        let _=reply.send(Err(Error::Timeout));
+                _ = self.events.closed() => return Ok(()),
+                _ = async {
+                    match deadline {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if self.ready.is_some() { return Err(Error::Timeout) }
+                    for (_, (_, reply)) in self.controls.extract_if(|_, (at, _)| *at <= Instant::now()) {
+                        let _ = reply.send(Err(Error::Timeout));
                     }
                 }
-                n=self.process.read(&mut buf)=>{
-                    let n=n.map_err(|_|Error::Closed)?;
-                    let mut records=Vec::new();
-                    if n==0{decoder.finish(|r|records.push(r))}else{decoder.feed(&buf[..n],|r|records.push(r))}
-                    for record in records{
-                        match record{
-                            Record::Oversized{..}=>{self.expire_all();self.emit(Event::Oversized).await?;}
-                            Record::Message(v)=>self.frame(v).await?,
+                n = self.process.read(&mut buf) => {
+                    let n = n.map_err(|_| Error::Closed)?;
+                    let mut records = Vec::new();
+                    if n == 0 {
+                        decoder.finish(|r| records.push(r));
+                    } else {
+                        decoder.feed(&buf[..n], |r| records.push(r));
+                    }
+                    for record in records {
+                        match record {
+                            Record::Oversized { .. } => {
+                                self.expire_all();
+                                self.emit(Event::Oversized).await?;
+                            }
+                            Record::Message(v) => self.frame(v).await?,
                         }
                     }
-                    if n==0{return Err(Error::Closed)}
+                    if n == 0 { return Err(Error::Closed) }
                 }
-                action=self.rx.recv()=>{
-                    let Some((action,reply))=action else{return Ok(())};
-                    if reply.is_closed(){continue}
-                    if matches!(action,Action::Close){self.close=Some(reply);return Ok(())}
-                    self.action(action,reply).await?;
+                action = self.rx.recv() => {
+                    let Some((action, reply)) = action else { return Ok(()) };
+                    if reply.is_closed() { continue }
+                    if matches!(action, Action::Close) {
+                        self.close = Some(reply);
+                        return Ok(())
+                    }
+                    self.action(action, reply).await?;
                 }
             }
         }
