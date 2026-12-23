@@ -426,20 +426,22 @@ impl TabGroupTreeView {
             }
             split.read(cx).terminate_all_async(is_agent, cx);
         }
-        if let Some(view) = self.custom_views.remove(&tab_id)
-            && let Ok(term) = view.downcast::<TerminalView>()
-        {
-            term.update(cx, |tv, cx| {
-                tv.session().clear_status();
-                tv.set_visible(false, cx);
-            });
-            term.read(cx).session().terminate_async(is_agent);
-        }
-        // The chat keeps running in orcad; only its tab goes.
-        if let Some(view) = self.custom_views.remove(&tab_id)
-            && let Ok(chat) = view.downcast::<crate::chat::ChatView>()
-        {
-            chat.update(cx, |chat, _| chat.clear_status());
+        if let Some(view) = self.custom_views.remove(&tab_id) {
+            match view.downcast::<TerminalView>() {
+                Ok(term) => {
+                    term.update(cx, |tv, cx| {
+                        tv.session().clear_status();
+                        tv.set_visible(false, cx);
+                    });
+                    term.read(cx).session().terminate_async(is_agent);
+                }
+                // The chat keeps running in orcad; only its tab goes.
+                Err(view) => {
+                    if let Ok(chat) = view.downcast::<crate::chat::ChatView>() {
+                        chat.update(cx, |chat, _| chat.clear_status());
+                    }
+                }
+            }
         }
         self.editors.remove(&tab_id);
         self.layout.close_tab(group_id, tab_id);
